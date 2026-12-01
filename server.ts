@@ -28,6 +28,15 @@ async function startServer() {
     }
   });
 
+  app.get('/download-baileys-update', (_req, res) => {
+    const patchZipPath = path.resolve(process.cwd(), 'PainelSync-Baileys-Update.zip');
+    if (fs.existsSync(patchZipPath)) {
+      res.download(patchZipPath, 'PainelSync-Baileys-Update.zip');
+    } else {
+      res.status(404).send('Pacote de atualização do Baileys não encontrado.');
+    }
+  });
+
   app.use('/api', createApiRouter());
 
   const isProd = process.env.NODE_ENV === 'production';

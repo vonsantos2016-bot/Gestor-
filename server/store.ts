@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Pool } from 'pg';
 import { encryptSecret } from './crypto.ts';
 import type {
   Customer,
@@ -40,40 +41,50 @@ function createEmptyState(): DatabaseState {
   };
 }
 
+function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined): DatabaseState {
+  if (!parsed || typeof parsed !== 'object') {
+    return createEmptyState();
+  }
+  const charges = Array.isArray(parsed.pixCharges) ? parsed.pixCharges : [];
+  for (const ch of charges) {
+    if (!ch.chargeToken) {
+      ch.chargeToken = crypto.randomBytes(12).toString('hex');
+    }
+  }
+  return {
+    tenants: Array.isArray(parsed.tenants) ? parsed.tenants : [],
+    users: Array.isArray(parsed.users) ? parsed.users : [],
+    servers: Array.isArray(parsed.servers) ? parsed.servers : [],
+    plans: Array.isArray(parsed.plans) ? parsed.plans : [],
+    customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+    gateways: Array.isArray(parsed.gateways) ? parsed.gateways : [],
+    pixCharges: charges,
+    invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
+    whatsappConfigs: Array.isArray(parsed.whatsappConfigs) ? parsed.whatsappConfigs : [],
+    whatsappBotSessions: Array.isArray(parsed.whatsappBotSessions)
+      ? parsed.whatsappBotSessions
+      : [],
+    supportAlerts: Array.isArray(parsed.supportAlerts) ? parsed.supportAlerts : [],
+    storeItems: Array.isArray(parsed.storeItems) ? parsed.storeItems : [],
+    storeOrders: Array.isArray(parsed.storeOrders) ? parsed.storeOrders : [],
+    transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+    quotes: Array.isArray(parsed.quotes) ? parsed.quotes : [],
+    logs: Array.isArray(parsed.logs) ? parsed.logs : [],
+    passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
+  };
+}
+
 let state: DatabaseState = loadInitialState();
+let pgPool: Pool | null = null;
+let pgSyncInFlight = false;
+let pgSyncQueued = false;
 
 function loadInitialState(): DatabaseState {
   try {
     if (fs.existsSync(STORE_PATH)) {
       const raw = fs.readFileSync(STORE_PATH, 'utf8');
       const parsed = JSON.parse(raw) as Partial<DatabaseState>;
-      const charges = Array.isArray(parsed.pixCharges) ? parsed.pixCharges : [];
-      for (const ch of charges) {
-        if (!ch.chargeToken) {
-          ch.chargeToken = crypto.randomBytes(12).toString('hex');
-        }
-      }
-      return {
-        tenants: Array.isArray(parsed.tenants) ? parsed.tenants : [],
-        users: Array.isArray(parsed.users) ? parsed.users : [],
-        servers: Array.isArray(parsed.servers) ? parsed.servers : [],
-        plans: Array.isArray(parsed.plans) ? parsed.plans : [],
-        customers: Array.isArray(parsed.customers) ? parsed.customers : [],
-        gateways: Array.isArray(parsed.gateways) ? parsed.gateways : [],
-        pixCharges: charges,
-        invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
-        whatsappConfigs: Array.isArray(parsed.whatsappConfigs) ? parsed.whatsappConfigs : [],
-        whatsappBotSessions: Array.isArray(parsed.whatsappBotSessions)
-          ? parsed.whatsappBotSessions
-          : [],
-        supportAlerts: Array.isArray(parsed.supportAlerts) ? parsed.supportAlerts : [],
-        storeItems: Array.isArray(parsed.storeItems) ? parsed.storeItems : [],
-        storeOrders: Array.isArray(parsed.storeOrders) ? parsed.storeOrders : [],
-        transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
-        quotes: Array.isArray(parsed.quotes) ? parsed.quotes : [],
-        logs: Array.isArray(parsed.logs) ? parsed.logs : [],
-        passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
-      };
+      return normalizeParsedState(parsed);
     }
   } catch {
     // Fallback to clean state if disk file is corrupted
@@ -81,7 +92,7 @@ function loadInitialState(): DatabaseState {
   return createEmptyState();
 }
 
-export function persistStore(): void {
+function writeLocalStoreFile(): void {
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -91,6 +102,88 @@ export function persistStore(): void {
     fs.renameSync(tmpPath, STORE_PATH);
   } catch {
     // Non-fatal in read-only sandboxes; in-memory state remains authoritative
+  }
+}
+
+async function flushToPostgres(): Promise<void> {
+  if (!pgPool) return;
+  if (pgSyncInFlight) {
+    pgSyncQueued = true;
+    return;
+  }
+  pgSyncInFlight = true;
+  try {
+    do {
+      pgSyncQueued = false;
+      const snapshot = JSON.stringify(state);
+      await pgPool.query(
+        `INSERT INTO painelsync_store (id, payload, updated_at)
+         VALUES ('main', $1::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+        [snapshot],
+      );
+    } while (pgSyncQueued);
+  } catch (err) {
+    console.error('Supabase/PostgreSQL sync error:', err instanceof Error ? err.message : err);
+  } finally {
+    pgSyncInFlight = false;
+  }
+}
+
+export async function initStore(): Promise<{ mode: 'postgres' | 'json' }> {
+  const databaseUrl = process.env.DATABASE_URL?.trim();
+  if (!databaseUrl) {
+    return { mode: 'json' };
+  }
+
+  try {
+    const isLocalHost =
+      databaseUrl.includes('localhost') ||
+      databaseUrl.includes('127.0.0.1') ||
+      process.env.PGSSLMODE === 'disable';
+
+    pgPool = new Pool({
+      connectionString: databaseUrl,
+      ssl: isLocalHost ? false : { rejectUnauthorized: false },
+      max: 5,
+    });
+
+    await pgPool.query(`
+      CREATE TABLE IF NOT EXISTS painelsync_store (
+        id TEXT PRIMARY KEY,
+        payload JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    const res = await pgPool.query<{ payload: Partial<DatabaseState> }>(
+      `SELECT payload FROM painelsync_store WHERE id = 'main' LIMIT 1`,
+    );
+
+    if (res.rows.length > 0 && res.rows[0].payload) {
+      const hydrated = normalizeParsedState(res.rows[0].payload);
+      Object.assign(state, hydrated);
+      writeLocalStoreFile();
+    } else {
+      await flushToPostgres();
+    }
+
+    console.log('PainelSync storage connected to Supabase/PostgreSQL.');
+    return { mode: 'postgres' };
+  } catch (err) {
+    console.error(
+      'Failed to connect DATABASE_URL; falling back to local data/store.json:',
+      err instanceof Error ? err.message : err,
+    );
+    pgPool = null;
+    return { mode: 'json' };
+  }
+}
+
+export function persistStore(): void {
+  writeLocalStoreFile();
+  if (pgPool) {
+    void flushToPostgres();
   }
 }
 

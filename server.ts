@@ -5,8 +5,10 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { createApiRouter } from './server/routes.ts';
 import { runBillingCollectionSequence } from './server/billingEngine.ts';
+import { initStore } from './server/store.ts';
 
 async function startServer() {
+  await initStore();
   const app = express();
   const PORT = Number.parseInt(process.env.PORT || '3000', 10);
 
@@ -14,9 +16,12 @@ async function startServer() {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/download-project', (_req, res) => {
-    const filePath = path.resolve(process.cwd(), 'PainelSync-Project-Source.tar.gz');
-    if (fs.existsSync(filePath)) {
-      res.download(filePath, 'PainelSync-Project-Source.tar.gz');
+    const zipPath = path.resolve(process.cwd(), 'PainelSync-Project-Source.zip');
+    const tgzPath = path.resolve(process.cwd(), 'PainelSync-Project-Source.tar.gz');
+    if (fs.existsSync(zipPath)) {
+      res.download(zipPath, 'PainelSync-Project-Source.zip');
+    } else if (fs.existsSync(tgzPath)) {
+      res.download(tgzPath, 'PainelSync-Project-Source.tar.gz');
     } else {
       res.status(404).send('Arquivo do projeto não encontrado.');
     }

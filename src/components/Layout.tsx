@@ -289,7 +289,7 @@ export function Layout({
           className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-sky-300 bg-slate-900 border border-slate-800 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
-          Baixar Projeto
+          Baixar Projeto (.zip)
         </a>
         <button
           type="button"

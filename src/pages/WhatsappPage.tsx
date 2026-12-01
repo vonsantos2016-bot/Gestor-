@@ -46,6 +46,36 @@ function formatBrl(cents: number): string {
   return (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
+function getBrazilNinthDigitVariants(
+  rawPhone: string,
+): { withNine: string; withoutNine: string } | null {
+  const digits = rawPhone.replace(/\D/g, '');
+  if (!digits) return null;
+  const full =
+    digits.startsWith('55') && (digits.length === 12 || digits.length === 13)
+      ? digits
+      : !digits.startsWith('55') && (digits.length === 10 || digits.length === 11)
+        ? `55${digits}`
+        : null;
+
+  if (!full) return null;
+  const ddd = full.slice(2, 4);
+  const subscriber = full.slice(4);
+  if (subscriber.length === 9 && subscriber.startsWith('9')) {
+    return {
+      withNine: `55${ddd}${subscriber}`,
+      withoutNine: `55${ddd}${subscriber.slice(1)}`,
+    };
+  }
+  if (subscriber.length === 8) {
+    return {
+      withNine: `55${ddd}9${subscriber}`,
+      withoutNine: `55${ddd}${subscriber}`,
+    };
+  }
+  return null;
+}
+
 export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: WhatsappPageProps) {
   const [baileysSession, setBaileysSession] = useState<BaileysSessionStatus>({
     tenantId,
@@ -170,7 +200,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     return () => window.clearInterval(timer);
   }, [baileysSession.status, onNotify]);
 
-  const handleConnectQr = async (forceNew = false) => {
+  const handleConnectQr = async (forceNew = true) => {
     setConnecting(true);
     try {
       const res = await api.connectBaileys({ forceNew });
@@ -188,26 +218,31 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     }
   };
 
-  const handleConnectPairingCode = async (e: FormEvent) => {
-    e.preventDefault();
-    const digits = pairingPhone.replace(/\D/g, '');
+  const requestPairingForNumber = async (rawNumber: string) => {
+    const digits = rawNumber.replace(/\D/g, '');
     if (digits.length < 10) {
-      onNotify('error', 'Digite o número com DDI e DDD (ex: 5511999998888).');
+      onNotify('error', 'Digite o número com DDI e DDD (ex: 5571999999999).');
       return;
     }
+    setPairingPhone(digits);
     setConnecting(true);
     try {
       const res = await api.connectBaileys({ pairingPhone: digits, forceNew: true });
       setBaileysSession(res.session);
       onNotify(
         'success',
-        'Solicitando código de pareamento... O código de 8 dígitos aparecerá em instantes.',
+        `Solicitando código para ${digits}... Aguarde ~3 segundos.`,
       );
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao gerar código de pareamento.');
     } finally {
       setConnecting(false);
     }
+  };
+
+  const handleConnectPairingCode = async (e: FormEvent) => {
+    e.preventDefault();
+    await requestPairingForNumber(pairingPhone);
   };
 
   const handleDisconnect = async () => {
@@ -485,7 +520,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                   <button
                     type="button"
                     disabled={connecting}
-                    onClick={() => void handleConnectQr(baileysSession.status === 'ERROR')}
+                    onClick={() => void handleConnectQr(true)}
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-50"
                   >
                     <QrCode className="w-4 h-4" />
@@ -537,9 +572,21 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
             <form onSubmit={handleConnectPairingCode} className="space-y-4">
               <p className="text-xs text-slate-600">
                 Ideal se você estiver usando o painel pelo celular: informe seu WhatsApp com DDI e
-                DDD (ex.: <code className="font-mono">5511999998888</code>) e digite o código
-                gerado em <strong>Aparelhos conectados &gt; Conectar com número de telefone</strong>.
+                DDD (apenas números, ex.: <code className="font-mono">5571999999999</code>) e
+                digite o código gerado em{' '}
+                <strong>Aparelhos conectados &gt; Conectar com número de telefone</strong>.
               </p>
+
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                <p className="font-semibold">Atenção ao 9º dígito (Brasil):</p>
+                <p>
+                  Se o WhatsApp exibir <em>&ldquo;Não foi possível conectar o dispositivo&rdquo;</em>,
+                  teste o mesmo número <strong>com</strong> e <strong>sem o 9º dígito</strong>{' '}
+                  (ex.: <code className="font-mono">5571999999999</code> ou{' '}
+                  <code className="font-mono">557199999999</code>), pois o WhatsApp exige o
+                  formato exato cadastrado no servidor deles.
+                </p>
+              </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
@@ -547,7 +594,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                   required
                   value={pairingPhone}
                   onChange={(e) => setPairingPhone(e.target.value)}
-                  placeholder="5511999998888"
+                  placeholder="5571999999999"
                   className="flex-1 px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                 />
                 <button
@@ -560,26 +607,70 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                 </button>
               </div>
 
-              {baileysSession.pairingCode && (
-                <div className="p-4 rounded-xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <p className="text-[11px] uppercase tracking-wider text-slate-400">
-                      Código de Pareamento WhatsApp
-                    </p>
-                    <p className="font-mono text-2xl font-bold tracking-[0.25em] mt-1">
-                      {baileysSession.pairingCode}
-                    </p>
+              {(() => {
+                const variants = getBrazilNinthDigitVariants(pairingPhone);
+                if (!variants) return null;
+                return (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-slate-500">Testar formato rápido:</span>
+                    <button
+                      type="button"
+                      disabled={connecting}
+                      onClick={() => void requestPairingForNumber(variants.withNine)}
+                      className="px-2.5 py-1.5 font-mono font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md disabled:opacity-50"
+                    >
+                      Com 9º dígito ({variants.withNine})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={connecting}
+                      onClick={() => void requestPairingForNumber(variants.withoutNine)}
+                      className="px-2.5 py-1.5 font-mono font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md disabled:opacity-50"
+                    >
+                      Sem 9º dígito ({variants.withoutNine})
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleCopy(baileysSession.pairingCode!, 'Código de pareamento copiado!')
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 rounded-lg"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    Copiar Código
-                  </button>
+                );
+              })()}
+
+              {(baileysSession.status === 'CONNECTING' || baileysSession.status === 'QR_READY') &&
+                !baileysSession.pairingCode && (
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3 text-xs text-slate-600">
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
+                    <span>
+                      Iniciando sessão limpa e aguardando 3 segundos para solicitar o código de
+                      pareamento ao WhatsApp...
+                    </span>
+                  </div>
+                )}
+
+              {baileysSession.pairingCode && (
+                <div className="p-4 rounded-xl bg-slate-900 text-white space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                        Código de Pareamento WhatsApp
+                      </p>
+                      <p className="font-mono text-2xl font-bold tracking-[0.25em] mt-1">
+                        {baileysSession.pairingCode}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy(baileysSession.pairingCode!, 'Código de pareamento copiado!')
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 rounded-lg"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Copiar Código
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    Se o celular retornar erro ao digitar este código, tente o botão{' '}
+                    <strong>Sem 9º dígito</strong> / <strong>Com 9º dígito</strong> acima ou conecte
+                    pela aba <strong>Conectar via QR Code</strong>.
+                  </p>
                 </div>
               )}
             </form>

@@ -123,6 +123,18 @@ export function isBaileysConnected(tenantId: string): boolean {
   return Boolean(rt && rt.status === 'CONNECTED' && rt.socket);
 }
 
+function hasRegisteredCreds(authDir: string): boolean {
+  try {
+    const credsPath = path.join(authDir, 'creds.json');
+    if (!fs.existsSync(credsPath)) return false;
+    const raw = fs.readFileSync(credsPath, 'utf8');
+    const parsed = JSON.parse(raw) as { registered?: boolean; me?: { id?: string } };
+    return Boolean(parsed?.registered || parsed?.me?.id);
+  } catch {
+    return false;
+  }
+}
+
 export async function connectBaileysSession(
   tenantId: string,
   options?: { pairingPhone?: string; forceNew?: boolean },
@@ -134,32 +146,29 @@ export async function connectBaileysSession(
     rt.reconnectTimer = null;
   }
 
-  if (options?.forceNew) {
-    await disconnectBaileysSession(tenantId, true);
+  const cleanPairingPhone =
+    options?.pairingPhone !== undefined
+      ? options.pairingPhone.replace(/\D/g, '')
+      : null;
+
+  if (options?.pairingPhone !== undefined && (!cleanPairingPhone || cleanPairingPhone.length < 10)) {
+    throw new Error('Informe um número válido com DDI e DDD (apenas dígitos, ex: 5571999999999).');
   }
 
-  if (rt.status === 'CONNECTED' && rt.socket) {
+  if (rt.status === 'CONNECTED' && rt.socket && !options?.forceNew) {
     return toSnapshot(rt);
   }
 
-  const cleanPairingPhone = options?.pairingPhone
-    ? options.pairingPhone.replace(/\D/g, '')
-    : null;
-  if (cleanPairingPhone && cleanPairingPhone.length >= 10) {
+  // Before starting a new pairing attempt, close any non-connected socket and wipe stale auth session
+  if (options?.forceNew || (cleanPairingPhone && rt.status !== 'CONNECTED')) {
+    await disconnectBaileysSession(tenantId, true);
+  }
+
+  if (cleanPairingPhone) {
     rt.pairingPhoneTarget = cleanPairingPhone;
   }
 
-  if ((rt.status === 'CONNECTING' || rt.status === 'QR_READY') && rt.socket) {
-    if (rt.pairingPhoneTarget && !rt.pairingCode && !rt.socket.authState?.creds?.registered) {
-      try {
-        const code = await rt.socket.requestPairingCode(rt.pairingPhoneTarget);
-        rt.pairingCode = code;
-        rt.updatedAt = new Date().toISOString();
-      } catch (err) {
-        rt.lastError =
-          err instanceof Error ? err.message : 'Falha ao gerar código de pareamento.';
-      }
-    }
+  if ((rt.status === 'CONNECTING' || rt.status === 'QR_READY') && rt.socket && !cleanPairingPhone) {
     return toSnapshot(rt);
   }
 
@@ -171,6 +180,9 @@ export async function connectBaileysSession(
   rt.updatedAt = new Date().toISOString();
 
   const authDir = getTenantAuthDir(tenantId);
+  if (cleanPairingPhone || (fs.existsSync(authDir) && !hasRegisteredCreds(authDir))) {
+    clearAuthDirectory(tenantId);
+  }
   fs.mkdirSync(authDir, { recursive: true });
 
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
@@ -186,7 +198,7 @@ export async function connectBaileysSession(
     ...(version ? { version } : {}),
     auth: state,
     logger: silentLogger,
-    browser: Browsers.ubuntu('PainelSync'),
+    browser: Browsers.ubuntu('Chrome'),
     printQRInTerminal: false,
     markOnlineOnConnect: false,
     generateHighQualityLinkPreview: false,
@@ -199,13 +211,20 @@ export async function connectBaileysSession(
     void saveCreds();
   });
 
-  if (rt.pairingPhoneTarget && !state.creds.registered) {
+  if (rt.pairingPhoneTarget && !sock.authState?.creds?.registered) {
+    const targetNumber = rt.pairingPhoneTarget.replace(/\D/g, '');
     setTimeout(() => {
-      if (rt.socket === sock && !state.creds.registered && rt.pairingPhoneTarget) {
+      if (
+        rt.socket === sock &&
+        !sock.authState?.creds?.registered &&
+        targetNumber.length >= 10 &&
+        !rt.pairingCode
+      ) {
         sock
-          .requestPairingCode(rt.pairingPhoneTarget)
+          .requestPairingCode(targetNumber)
           .then((code) => {
             rt.pairingCode = code;
+            rt.lastError = null;
             rt.updatedAt = new Date().toISOString();
           })
           .catch((err) => {
@@ -214,7 +233,7 @@ export async function connectBaileysSession(
             rt.updatedAt = new Date().toISOString();
           });
       }
-    }, 1500);
+    }, 3000);
   }
 
   sock.ev.on('connection.update', (update) => {

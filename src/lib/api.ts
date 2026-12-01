@@ -1,0 +1,582 @@
+import type {
+  CollectionSequenceResult,
+  CustomerItem,
+  DashboardKpis,
+  DiscoveryResponse,
+  FinancialTransaction,
+  GatewayItem,
+  IntegrationLog,
+  IntegrationMode,
+  InvoiceItem,
+  MonthlyFinancialPoint,
+  OperatorNotification,
+  PixCharge,
+  PixProvider,
+  PlanItem,
+  PlanType,
+  PublicPayInfo,
+  Quote,
+  QuoteItem,
+  ServerItem,
+  ServerType,
+  StoreItem,
+  StoreItemCategory,
+  StoreOrder,
+  SubscriptionStatus,
+  SupportedProviderMeta,
+  Tenant,
+  User,
+  WhatsappConfig,
+} from '../types';
+
+// Access and refresh tokens remain strictly in JS memory (never localStorage/sessionStorage).
+let memoryAccessToken: string | null = null;
+let memoryRefreshToken: string | null = null;
+
+export function setSessionTokens(accessToken: string | null, refreshToken: string | null): void {
+  memoryAccessToken = accessToken;
+  memoryRefreshToken = refreshToken;
+}
+
+export function clearSessionTokens(): void {
+  memoryAccessToken = null;
+  memoryRefreshToken = null;
+}
+
+async function tryRefreshAccessToken(): Promise<boolean> {
+  if (!memoryRefreshToken) return false;
+  try {
+    const res = await fetch('/api/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: memoryRefreshToken }),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { accessToken: string; refreshToken: string };
+    memoryAccessToken = data.accessToken;
+    memoryRefreshToken = data.refreshToken;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function request<T>(path: string, options: RequestInit = {}, retryOn401 = true): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  if (!headers.has('Content-Type') && options.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (memoryAccessToken) {
+    headers.set('Authorization', `Bearer ${memoryAccessToken}`);
+  }
+
+  const res = await fetch(path, { ...options, headers });
+
+  if (res.status === 401 && retryOn401 && memoryRefreshToken && !path.startsWith('/api/auth/')) {
+    const refreshed = await tryRefreshAccessToken();
+    if (refreshed) {
+      return request<T>(path, options, false);
+    }
+  }
+
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    canForceLocal?: boolean;
+  } & T;
+  if (!res.ok) {
+    const err = new Error(data.error || `Erro na requisição (${res.status})`) as Error & {
+      canForceLocal?: boolean;
+    };
+    if (data.canForceLocal) err.canForceLocal = true;
+    throw err;
+  }
+  return data;
+}
+
+export interface AuthSessionResponse {
+  accessToken: string;
+  refreshToken: string;
+  user: User;
+  tenant: Tenant;
+}
+
+export const api = {
+  // Auth
+  getBootstrapStatus: () => request<{ needsBootstrap: boolean }>('/api/auth/bootstrap-status'),
+
+  bootstrapAdmin: (payload: {
+    name: string;
+    email: string;
+    password: string;
+    companyName: string;
+  }) =>
+    request<AuthSessionResponse>('/api/auth/bootstrap-admin', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { email: string; password: string }) =>
+    request<AuthSessionResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  register: (payload: { name: string; email: string; password: string; companyName: string }) =>
+    request<AuthSessionResponse>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  forgotPassword: (email: string) =>
+    request<{ ok: boolean; message: string }>('/api/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  // Dashboard
+  getDashboardKpis: () => request<DashboardKpis>('/api/dashboard/kpis'),
+  getRecentActivity: () => request<{ items: IntegrationLog[] }>('/api/dashboard/recent-activity'),
+
+  // Servers
+  getServers: () => request<{ items: ServerItem[] }>('/api/servers'),
+  discoverServer: (url: string) =>
+    request<DiscoveryResponse>('/api/servers/discover', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+  createServer: (payload: {
+    name: string;
+    type: ServerType;
+    url: string;
+    integrationMode: IntegrationMode;
+    sandbox: boolean;
+    creditsTotal: number;
+    creditsRemaining: number;
+    credentials: { username: string; password: string; apiKey: string; proxy: string };
+    customActions?: import('../types').ServerCustomActions;
+    fieldMapping?: import('../types').ServerJsonFieldMapping;
+    rpaConfig?: import('../types').ServerRpaConfig;
+  }) =>
+    request<{ item: ServerItem }>('/api/servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateServer: (
+    id: string,
+    payload: {
+      name?: string;
+      type?: ServerType;
+      url?: string;
+      integrationMode?: IntegrationMode;
+      sandbox?: boolean;
+      creditsTotal?: number;
+      creditsRemaining?: number;
+      credentials?: { username?: string; password?: string; apiKey?: string; proxy?: string };
+      customActions?: import('../types').ServerCustomActions;
+      fieldMapping?: import('../types').ServerJsonFieldMapping;
+      rpaConfig?: import('../types').ServerRpaConfig;
+    },
+  ) =>
+    request<{ item: ServerItem }>(`/api/servers/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteServer: (id: string) =>
+    request<{ deleted: boolean }>(`/api/servers/${id}`, { method: 'DELETE' }),
+  testServerConnection: (id: string) =>
+    request<{
+      ok: boolean;
+      server: ServerItem;
+      recordsFound?: number | null;
+      detectedFields?: string[];
+      log: IntegrationLog;
+    }>(`/api/servers/${id}/test-connection`, { method: 'POST' }),
+  syncServer: (id: string) =>
+    request<import('../types').ServerSyncResult>(`/api/servers/${id}/sync`, { method: 'POST' }),
+  syncServerAsync: (id: string) =>
+    request<{ job: import('../types').SyncJobProgress; alreadyRunning: boolean }>(
+      `/api/servers/${id}/sync-async`,
+      { method: 'POST' },
+    ),
+  getSyncJobStatus: (jobId: string) =>
+    request<{ job: import('../types').SyncJobProgress; server: ServerItem | null }>(
+      `/api/servers/sync-jobs/${jobId}`,
+    ),
+  quickTestServer: (id: string) =>
+    request<{
+      username: string;
+      password: string;
+      serverUrl: string;
+      expiresAt: string;
+      sandbox: boolean;
+      log: IntegrationLog;
+    }>(`/api/servers/${id}/quick-test`, { method: 'POST' }),
+
+  // Customers
+  getCustomers: (params?: { search?: string; status?: string; pendingReview?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set('search', params.search);
+    if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+    if (params?.pendingReview) qs.set('pendingReview', 'true');
+    const query = qs.toString();
+    return request<{ items: CustomerItem[] }>(`/api/customers${query ? `?${query}` : ''}`);
+  },
+  createCustomer: (payload: {
+    name: string;
+    whatsapp: string;
+    cpfCnpj?: string;
+    planPriceCents?: number | null;
+    email: string;
+    serverId: string;
+    planId: string;
+    username?: string;
+    password?: string;
+    notes?: string;
+  }) =>
+    request<{ item: CustomerItem }>('/api/customers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateCustomer: (
+    id: string,
+    payload: Partial<{
+      name: string;
+      manualName: boolean;
+      whatsapp: string;
+      cpfCnpj: string;
+      planPriceCents: number | null;
+      email: string;
+      serverId: string;
+      planId: string;
+      username: string;
+      password: string;
+      expiresAt: string;
+      status: string;
+      notes: string;
+    }>,
+  ) =>
+    request<{ item: CustomerItem }>(`/api/customers/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  syncCustomer: (id: string) =>
+    request<{ item: CustomerItem; log: IntegrationLog }>(`/api/customers/${id}/sync`, {
+      method: 'POST',
+    }),
+  renewCustomer: (id: string, days = 30) =>
+    request<{ item: CustomerItem; log: IntegrationLog }>(`/api/customers/${id}/renew`, {
+      method: 'POST',
+      body: JSON.stringify({ days }),
+    }),
+  blockCustomer: (id: string, unblock?: boolean) =>
+    request<{ item: CustomerItem; log: IntegrationLog }>(`/api/customers/${id}/block`, {
+      method: 'POST',
+      body: JSON.stringify({ unblock }),
+    }),
+  deleteCustomer: (id: string, forceLocal = false) =>
+    request<{ deleted: boolean; softDeleted: boolean; deletedAt: string; log: IntegrationLog }>(
+      `/api/customers/${id}${forceLocal ? '?forceLocal=true' : ''}`,
+      { method: 'DELETE' },
+    ),
+  generateCustomerPix: (id: string, gatewayId?: string) =>
+    request<{ charge: PixCharge; customerName: string; planName: string }>(
+      `/api/customers/${id}/generate-pix`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ gatewayId }),
+      },
+    ),
+  chargeCustomerWhatsapp: (id: string) =>
+    request<{
+      charge: PixCharge;
+      customerName: string;
+      planName: string;
+      recipient: string;
+      previewMessage: string;
+      whatsappSent: boolean;
+      log: IntegrationLog;
+    }>(`/api/customers/${id}/charge-whatsapp`, {
+      method: 'POST',
+    }),
+  sendCustomerWhatsapp: (id: string) =>
+    request<{ sent: boolean; recipient: string; previewMessage: string; log: IntegrationLog }>(
+      `/api/customers/${id}/send-whatsapp`,
+      { method: 'POST' },
+    ),
+
+  // Plans
+  getPlans: () => request<{ items: PlanItem[] }>('/api/plans'),
+  createPlan: (payload: {
+    name: string;
+    serverId: string;
+    durationDays: number;
+    priceCents: number;
+    externalPlanId: string;
+  }) =>
+    request<{ item: PlanItem }>('/api/plans', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updatePlan: (
+    id: string,
+    payload: Partial<{
+      name: string;
+      serverId: string;
+      durationDays: number;
+      priceCents: number;
+      externalPlanId: string;
+    }>,
+  ) =>
+    request<{ item: PlanItem }>(`/api/plans/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deletePlan: (id: string) =>
+    request<{ deleted: boolean }>(`/api/plans/${id}`, { method: 'DELETE' }),
+
+  // Gateways
+  getGateways: () =>
+    request<{ items: GatewayItem[]; supportedProviders: SupportedProviderMeta[] }>('/api/gateways'),
+  saveGateway: (payload: {
+    provider: PixProvider;
+    label: string;
+    sandbox: boolean;
+    active: boolean;
+    apiKey?: string;
+    clientId?: string;
+    clientSecret?: string;
+    webhookSecret?: string;
+    certificateData?: string;
+    certificatePassword?: string;
+    pixKey?: string;
+    customApiUrl?: string;
+    customBrCodePath?: string;
+    customTxidPath?: string;
+    fallbackCpfCnpj?: string;
+  }) =>
+    request<{ item: GatewayItem }>('/api/gateways', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateGateway: (
+    id: string,
+    payload: Partial<{
+      label: string;
+      sandbox: boolean;
+      active: boolean;
+      apiKey: string;
+      clientId: string;
+      clientSecret: string;
+      webhookSecret: string;
+      certificateData: string;
+      certificatePassword: string;
+      pixKey: string;
+      customApiUrl: string;
+      customBrCodePath: string;
+      customTxidPath: string;
+      fallbackCpfCnpj: string;
+    }>,
+  ) =>
+    request<{ item: GatewayItem }>(`/api/gateways/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteGateway: (id: string) =>
+    request<{ deleted: boolean }>(`/api/gateways/${id}`, { method: 'DELETE' }),
+  testGatewayPix: (id: string) =>
+    request<{ charge: PixCharge; gatewayLabel: string }>(`/api/gateways/${id}/test-pix`, {
+      method: 'POST',
+    }),
+
+  // Webhook simulation helper for Pix modal
+  triggerPaymentWebhook: (gateway: PixProvider, tenantId: string, txid: string) =>
+    request<{ received: boolean; reconciled: boolean; status?: string; renewedCustomer?: string }>(
+      `/api/webhooks/payments/${gateway}/${tenantId}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ txid, status: 'PAID' }),
+      },
+    ),
+
+  // WhatsApp & Invoices
+  getWhatsappConfig: () => request<{ config: WhatsappConfig }>('/api/whatsapp/config'),
+  updateWhatsappConfig: (payload: {
+    apiUrl: string;
+    apiKey?: string;
+    webhookSecret?: string;
+    instanceName: string;
+    active: boolean;
+    autoCollectionEnabled?: boolean;
+    billingMessageTemplate: string;
+    renewalReceiptTemplate?: string;
+    reminderDaysBefore: number;
+  }) =>
+    request<{ config: WhatsappConfig }>('/api/whatsapp/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  getSupportAlerts: () => request<{ items: OperatorNotification[] }>('/api/whatsapp/support-alerts'),
+  resolveSupportAlert: (id: string, resumeBot = true) =>
+    request<{ item: OperatorNotification }>(`/api/whatsapp/support-alerts/${id}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ resumeBot }),
+    }),
+  getInvoices: (status = 'ALL') =>
+    request<{ items: InvoiceItem[] }>(
+      `/api/invoices${status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : ''}`,
+    ),
+  runCollectionSequence: () =>
+    request<CollectionSequenceResult>('/api/cron/regua-cobranca', {
+      method: 'POST',
+    }),
+
+  // Public PIX Checkout
+  getPublicPayInfo: (chargeToken: string) =>
+    request<PublicPayInfo>(`/api/public/pay/${encodeURIComponent(chargeToken)}`),
+  simulatePublicPay: (chargeToken: string) =>
+    request<{ ok: boolean; status: string }>(`/api/public/pay/${encodeURIComponent(chargeToken)}/simulate`, {
+      method: 'POST',
+    }),
+
+  // Financial & Quotes
+  getFinancialTransactions: (type: 'ALL' | 'INCOME' | 'EXPENSE' = 'ALL') =>
+    request<{ items: FinancialTransaction[] }>(
+      `/api/financial/transactions${type !== 'ALL' ? `?type=${type}` : ''}`,
+    ),
+  createFinancialTransaction: (payload: {
+    type: 'INCOME' | 'EXPENSE';
+    category: string;
+    description: string;
+    amountCents: number;
+    date: string;
+    customerId?: string | null;
+  }) =>
+    request<{ item: FinancialTransaction }>('/api/financial/transactions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteFinancialTransaction: (id: string) =>
+    request<{ deleted: boolean }>(`/api/financial/transactions/${id}`, { method: 'DELETE' }),
+  getMonthlyFinancialSummary: (year?: number) =>
+    request<{ year: number; months: MonthlyFinancialPoint[] }>(
+      `/api/financial/summary-monthly${year ? `?year=${year}` : ''}`,
+    ),
+
+  getQuotes: () => request<{ items: Quote[] }>('/api/quotes'),
+  createQuote: (payload: {
+    customerName: string;
+    customerPhone: string;
+    items: QuoteItem[];
+    validUntil?: string;
+  }) =>
+    request<{ item: Quote }>('/api/quotes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateQuote: (
+    id: string,
+    payload: Partial<{
+      customerName: string;
+      customerPhone: string;
+      items: QuoteItem[];
+      status: Quote['status'];
+      validUntil: string;
+    }>,
+  ) =>
+    request<{ item: Quote }>(`/api/quotes/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteQuote: (id: string) =>
+    request<{ deleted: boolean }>(`/api/quotes/${id}`, { method: 'DELETE' }),
+  convertQuoteToPix: (id: string) =>
+    request<{ quote: Quote; charge: PixCharge; paymentUrl: string }>(`/api/quotes/${id}/convert-pix`, {
+      method: 'POST',
+    }),
+
+  // Company Settings
+  getCompanySettings: () => request<{ tenant: Tenant }>('/api/company'),
+  updateCompanySettings: (payload: { name?: string; autoBlockAfterDays?: number }) =>
+    request<{ tenant: Tenant }>('/api/company', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  // Store Items & Orders
+  getStoreItems: () => request<{ items: StoreItem[] }>('/api/store/items'),
+  createStoreItem: (payload: {
+    name: string;
+    description: string;
+    category: StoreItemCategory;
+    priceCents: number;
+    deliveryMode: 'VOUCHER_STOCK' | 'DYNAMIC_CODE';
+    vouchers: string[];
+    dynamicPrefix?: string;
+    active: boolean;
+  }) =>
+    request<{ item: StoreItem }>('/api/store/items', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateStoreItem: (
+    id: string,
+    payload: Partial<{
+      name: string;
+      description: string;
+      category: StoreItemCategory;
+      priceCents: number;
+      deliveryMode: 'VOUCHER_STOCK' | 'DYNAMIC_CODE';
+      vouchers: string[];
+      dynamicPrefix: string;
+      active: boolean;
+    }>,
+  ) =>
+    request<{ item: StoreItem }>(`/api/store/items/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteStoreItem: (id: string) =>
+    request<{ deleted: boolean }>(`/api/store/items/${id}`, { method: 'DELETE' }),
+
+  getStoreOrders: () => request<{ items: StoreOrder[] }>('/api/store/orders'),
+  createStoreOrder: (payload: {
+    itemId: string;
+    buyerName: string;
+    buyerWhatsapp: string;
+    quantity: number;
+  }) =>
+    request<{ order: StoreOrder; charge: PixCharge; paymentUrl: string }>('/api/store/orders', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteStoreOrder: (id: string) =>
+    request<{ deleted: boolean }>(`/api/store/orders/${id}`, { method: 'DELETE' }),
+
+  // Logs
+  getLogs: (params?: { status?: string; engine?: string; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+    if (params?.engine && params.engine !== 'ALL') qs.set('engine', params.engine);
+    if (params?.search) qs.set('search', params.search);
+    const query = qs.toString();
+    return request<{ items: IntegrationLog[] }>(`/api/logs${query ? `?${query}` : ''}`);
+  },
+  getLogDetail: (id: string) => request<{ item: IntegrationLog }>(`/api/logs/${id}`),
+
+  // Admin
+  getAdminTenants: () => request<{ items: Tenant[] }>('/api/admin/tenants'),
+  updateAdminTenant: (
+    id: string,
+    payload: {
+      planType?: PlanType;
+      maxServers?: number;
+      maxClients?: number;
+      subscriptionStatus?: SubscriptionStatus;
+      expiresAt?: string;
+    },
+  ) =>
+    request<{ item: Tenant }>(`/api/admin/tenants/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+};

@@ -1,0 +1,85 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createServer as createViteServer } from 'vite';
+import { createApiRouter } from './server/routes.ts';
+import { runBillingCollectionSequence } from './server/billingEngine.ts';
+
+async function startServer() {
+  const app = express();
+  const PORT = Number.parseInt(process.env.PORT || '3000', 10);
+
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/download-project', (_req, res) => {
+    const filePath = path.resolve(process.cwd(), 'PainelSync-Project-Source.tar.gz');
+    if (fs.existsSync(filePath)) {
+      res.download(filePath, 'PainelSync-Project-Source.tar.gz');
+    } else {
+      res.status(404).send('Arquivo do projeto não encontrado.');
+    }
+  });
+
+  app.use('/api', createApiRouter());
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build não encontrado.');
+      }
+    });
+  }
+
+  // Internal Cron Scheduler for Billing Collection (Business Hours: 09:00, 14:00, 18:00 America/Sao_Paulo)
+  let lastRunRunKey = '';
+  setInterval(() => {
+    try {
+      const now = new Date();
+      const saoPauloTimeStr = now.toLocaleString('en-US', {
+        timeZone: 'America/Sao_Paulo',
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const [hourStr, minStr] = saoPauloTimeStr.split(':');
+      const hour = Number.parseInt(hourStr, 10);
+      const minute = Number.parseInt(minStr, 10);
+      const dateKey = now.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+
+      const isTargetHour = (hour === 9 || hour === 14 || hour === 18) && minute <= 35;
+      const runKey = `${dateKey}-${hour}`;
+
+      if (isTargetHour && lastRunRunKey !== runKey) {
+        lastRunRunKey = runKey;
+        void runBillingCollectionSequence().catch((err) => {
+          console.error('Automated billing cron execution error:', err);
+        });
+      }
+    } catch (err) {
+      console.error('Automated billing cron interval error:', err);
+    }
+  }, 30 * 60 * 1000);
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`PainelSync server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

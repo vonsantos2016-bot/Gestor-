@@ -1,0 +1,382 @@
+export type UserRole = 'SUPER_ADMIN' | 'TENANT_ADMIN' | 'OPERATOR';
+
+export type PlanType = 'TRIAL' | 'STARTER' | 'PRO' | 'ENTERPRISE';
+
+export type SubscriptionStatus = 'ACTIVE' | 'TRIAL' | 'PAST_DUE' | 'SUSPENDED';
+
+export type IntegrationMode = 'REST_API' | 'WEB_SESSION' | 'CUSTOM_WEBHOOK';
+
+export type ServerType = 'XTREAM_UI' | 'XUI_ONE' | 'UNIPLAY' | 'SIGMA' | 'CUSTOM';
+
+export type CustomerStatus = 'ACTIVE' | 'EXPIRING' | 'EXPIRED' | 'BLOCKED';
+
+export type PixProvider =
+  | 'MERCADO_PAGO'
+  | 'ASAAS'
+  | 'EFI_GERENCIANET'
+  | 'PAGSEGURO'
+  | 'OPENPIX'
+  | 'STRIPE_PIX'
+  | 'PUSHINPAY'
+  | 'CUSTOM_API';
+
+export type LogStatus = 'SUCCESS' | 'ERROR' | 'SANDBOX';
+
+export interface Tenant {
+  id: string;
+  name: string;
+  slug: string;
+  planType: PlanType;
+  maxServers: number;
+  maxClients: number;
+  subscriptionStatus: SubscriptionStatus;
+  autoBlockAfterDays?: number;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface User {
+  id: string;
+  tenantId: string;
+  name: string;
+  email: string;
+  passwordHash: string;
+  role: UserRole;
+  createdAt: string;
+}
+
+export interface ServerCredentialsEncrypted {
+  usernameEnc: string;
+  passwordEnc: string;
+  apiKeyEnc: string;
+  proxyEnc: string;
+}
+
+export interface ServerCustomActions {
+  info?: string;
+  clients?: string;
+  plans?: string;
+  quickTest?: string;
+  renew?: string;
+  block?: string;
+  delete?: string;
+}
+
+export interface ServerJsonFieldMapping {
+  listRootPath?: string;
+  idField?: string;
+  usernameField?: string;
+  nameField?: string;
+  expiresAtField?: string;
+  whatsappField?: string;
+  statusField?: string;
+}
+
+export interface ServerRpaConfig {
+  loginUrl?: string;
+  usernameSelector?: string;
+  passwordSelector?: string;
+  submitSelector?: string;
+  clientsPageUrl?: string;
+  searchInputSelector?: string;
+  renewButtonSelector?: string;
+  deleteButtonSelector?: string;
+}
+
+export interface ServerRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  type: ServerType;
+  url: string;
+  integrationMode: IntegrationMode;
+  sandbox: boolean;
+  creditsTotal: number;
+  creditsRemaining: number;
+  status: 'ONLINE' | 'OFFLINE' | 'UNVERIFIED';
+  lastSyncAt: string | null;
+  credentials: ServerCredentialsEncrypted;
+  sessionCookie?: string;
+  customActions?: ServerCustomActions;
+  fieldMapping?: ServerJsonFieldMapping;
+  rpaConfig?: ServerRpaConfig;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Plan {
+  id: string;
+  tenantId: string;
+  serverId: string;
+  name: string;
+  durationDays: number;
+  priceCents: number;
+  externalPlanId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Customer {
+  id: string;
+  tenantId: string;
+  serverId: string;
+  planId: string;
+  externalId?: string | null;
+  name: string;
+  manualName?: boolean;
+  pendingReview?: boolean;
+  syncError?: boolean;
+  whatsapp: string;
+  cpfCnpj?: string;
+  planPriceCents?: number | null;
+  email: string;
+  username: string;
+  passwordEnc: string;
+  status: CustomerStatus;
+  expiresAt: string;
+  notes: string;
+  rawMetadata?: Record<string, unknown> | null;
+  lastSyncedAt?: string | null;
+  deletedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SyncJobProgress {
+  jobId: string;
+  tenantId: string;
+  serverId: string;
+  serverName: string;
+  status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  batchesProcessed: number;
+  customersProcessed: number;
+  importedPlans: number;
+  importedCustomers: number;
+  updatedCustomers: number;
+  pendingReviewCount: number;
+  summary: string;
+  error: string | null;
+  diagnostics?: {
+    infoStatus: string;
+    clientsStatus: string;
+    plansStatus: string;
+    rawSamples: Record<string, unknown>;
+  };
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface GatewayConfig {
+  id: string;
+  tenantId: string;
+  provider: PixProvider;
+  label: string;
+  sandbox: boolean;
+  active: boolean;
+  apiKeyEnc: string;
+  clientIdEnc: string;
+  clientSecretEnc: string;
+  webhookSecretEnc: string;
+  certificateEnc?: string;
+  certificatePasswordEnc?: string;
+  pixKey?: string;
+  customApiUrl?: string;
+  customBrCodePath?: string;
+  customTxidPath?: string;
+  fallbackCpfCnpj?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PixCharge {
+  id: string;
+  tenantId: string;
+  gatewayId: string;
+  provider: PixProvider;
+  customerId: string | null;
+  storeOrderId?: string | null;
+  description?: string;
+  chargeToken?: string;
+  txid: string;
+  amountCents: number;
+  brCode: string;
+  qrCodeDataUrl: string;
+  status: 'PENDING' | 'PAID' | 'EXPIRED';
+  sandbox: boolean;
+  expiresAt: string;
+  paidAt: string | null;
+  createdAt: string;
+}
+
+export type InvoiceStage = 'D_MINUS_3' | 'D_MINUS_1' | 'D_ZERO' | 'D_PLUS_1' | 'D_PLUS_3' | 'MANUAL' | 'WEBHOOK';
+
+export type InvoiceStatus = 'PENDING' | 'PAID' | 'EXPIRED' | 'CANCELED';
+
+export interface Invoice {
+  id: string;
+  tenantId: string;
+  customerId: string;
+  customerName: string;
+  serverId: string;
+  planId: string;
+  pixChargeId: string | null;
+  txid: string;
+  amountCents: number;
+  status: InvoiceStatus;
+  stage: InvoiceStage;
+  dueDate: string;
+  brCode: string;
+  qrCodeDataUrl: string;
+  paidAt: string | null;
+  remoteRenewed: boolean;
+  remoteRenewMessage: string | null;
+  whatsappSent: boolean;
+  dispatchDateKey?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WhatsappConfig {
+  id: string;
+  tenantId: string;
+  apiUrl: string;
+  apiKeyEnc: string;
+  webhookSecretEnc?: string;
+  instanceName: string;
+  active: boolean;
+  autoCollectionEnabled?: boolean;
+  billingMessageTemplate: string;
+  renewalReceiptTemplate?: string;
+  reminderDaysBefore: number;
+  updatedAt: string;
+}
+
+export interface WhatsappBotSession {
+  id: string;
+  tenantId: string;
+  whatsappNormalized: string;
+  pausedUntil: string | null;
+  lastTestCreatedAt: string | null;
+  lastInteractionAt: string;
+}
+
+export interface OperatorNotification {
+  id: string;
+  tenantId: string;
+  customerId?: string | null;
+  customerName: string;
+  whatsappNormalized: string;
+  message: string;
+  status: 'OPEN' | 'RESOLVED';
+  createdAt: string;
+}
+
+export type StoreItemCategory = 'CREDITS' | 'APP_CODE' | 'EXTRA_SCREEN' | 'OTHER';
+
+export interface StoreItem {
+  id: string;
+  tenantId: string;
+  name: string;
+  description: string;
+  category: StoreItemCategory;
+  priceCents: number;
+  deliveryMode: 'VOUCHER_STOCK' | 'DYNAMIC_CODE';
+  vouchers: string[];
+  dynamicPrefix?: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoreOrder {
+  id: string;
+  tenantId: string;
+  itemId: string;
+  itemName: string;
+  buyerName: string;
+  buyerWhatsapp: string;
+  quantity: number;
+  unitPriceCents: number;
+  totalCents: number;
+  pixChargeId: string | null;
+  txid: string;
+  chargeToken: string;
+  status: 'PENDING' | 'PAID' | 'DELIVERED' | 'CANCELED';
+  deliveredVouchers: string[];
+  whatsappDelivered: boolean;
+  paidAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IntegrationLog {
+  id: string;
+  tenantId: string;
+  action: string;
+  engine: string;
+  status: LogStatus;
+  summary: string;
+  durationMs: number;
+  sandbox: boolean;
+  errorScreenshot: string | null;
+  metadata: Record<string, string | number | boolean | null>;
+  createdAt: string;
+}
+
+export interface PasswordResetRequest {
+  id: string;
+  email: string;
+  tokenHash: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface FinancialTransaction {
+  id: string;
+  tenantId: string;
+  type: 'INCOME' | 'EXPENSE';
+  category: string;
+  description: string;
+  amountCents: number;
+  date: string;
+  customerId?: string | null;
+  createdAt: string;
+}
+
+export interface QuoteItem {
+  description: string;
+  qty: number;
+  unitPriceCents: number;
+}
+
+export interface Quote {
+  id: string;
+  tenantId: string;
+  customerName: string;
+  customerPhone: string;
+  items: QuoteItem[];
+  totalCents: number;
+  status: 'DRAFT' | 'SENT' | 'APPROVED' | 'CONVERTED';
+  validUntil: string;
+  createdAt: string;
+}
+
+export interface DatabaseState {
+  tenants: Tenant[];
+  users: User[];
+  servers: ServerRecord[];
+  plans: Plan[];
+  customers: Customer[];
+  gateways: GatewayConfig[];
+  pixCharges: PixCharge[];
+  invoices: Invoice[];
+  whatsappConfigs: WhatsappConfig[];
+  whatsappBotSessions: WhatsappBotSession[];
+  supportAlerts: OperatorNotification[];
+  storeItems: StoreItem[];
+  storeOrders: StoreOrder[];
+  transactions: FinancialTransaction[];
+  quotes: Quote[];
+  logs: IntegrationLog[];
+  passwordResets: PasswordResetRequest[];
+}

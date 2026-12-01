@@ -1,0 +1,4118 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import {
+  decryptSecret,
+  encryptSecret,
+  hashPassword,
+  hashToken,
+  maskSecret,
+  signAccessToken,
+  signRefreshToken,
+  verifyAccessToken,
+  verifyPassword,
+  verifyRefreshToken,
+} from './crypto.ts';
+import type { AccessTokenPayload } from './crypto.ts';
+import { PIX_PROVIDER_META } from './pix.ts';
+import {
+  getPaymentGatewayStrategy,
+  normalizeCpfCnpj,
+} from './strategies/PaymentGatewayStrategy.ts';
+import { probeServerUrl, validatePublicHttpsUrl } from './ssrf.ts';
+import {
+  getExternalPanelAdapter,
+  getPanelAdapter,
+  resolveServerIntegrationMode,
+} from './adapters/PanelAdapter.ts';
+import {
+  reconcilePaidPixAndRenew,
+  runBillingCollectionSequence,
+  upsertInvoiceForCharge,
+} from './billingEngine.ts';
+import {
+  buildPublicPayUrl,
+  formatBillingMessage,
+  formatBrl,
+  sendEvolutionWhatsappText,
+} from './whatsapp.ts';
+import {
+  extrairNomePessoa,
+  isValidBrWhatsapp,
+  normalizeBrWhatsapp,
+} from './nameExtractor.ts';
+import { CLOUDFLARE_FRIENDLY_MESSAGE } from './panelConnector.ts';
+import {
+  addIntegrationLog,
+  computeEffectiveCustomerStatus,
+  createDiagnosticErrorScreenshotSvg,
+  ensureTenantWhatsappConfig,
+  getDb,
+  isCustomerNotDeleted,
+  newId,
+  persistStore,
+  seedWorkspaceForSuperAdmin,
+} from './store.ts';
+import { createSyncJob, getSyncJob, runServerSyncJob, startAsyncServerSync } from './syncWorker.ts';
+import type {
+  Customer,
+  FinancialTransaction,
+  GatewayConfig,
+  IntegrationMode,
+  OperatorNotification,
+  PixCharge,
+  PixProvider,
+  Plan,
+  PlanType,
+  Quote,
+  QuoteItem,
+  ServerJsonFieldMapping,
+  ServerRecord,
+  ServerRpaConfig,
+  ServerType,
+  StoreItem,
+  StoreItemCategory,
+  StoreOrder,
+  SubscriptionStatus,
+  Tenant,
+  User,
+} from './types.ts';
+
+interface AuthenticatedRequest extends Request {
+  auth?: AccessTokenPayload;
+}
+
+function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Token de autenticação ausente.' });
+    return;
+  }
+  const token = header.slice(7).trim();
+  const decoded = verifyAccessToken(token);
+  if (!decoded) {
+    res.status(401).json({ error: 'Sessão expirada ou token inválido.' });
+    return;
+  }
+  const db = getDb();
+  const user = db.users.find((u) => u.id === decoded.sub && u.tenantId === decoded.tenantId);
+  const tenant = db.tenants.find((t) => t.id === decoded.tenantId);
+  if (!user || !tenant) {
+    res.status(401).json({ error: 'Usuário ou tenant não encontrado.' });
+    return;
+  }
+  req.auth = decoded;
+  next();
+}
+
+function requireSuperAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  if (!req.auth || req.auth.role !== 'SUPER_ADMIN') {
+    res.status(403).json({ error: 'Acesso restrito a administradores da plataforma (SUPER_ADMIN).' });
+    return;
+  }
+  next();
+}
+
+function sanitizeUser(user: User) {
+  return {
+    id: user.id,
+    tenantId: user.tenantId,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    createdAt: user.createdAt,
+  };
+}
+
+function sanitizeFieldMapping(raw: unknown): ServerJsonFieldMapping | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const cleaned: ServerJsonFieldMapping = {
+    listRootPath: String(obj.listRootPath || '').trim() || undefined,
+    idField: String(obj.idField || '').trim() || undefined,
+    usernameField: String(obj.usernameField || '').trim() || undefined,
+    nameField: String(obj.nameField || '').trim() || undefined,
+    expiresAtField: String(obj.expiresAtField || '').trim() || undefined,
+    whatsappField: String(obj.whatsappField || '').trim() || undefined,
+    statusField: String(obj.statusField || '').trim() || undefined,
+  };
+  return Object.values(cleaned).some(Boolean) ? cleaned : undefined;
+}
+
+function sanitizeRpaConfig(raw: unknown): ServerRpaConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const cleaned: ServerRpaConfig = {
+    loginUrl: String(obj.loginUrl || '').trim() || undefined,
+    usernameSelector: String(obj.usernameSelector || '').trim() || undefined,
+    passwordSelector: String(obj.passwordSelector || '').trim() || undefined,
+    submitSelector: String(obj.submitSelector || '').trim() || undefined,
+    clientsPageUrl: String(obj.clientsPageUrl || '').trim() || undefined,
+    searchInputSelector: String(obj.searchInputSelector || '').trim() || undefined,
+    renewButtonSelector: String(obj.renewButtonSelector || '').trim() || undefined,
+    deleteButtonSelector: String(obj.deleteButtonSelector || '').trim() || undefined,
+  };
+  return Object.values(cleaned).some(Boolean) ? cleaned : undefined;
+}
+
+function sanitizeServer(server: ServerRecord) {
+  return {
+    id: server.id,
+    tenantId: server.tenantId,
+    name: server.name,
+    type: server.type,
+    url: server.url,
+    integrationMode: server.integrationMode,
+    sandbox: server.sandbox,
+    creditsTotal: server.creditsTotal,
+    creditsRemaining: server.creditsRemaining,
+    status: server.status,
+    lastSyncAt: server.lastSyncAt,
+    customActions: server.customActions || {},
+    fieldMapping: server.fieldMapping || {},
+    rpaConfig: server.rpaConfig || {},
+    credentials: {
+      username: decryptSecret(server.credentials.usernameEnc),
+      passwordMasked: maskSecret(server.credentials.passwordEnc),
+      hasPassword: Boolean(server.credentials.passwordEnc),
+      apiKeyMasked: maskSecret(server.credentials.apiKeyEnc),
+      hasApiKey: Boolean(server.credentials.apiKeyEnc),
+      proxyMasked: maskSecret(server.credentials.proxyEnc),
+      hasProxy: Boolean(server.credentials.proxyEnc),
+    },
+    createdAt: server.createdAt,
+    updatedAt: server.updatedAt,
+  };
+}
+
+const processingCustomerLocks = new Set<string>();
+
+function sanitizeCustomer(customer: Customer) {
+  return {
+    id: customer.id,
+    tenantId: customer.tenantId,
+    serverId: customer.serverId,
+    planId: customer.planId,
+    externalId: customer.externalId ?? null,
+    name: customer.name,
+    manualName: Boolean(customer.manualName),
+    pendingReview: Boolean(customer.pendingReview),
+    syncError: Boolean(customer.syncError),
+    whatsapp: customer.whatsapp,
+    cpfCnpj: customer.cpfCnpj || '',
+    planPriceCents: customer.planPriceCents ?? null,
+    email: customer.email,
+    username: customer.username,
+    password: decryptSecret(customer.passwordEnc),
+    status: computeEffectiveCustomerStatus(customer),
+    rawStatus: customer.status,
+    expiresAt: customer.expiresAt,
+    notes: customer.notes,
+    lastSyncedAt: customer.lastSyncedAt ?? null,
+    deletedAt: customer.deletedAt ?? null,
+    createdAt: customer.createdAt,
+    updatedAt: customer.updatedAt,
+  };
+}
+
+function sanitizeGateway(gateway: GatewayConfig) {
+  return {
+    id: gateway.id,
+    tenantId: gateway.tenantId,
+    provider: gateway.provider,
+    providerName: PIX_PROVIDER_META[gateway.provider]?.name || gateway.provider,
+    providerDescription: PIX_PROVIDER_META[gateway.provider]?.description || '',
+    label: gateway.label,
+    sandbox: gateway.sandbox,
+    active: gateway.active,
+    hasApiKey: Boolean(gateway.apiKeyEnc),
+    apiKeyMasked: maskSecret(gateway.apiKeyEnc),
+    hasClientId: Boolean(gateway.clientIdEnc),
+    clientIdMasked: maskSecret(gateway.clientIdEnc),
+    hasClientSecret: Boolean(gateway.clientSecretEnc),
+    clientSecretMasked: maskSecret(gateway.clientSecretEnc),
+    hasWebhookSecret: Boolean(gateway.webhookSecretEnc),
+    webhookSecretMasked: maskSecret(gateway.webhookSecretEnc),
+    hasCertificate: Boolean(gateway.certificateEnc),
+    certificateMasked: maskSecret(gateway.certificateEnc),
+    hasCertificatePassword: Boolean(gateway.certificatePasswordEnc),
+    pixKey: gateway.pixKey || '',
+    customApiUrl: gateway.customApiUrl || '',
+    customBrCodePath: gateway.customBrCodePath || '',
+    customTxidPath: gateway.customTxidPath || '',
+    fallbackCpfCnpj: gateway.fallbackCpfCnpj || '',
+    webhookPath: `/api/webhooks/pix/${gateway.tenantId}/${gateway.provider}`,
+    createdAt: gateway.createdAt,
+    updatedAt: gateway.updatedAt,
+  };
+}
+
+function slugify(input: string): string {
+  return (
+    input
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'workspace'
+  );
+}
+
+const VALID_PROVIDERS = new Set<PixProvider>([
+  'MERCADO_PAGO',
+  'ASAAS',
+  'EFI_GERENCIANET',
+  'PAGSEGURO',
+  'OPENPIX',
+  'STRIPE_PIX',
+  'PUSHINPAY',
+  'CUSTOM_API',
+]);
+
+const VALID_SERVER_TYPES = new Set<ServerType>([
+  'XTREAM_UI',
+  'XUI_ONE',
+  'UNIPLAY',
+  'SIGMA',
+  'CUSTOM',
+]);
+
+const VALID_MODES = new Set<IntegrationMode>([
+  'REST_API',
+  'WEB_SESSION',
+  'CUSTOM_WEBHOOK',
+]);
+
+function maskPersonName(fullName: string): string {
+  const parts = String(fullName || 'Cliente')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'Cliente';
+  return parts
+    .map((p, idx) => {
+      if (idx === 0) {
+        return p.length <= 2 ? p : `${p.slice(0, 2)}${'*'.repeat(Math.min(4, p.length - 2))}`;
+      }
+      return `${p[0]}***`;
+    })
+    .join(' ');
+}
+
+function timingSafeSecretEqual(expected: string, provided: string): boolean {
+  if (!expected || !provided) return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(provided, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function createApiRouter(): express.Router {
+  const router = express.Router();
+
+  // =========================================================================
+  // AUTHENTICATION ROUTES
+  // =========================================================================
+
+  router.get('/auth/bootstrap-status', (_req, res) => {
+    const db = getDb();
+    const hasSuperAdmin = db.users.some((u) => u.role === 'SUPER_ADMIN');
+    res.json({ needsBootstrap: !hasSuperAdmin });
+  });
+
+  router.post('/auth/bootstrap-admin', (req, res) => {
+    const db = getDb();
+    const hasSuperAdmin = db.users.some((u) => u.role === 'SUPER_ADMIN');
+    if (hasSuperAdmin) {
+      res.status(409).json({ error: 'O Super Admin inicial já foi configurado.' });
+      return;
+    }
+
+    const name = String(req.body?.name || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const companyName = String(req.body?.companyName || 'PainelSync Operações').trim();
+
+    if (!name || !email || !email.includes('@') || password.length < 8) {
+      res.status(400).json({
+        error: 'Informe nome completo, e-mail válido e senha com pelo menos 8 caracteres.',
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const tenant: Tenant = {
+      id: newId('tnt'),
+      name: companyName,
+      slug: slugify(companyName),
+      planType: 'ENTERPRISE',
+      maxServers: 50,
+      maxClients: 5000,
+      subscriptionStatus: 'ACTIVE',
+      expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
+      createdAt: now,
+    };
+
+    const user: User = {
+      id: newId('usr'),
+      tenantId: tenant.id,
+      name,
+      email,
+      passwordHash: hashPassword(password),
+      role: 'SUPER_ADMIN',
+      createdAt: now,
+    };
+
+    db.tenants.push(tenant);
+    db.users.push(user);
+    seedWorkspaceForSuperAdmin(tenant, user);
+    persistStore();
+
+    const accessToken = signAccessToken(user);
+    const refreshToken = signRefreshToken(user);
+
+    res.status(201).json({
+      accessToken,
+      refreshToken,
+      user: sanitizeUser(user),
+      tenant,
+    });
+  });
+
+  // POST /api/auth/login
+  router.post('/auth/login', (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    if (!email || !password) {
+      res.status(400).json({ error: 'Informe e-mail e senha para entrar.' });
+      return;
+    }
+
+    const db = getDb();
+    const user = db.users.find((u) => u.email === email);
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      res.status(401).json({ error: 'Credenciais inválidas.' });
+      return;
+    }
+
+    const tenant = db.tenants.find((t) => t.id === user.tenantId);
+    if (!tenant) {
+      res.status(403).json({ error: 'Tenant associado não encontrado.' });
+      return;
+    }
+
+    if (tenant.subscriptionStatus === 'SUSPENDED') {
+      res.status(403).json({ error: 'Assinatura suspensa. Contate o administrador.' });
+      return;
+    }
+
+    const accessToken = signAccessToken(user);
+    const refreshToken = signRefreshToken(user);
+
+    res.json({
+      accessToken,
+      refreshToken,
+      user: sanitizeUser(user),
+      tenant,
+    });
+  });
+
+  // POST /api/auth/register
+  router.post('/auth/register', (req, res) => {
+    const name = String(req.body?.name || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const companyName = String(req.body?.companyName || '').trim() || `${name} Workspace`;
+
+    if (!name || !email || !email.includes('@') || password.length < 8) {
+      res.status(400).json({
+        error: 'Preencha nome, e-mail válido e senha com no mínimo 8 caracteres.',
+      });
+      return;
+    }
+
+    const db = getDb();
+    if (db.users.some((u) => u.email === email)) {
+      res.status(409).json({ error: 'Já existe uma conta cadastrada com este e-mail.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const trialExpires = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
+
+    const tenant: Tenant = {
+      id: newId('tnt'),
+      name: companyName,
+      slug: `${slugify(companyName)}-${crypto.randomBytes(2).toString('hex')}`,
+      planType: 'TRIAL',
+      maxServers: 2,
+      maxClients: 50,
+      subscriptionStatus: 'TRIAL',
+      expiresAt: trialExpires,
+      createdAt: now,
+    };
+
+    const user: User = {
+      id: newId('usr'),
+      tenantId: tenant.id,
+      name,
+      email,
+      passwordHash: hashPassword(password),
+      role: 'TENANT_ADMIN',
+      createdAt: now,
+    };
+
+    db.tenants.push(tenant);
+    db.users.push(user);
+    ensureTenantWhatsappConfig(tenant.id);
+    addIntegrationLog({
+      tenantId: tenant.id,
+      action: 'TENANT_REGISTER',
+      engine: 'AUTH',
+      status: 'SUCCESS',
+      summary: `Workspace trial "${tenant.name}" criado com validade de 14 dias.`,
+      durationMs: 24,
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: { email: user.email, planType: 'TRIAL' },
+    });
+    persistStore();
+
+    const accessToken = signAccessToken(user);
+    const refreshToken = signRefreshToken(user);
+
+    res.status(201).json({
+      accessToken,
+      refreshToken,
+      user: sanitizeUser(user),
+      tenant,
+    });
+  });
+
+  // POST /api/auth/refresh
+  router.post('/auth/refresh', (req, res) => {
+    const refreshToken = String(req.body?.refreshToken || '').trim();
+    if (!refreshToken) {
+      res.status(400).json({ error: 'Refresh token obrigatório.' });
+      return;
+    }
+
+    const decoded = verifyRefreshToken(refreshToken);
+    if (!decoded) {
+      res.status(401).json({ error: 'Refresh token inválido ou expirado.' });
+      return;
+    }
+
+    const db = getDb();
+    const user = db.users.find((u) => u.id === decoded.sub && u.tenantId === decoded.tenantId);
+    const tenant = db.tenants.find((t) => t.id === decoded.tenantId);
+    if (!user || !tenant) {
+      res.status(401).json({ error: 'Conta não encontrada.' });
+      return;
+    }
+
+    const accessToken = signAccessToken(user);
+    const nextRefreshToken = signRefreshToken(user);
+
+    res.json({
+      accessToken,
+      refreshToken: nextRefreshToken,
+      user: sanitizeUser(user),
+      tenant,
+    });
+  });
+
+  // POST /api/auth/forgot-password
+  router.post('/auth/forgot-password', (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Informe um e-mail válido.' });
+      return;
+    }
+
+    const db = getDb();
+    const user = db.users.find((u) => u.email === email);
+    if (user) {
+      const resetToken = crypto.randomBytes(24).toString('hex');
+      db.passwordResets.push({
+        id: newId('rst'),
+        email,
+        tokenHash: hashToken(resetToken),
+        expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+        createdAt: new Date().toISOString(),
+      });
+      persistStore();
+    }
+
+    res.json({
+      ok: true,
+      message:
+        'Se o e-mail estiver cadastrado em nossa base, enviaremos as instruções de redefinição em instantes.',
+    });
+  });
+
+  // =========================================================================
+  // UNIVERSAL PAYMENT WEBHOOK (unauthenticated external callback, tenant-scoped)
+  // =========================================================================
+
+  const handlePaymentWebhook = async (
+    req: Request,
+    res: Response,
+    gatewayParam: PixProvider,
+    tenantId: string,
+  ) => {
+    const db = getDb();
+
+    const tenant = db.tenants.find((t) => t.id === tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Tenant não encontrado.' });
+      return;
+    }
+
+    if (!VALID_PROVIDERS.has(gatewayParam)) {
+      res.status(400).json({ error: 'Gateway de pagamento inválido.' });
+      return;
+    }
+
+    const gatewayConfig = db.gateways.find(
+      (g) => g.tenantId === tenantId && g.provider === gatewayParam,
+    );
+
+    if (gatewayConfig?.webhookSecretEnc) {
+      const strategy = getPaymentGatewayStrategy(gatewayParam);
+      const validSig = strategy.validarAssinaturaWebhook(req.headers, gatewayConfig);
+      const authHeader = req.headers['authorization'];
+      const hasAnyHeader = Boolean(
+        req.headers['x-webhook-secret'] ||
+          req.headers['x-asaas-access-token'] ||
+          req.headers['x-openpix-signature'] ||
+          req.headers['x-signature'] ||
+          authHeader,
+      );
+      if ((!gatewayConfig.sandbox && !validSig) || (hasAnyHeader && !validSig)) {
+        res.status(401).json({ error: 'Assinatura de webhook inválida.' });
+        return;
+      }
+    }
+
+    const bodyObj = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const paymentSub =
+      bodyObj.payment && typeof bodyObj.payment === 'object'
+        ? (bodyObj.payment as Record<string, unknown>)
+        : null;
+    const txid = String(
+      bodyObj.txid ||
+        bodyObj.correlationID ||
+        paymentSub?.externalReference ||
+        bodyObj.external_reference ||
+        bodyObj.id ||
+        '',
+    ).trim();
+
+    if (!txid) {
+      res.status(400).json({ error: 'Identificador da cobrança (txid) obrigatório.' });
+      return;
+    }
+
+    const statusRaw = String(bodyObj.status || paymentSub?.status || 'PAID').toUpperCase();
+    const customerId = bodyObj.customerId ? String(bodyObj.customerId) : undefined;
+
+    const result = await reconcilePaidPixAndRenew({
+      tenantId,
+      provider: gatewayParam,
+      txid,
+      customerId,
+      statusRaw,
+      sandboxFallback: gatewayConfig?.sandbox ?? true,
+    });
+
+    if (!result.matched || !result.charge) {
+      res.json({ received: true, reconciled: false });
+      return;
+    }
+
+    res.json({
+      received: true,
+      reconciled: true,
+      chargeId: result.charge.id,
+      invoiceId: result.invoice?.id || null,
+      status: result.charge.status,
+      renewedCustomer: result.renewedCustomerName,
+      remoteRenewed: result.remoteRenewed,
+      whatsappReceiptSent: result.whatsappReceiptSent,
+    });
+  };
+
+  // POST /api/webhooks/payments/:gateway/:tenantId
+  router.post('/webhooks/payments/:gateway/:tenantId', (req, res) => {
+    const gatewayParam = String(req.params.gateway || '').toUpperCase() as PixProvider;
+    const tenantId = String(req.params.tenantId || '').trim();
+    void handlePaymentWebhook(req, res, gatewayParam, tenantId);
+  });
+
+  // POST /api/webhooks/pix/:tenantId/:provider
+  router.post('/webhooks/pix/:tenantId/:provider', (req, res) => {
+    const tenantId = String(req.params.tenantId || '').trim();
+    const gatewayParam = String(req.params.provider || '').toUpperCase() as PixProvider;
+    void handlePaymentWebhook(req, res, gatewayParam, tenantId);
+  });
+
+  // POST /api/cron/regua-cobranca (Supports x-cron-secret OR authenticated tenant JWT)
+  router.post('/cron/regua-cobranca', async (req, res) => {
+    const host = req.get('host');
+    const baseHostUrl = host ? `${req.protocol}://${host}` : undefined;
+    const cronSecretEnv = (process.env.CRON_SECRET || '').trim();
+    const headerSecret = String(req.headers['x-cron-secret'] || '').trim();
+
+    if (cronSecretEnv && headerSecret) {
+      const expectedBuf = Buffer.from(cronSecretEnv, 'utf8');
+      const providedBuf = Buffer.from(headerSecret, 'utf8');
+      if (
+        expectedBuf.length === providedBuf.length &&
+        crypto.timingSafeEqual(expectedBuf, providedBuf)
+      ) {
+        const summary = await runBillingCollectionSequence({
+          respectAutoToggle: true,
+          baseHostUrl,
+        });
+        res.json(summary);
+        return;
+      }
+      res.status(401).json({ error: 'Segredo de cron inválido.' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Autenticação obrigatória para executar régua de cobrança.' });
+      return;
+    }
+
+    const token = authHeader.slice(7).trim();
+    const decoded = verifyAccessToken(token);
+    if (!decoded) {
+      res.status(401).json({ error: 'Sessão expirada ou token inválido.' });
+      return;
+    }
+
+    const db = getDb();
+    const user = db.users.find((u) => u.id === decoded.sub && u.tenantId === decoded.tenantId);
+    const tenant = db.tenants.find((t) => t.id === decoded.tenantId);
+    if (!user || !tenant) {
+      res.status(401).json({ error: 'Usuário ou tenant não encontrado.' });
+      return;
+    }
+
+    const summary = await runBillingCollectionSequence({
+      tenantId: decoded.tenantId,
+      respectAutoToggle: false,
+      baseHostUrl,
+    });
+    res.json(summary);
+  });
+
+  // =========================================================================
+  // PUBLIC PIX CHECKOUT (/api/public/pay/:chargeToken)
+  // =========================================================================
+
+  router.get('/public/pay/:chargeToken', (req, res) => {
+    const token = String(req.params.chargeToken || '').trim();
+    if (!token) {
+      res.status(400).json({ error: 'Token de cobrança inválido.' });
+      return;
+    }
+
+    const db = getDb();
+    const charge = db.pixCharges.find((c) => c.chargeToken === token);
+    if (!charge) {
+      res.status(404).json({ error: 'Cobrança PIX não encontrada ou expirada.' });
+      return;
+    }
+
+    const tenant = db.tenants.find((t) => t.id === charge.tenantId);
+    const customer = charge.customerId
+      ? db.customers.find((c) => c.id === charge.customerId && c.tenantId === charge.tenantId)
+      : null;
+    const invoice = db.invoices.find(
+      (inv) => inv.tenantId === charge.tenantId && (inv.pixChargeId === charge.id || inv.txid === charge.txid),
+    );
+    const storeOrder = charge.storeOrderId
+      ? db.storeOrders.find((o) => o.id === charge.storeOrderId && o.tenantId === charge.tenantId)
+      : db.storeOrders.find((o) => o.txid === charge.txid && o.tenantId === charge.tenantId);
+    const plan = invoice
+      ? db.plans.find((p) => p.id === invoice.planId && p.tenantId === charge.tenantId)
+      : customer
+        ? db.plans.find((p) => p.id === customer.planId && p.tenantId === charge.tenantId)
+        : null;
+
+    const rawName = storeOrder?.buyerName || customer?.name || invoice?.customerName || 'Cliente';
+    const description =
+      charge.description ||
+      (storeOrder ? `${storeOrder.itemName} (x${storeOrder.quantity})` : plan?.name || 'Renovação de Assinatura');
+
+    let effectiveStatus = charge.status;
+    if (effectiveStatus === 'PENDING' && new Date(charge.expiresAt).getTime() <= Date.now()) {
+      effectiveStatus = 'EXPIRED';
+    }
+
+    res.json({
+      chargeToken: charge.chargeToken,
+      txid: charge.txid,
+      status: effectiveStatus,
+      amountCents: charge.amountCents,
+      brCode: charge.brCode,
+      qrCodeDataUrl: charge.qrCodeDataUrl,
+      expiresAt: charge.expiresAt,
+      paidAt: charge.paidAt,
+      customerNameMasked: maskPersonName(rawName),
+      description,
+      merchantName: tenant?.name || 'PainelSync',
+      provider: charge.provider,
+      providerName: PIX_PROVIDER_META[charge.provider]?.name || charge.provider,
+      sandbox: charge.sandbox,
+    });
+  });
+
+  // Sandbox-only confirmation helper for public checkout preview
+  router.post('/public/pay/:chargeToken/simulate', async (req, res) => {
+    const token = String(req.params.chargeToken || '').trim();
+    const db = getDb();
+    const charge = db.pixCharges.find((c) => c.chargeToken === token);
+    if (!charge) {
+      res.status(404).json({ error: 'Cobrança não encontrada.' });
+      return;
+    }
+    if (!charge.sandbox) {
+      res.status(403).json({ error: 'Simulação disponível apenas para cobranças em modo Sandbox.' });
+      return;
+    }
+
+    const result = await reconcilePaidPixAndRenew({
+      tenantId: charge.tenantId,
+      provider: charge.provider,
+      txid: charge.txid,
+      statusRaw: 'PAID',
+      sandboxFallback: true,
+    });
+    res.json({ ok: result.reconciled, status: result.charge?.status || charge.status });
+  });
+
+  // =========================================================================
+  // WHATSAPP EVOLUTION SELF-SERVICE CHATBOT WEBHOOK
+  // =========================================================================
+
+  router.post('/webhooks/evolution/:tenantId', async (req, res) => {
+    const tenantId = String(req.params.tenantId || '').trim();
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Tenant não encontrado.' });
+      return;
+    }
+
+    const wpp = ensureTenantWhatsappConfig(tenantId);
+    const configuredToken = decryptSecret(wpp.webhookSecretEnc || '') || decryptSecret(wpp.apiKeyEnc);
+
+    if (configuredToken) {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      const providedToken = String(
+        req.headers['apikey'] ||
+          req.headers['x-webhook-secret'] ||
+          req.headers['x-evolution-secret'] ||
+          bearer ||
+          req.query?.token ||
+          req.body?.apikey ||
+          '',
+      ).trim();
+
+      if (!timingSafeSecretEqual(configuredToken, providedToken)) {
+        res.status(401).json({ error: 'Token da instância Evolution API inválido.' });
+        return;
+      }
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const eventName = String(body.event || 'MESSAGES_UPSERT').toUpperCase().replace(/\./g, '_');
+    if (eventName !== 'MESSAGES_UPSERT') {
+      res.json({ received: true, ignored: true, reason: `Evento ${eventName} ignorado.` });
+      return;
+    }
+
+    const dataObj = (body.data && typeof body.data === 'object' ? body.data : body) as Record<string, unknown>;
+    const keyObj = (dataObj.key && typeof dataObj.key === 'object' ? dataObj.key : {}) as Record<string, unknown>;
+    if (keyObj.fromMe === true) {
+      res.json({ received: true, ignored: true, reason: 'Mensagem enviada pela própria instância.' });
+      return;
+    }
+
+    const remoteJid = String(keyObj.remoteJid || dataObj.remoteJid || body.sender || '').trim();
+    if (!remoteJid || remoteJid.includes('@g.us')) {
+      res.json({ received: true, ignored: true, reason: 'Remetente inválido ou mensagem de grupo.' });
+      return;
+    }
+
+    const msgObj = (dataObj.message && typeof dataObj.message === 'object'
+      ? dataObj.message
+      : {}) as Record<string, unknown>;
+    const extObj = (msgObj.extendedTextMessage && typeof msgObj.extendedTextMessage === 'object'
+      ? msgObj.extendedTextMessage
+      : {}) as Record<string, unknown>;
+    const incomingText = String(
+      msgObj.conversation || extObj.text || dataObj.text || body.text || '',
+    ).trim();
+
+    if (!incomingText) {
+      res.json({ received: true, ignored: true, reason: 'Mensagem sem conteúdo textual.' });
+      return;
+    }
+
+    const rawDigits = remoteJid.split('@')[0].replace(/\D/g, '');
+    const whatsappNormalized = normalizeBrWhatsapp(rawDigits);
+    if (!whatsappNormalized) {
+      res.json({ received: true, ignored: true, reason: 'Telefone não reconhecido.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    let botSession = db.whatsappBotSessions.find(
+      (s) => s.tenantId === tenantId && s.whatsappNormalized === whatsappNormalized,
+    );
+    if (!botSession) {
+      botSession = {
+        id: newId('bot'),
+        tenantId,
+        whatsappNormalized,
+        pausedUntil: null,
+        lastTestCreatedAt: null,
+        lastInteractionAt: nowIso,
+      };
+      db.whatsappBotSessions.push(botSession);
+    }
+    botSession.lastInteractionAt = nowIso;
+
+    if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > nowMs) {
+      persistStore();
+      res.json({ received: true, action: 'BOT_PAUSED', pausedUntil: botSession.pausedUntil });
+      return;
+    }
+
+    const customer = db.customers.find(
+      (c) =>
+        c.tenantId === tenantId &&
+        isCustomerNotDeleted(c) &&
+        normalizeBrWhatsapp(c.whatsapp) === whatsappNormalized,
+    );
+
+    const command = incomingText.trim().split(/\s+/)[0];
+    const host = req.get('host');
+    const baseHostUrl = host ? `${req.protocol}://${host}` : undefined;
+
+    let replyText = '';
+    let actionTaken = 'MENU';
+
+    if (command === '0') {
+      actionTaken = 'HANDOFF_OPERATOR';
+      botSession.pausedUntil = new Date(nowMs + 4 * 60 * 60 * 1000).toISOString();
+
+      const alert: OperatorNotification = {
+        id: newId('alt'),
+        tenantId,
+        customerId: customer?.id || null,
+        customerName: customer?.name || String(dataObj.pushName || whatsappNormalized),
+        whatsappNormalized,
+        message: 'Cliente solicitou atendimento humano pelo chatbot WhatsApp (Opção 0).',
+        status: 'OPEN',
+        createdAt: nowIso,
+      };
+      db.supportAlerts.unshift(alert);
+      if (db.supportAlerts.length > 200) db.supportAlerts = db.supportAlerts.slice(0, 200);
+
+      replyText =
+        'Atendimento humano solicitado! As respostas automáticas foram pausadas por 4 horas e um operador já foi notificado para falar com você.';
+    } else if (command === '1') {
+      actionTaken = 'RENEW_PIX';
+      if (!customer) {
+        replyText =
+          'Não localizamos uma assinatura ativa para este número de WhatsApp. Digite 3 para gerar um Teste Grátis ou 0 para falar com um atendente.';
+      } else {
+        const gateway =
+          db.gateways.find((g) => g.tenantId === tenantId && g.active) ||
+          db.gateways.find((g) => g.tenantId === tenantId);
+
+        if (!gateway) {
+          replyText =
+            'No momento nenhum gateway PIX está disponível. Digite 0 para falar com um atendente.';
+        } else {
+          const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
+          const amountCents = customer.planPriceCents || plan?.priceCents || 3500;
+          const webhookUrl = baseHostUrl
+            ? `${baseHostUrl}/api/webhooks/pix/${tenantId}/${gateway.provider}`
+            : undefined;
+          const generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
+            gateway,
+            amountCents,
+            merchantName: tenant.name,
+            description: `${plan?.name || 'Renovação'} - ${customer.name}`,
+            customerName: customer.name,
+            customerEmail: customer.email || undefined,
+            customerCpfCnpj: customer.cpfCnpj || undefined,
+            webhookUrl,
+            txidPrefix: 'BOT',
+          });
+          const chargeToken = crypto.randomBytes(12).toString('hex');
+          const charge: PixCharge = {
+            id: newId('pix'),
+            tenantId,
+            gatewayId: gateway.id,
+            provider: gateway.provider,
+            customerId: customer.id,
+            description: `${plan?.name || 'Renovação'} - Autoatendimento`,
+            chargeToken,
+            txid: generated.txid,
+            amountCents,
+            brCode: generated.brCode,
+            qrCodeDataUrl: generated.qrCodeDataUrl,
+            status: 'PENDING',
+            sandbox: gateway.sandbox,
+            expiresAt: new Date(nowMs + 60 * 60 * 1000).toISOString(),
+            paidAt: null,
+            createdAt: nowIso,
+          };
+          db.pixCharges.unshift(charge);
+          upsertInvoiceForCharge({
+            tenantId,
+            customer,
+            planId: customer.planId,
+            charge,
+            stage: 'MANUAL',
+            whatsappSent: true,
+          });
+          const payUrl = buildPublicPayUrl(chargeToken, baseHostUrl);
+          replyText = [
+            `PIX gerado para ${customer.name} (${plan?.name || 'Assinatura'}) — Valor: ${formatBrl(amountCents)}`,
+            '',
+            `Link de pagamento: ${payUrl}`,
+            '',
+            `PIX Copia e Cola:`,
+            generated.brCode,
+          ].join('\n');
+        }
+      }
+    } else if (command === '2') {
+      actionTaken = 'ACCESS_DATA';
+      if (!customer) {
+        replyText =
+          'Não localizamos cadastro vinculado a este WhatsApp. Digite 3 para gerar um Teste Grátis ou 0 para falar com um atendente.';
+      } else {
+        const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
+        const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
+        const plainPass = decryptSecret(customer.passwordEnc);
+        const expiryPt = new Date(customer.expiresAt).toLocaleDateString('pt-BR', {
+          timeZone: 'America/Sao_Paulo',
+        });
+        replyText = [
+          `Seus Dados de Acesso (${customer.name}):`,
+          `Servidor: ${server?.name || 'Principal'}`,
+          `Usuário: ${customer.username}`,
+          `Senha: ${plainPass || '******'}`,
+          `Plano: ${plan?.name || 'Mensal'}`,
+          `Vencimento: ${expiryPt}`,
+        ].join('\n');
+      }
+    } else if (command === '3') {
+      actionTaken = 'FREE_TRIAL';
+      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+      const lastTestTime = botSession.lastTestCreatedAt
+        ? new Date(botSession.lastTestCreatedAt).getTime()
+        : 0;
+
+      if (lastTestTime && nowMs - lastTestTime < thirtyDaysMs) {
+        actionTaken = 'FREE_TRIAL_BLOCKED';
+        replyText =
+          'Este número já utilizou um teste grátis nos últimos 30 dias. Digite 1 para renovar sua assinatura ou 0 para falar com um atendente.';
+      } else {
+        const defaultServer =
+          db.servers.find((s) => s.tenantId === tenantId && s.status === 'ONLINE') ||
+          db.servers.find((s) => s.tenantId === tenantId);
+        if (!defaultServer) {
+          replyText =
+            'Nenhum servidor disponível para teste no momento. Digite 0 para falar com um atendente.';
+        } else {
+          const adapter = getPanelAdapter(defaultServer);
+          const trialRes = await adapter.createQuickTest(defaultServer);
+          if (!trialRes.ok) {
+            replyText =
+              'Não foi possível gerar o teste agora. Digite 0 para falar com um atendente.';
+          } else {
+            botSession.lastTestCreatedAt = nowIso;
+            const testUser = trialRes.username || `teste_${crypto.randomBytes(3).toString('hex')}`;
+            const testPass = trialRes.password || crypto.randomBytes(4).toString('hex');
+            replyText = [
+              `Teste Grátis gerado com sucesso (4 horas):`,
+              `Servidor: ${defaultServer.name}`,
+              `Usuário: ${testUser}`,
+              `Senha: ${testPass}`,
+              `Endereço: ${defaultServer.url}`,
+            ].join('\n');
+          }
+        }
+      }
+    } else {
+      const greetingName = customer?.name || String(dataObj.pushName || 'Cliente');
+      replyText = [
+        `Olá ${greetingName}! Bem-vindo ao autoatendimento ${tenant.name}.`,
+        'Responda apenas com o número da opção desejada:',
+        '',
+        '1 — Renovar Assinatura / Gerar PIX',
+        '2 — Meus Dados de Acesso',
+        '3 — Gerar Teste Grátis',
+        '0 — Falar com Atendente',
+      ].join('\n');
+    }
+
+    const delivery = await sendEvolutionWhatsappText({
+      config: wpp,
+      toWhatsapp: whatsappNormalized,
+      text: replyText,
+    });
+
+    addIntegrationLog({
+      tenantId,
+      action: `WHATSAPP_BOT_${actionTaken}`,
+      engine: 'EVOLUTION_CHATBOT',
+      status: delivery.delivered ? 'SUCCESS' : 'SANDBOX',
+      summary: `Chatbot respondeu [${actionTaken}] para ${whatsappNormalized}${customer ? ` (${customer.name})` : ''}.`,
+      durationMs: Date.now() - nowMs,
+      sandbox: !delivery.delivered,
+      errorScreenshot: null,
+      metadata: {
+        whatsappNormalized,
+        actionTaken,
+        delivered: delivery.delivered,
+      },
+    });
+    persistStore();
+
+    res.json({
+      received: true,
+      action: actionTaken,
+      delivered: delivery.delivered,
+      replyText,
+    });
+  });
+
+  // All routes below require valid Bearer JWT
+  router.use(requireAuth);
+
+  // =========================================================================
+  // DASHBOARD (2)
+  // =========================================================================
+
+  // GET /api/dashboard/kpis
+  router.get('/dashboard/kpis', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+
+    const tenantServers = db.servers.filter((s) => s.tenantId === tenantId);
+    const validServerIds = new Set(tenantServers.map((s) => s.id));
+    const tenantCustomers = db.customers.filter(
+      (c) => c.tenantId === tenantId && validServerIds.has(c.serverId) && isCustomerNotDeleted(c),
+    );
+    const tenantPlans = db.plans.filter(
+      (p) => p.tenantId === tenantId && validServerIds.has(p.serverId),
+    );
+    const planMap = new Map(tenantPlans.map((p) => [p.id, p]));
+
+    let activeCustomers = 0;
+    let expiringCustomers = 0;
+    let expiredCustomers = 0;
+    let blockedCustomers = 0;
+    let estimatedRevenueCents = 0;
+    let activeRevenueCents = 0;
+    let overdueAmountCents = 0;
+
+    for (const c of tenantCustomers) {
+      const effective = computeEffectiveCustomerStatus(c);
+      const priceCents = c.planPriceCents || planMap.get(c.planId)?.priceCents || 0;
+      if (effective === 'ACTIVE') {
+        activeCustomers += 1;
+        estimatedRevenueCents += priceCents;
+        activeRevenueCents += priceCents;
+      } else if (effective === 'EXPIRING') {
+        expiringCustomers += 1;
+        estimatedRevenueCents += priceCents;
+        activeRevenueCents += priceCents;
+      } else if (effective === 'EXPIRED') {
+        expiredCustomers += 1;
+        overdueAmountCents += priceCents;
+      } else if (effective === 'BLOCKED') {
+        blockedCustomers += 1;
+      }
+    }
+
+    const now = new Date();
+    const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    let monthlyIncomeCents = 0;
+    let monthlyExpenseCents = 0;
+
+    for (const tr of db.transactions) {
+      if (tr.tenantId !== tenantId) continue;
+      if (!String(tr.date || tr.createdAt).startsWith(currentMonthPrefix)) continue;
+      if (tr.type === 'INCOME') monthlyIncomeCents += tr.amountCents;
+      else monthlyExpenseCents += tr.amountCents;
+    }
+
+    for (const inv of db.invoices) {
+      if (inv.tenantId !== tenantId || inv.status !== 'PAID' || !inv.paidAt) continue;
+      if (inv.paidAt.startsWith(currentMonthPrefix)) {
+        monthlyIncomeCents += inv.amountCents;
+      }
+    }
+
+    const monthlyProfitCents = monthlyIncomeCents - monthlyExpenseCents;
+    const openSupportAlertsCount = db.supportAlerts.filter(
+      (a) => a.tenantId === tenantId && a.status === 'OPEN',
+    ).length;
+
+    const totalCreditsRemaining =
+      Math.round(tenantServers.reduce((acc, s) => acc + s.creditsRemaining, 0) * 100) / 100;
+    const totalCreditsCapacity =
+      Math.round(tenantServers.reduce((acc, s) => acc + s.creditsTotal, 0) * 100) / 100;
+    const lowCreditServers = tenantServers
+      .filter((s) => s.creditsRemaining < 100)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        creditsRemaining: s.creditsRemaining,
+        creditsTotal: s.creditsTotal,
+      }));
+
+    res.json({
+      activeCustomers,
+      expiringCustomers,
+      expiredCustomers,
+      blockedCustomers,
+      totalCustomers: tenantCustomers.length,
+      estimatedRevenueCents,
+      activeRevenueCents,
+      overdueAmountCents,
+      monthlyIncomeCents,
+      monthlyExpenseCents,
+      monthlyProfitCents,
+      openSupportAlertsCount,
+      totalCreditsRemaining,
+      totalCreditsCapacity,
+      serversCount: tenantServers.length,
+      lowCreditServers,
+      serversSummary: tenantServers.map((s) => ({
+        id: s.id,
+        name: s.name,
+        type: s.type,
+        creditsRemaining: s.creditsRemaining,
+        creditsTotal: s.creditsTotal,
+        status: s.status,
+        sandbox: s.sandbox,
+      })),
+    });
+  });
+
+  // GET /api/dashboard/recent-activity
+  router.get('/dashboard/recent-activity', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const recent = db.logs.filter((l) => l.tenantId === tenantId).slice(0, 8);
+    res.json({ items: recent });
+  });
+
+  // =========================================================================
+  // SERVERS (7)
+  // =========================================================================
+
+  // POST /api/servers/discover
+  router.post('/servers/discover', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const rawUrl = String(req.body?.url || '').trim();
+    const start = Date.now();
+
+    try {
+      const discovery = await probeServerUrl(rawUrl);
+      addIntegrationLog({
+        tenantId,
+        action: 'AUTO_DISCOVER_SERVER',
+        engine: discovery.detectedMode,
+        status: 'SUCCESS',
+        summary: discovery.summary,
+        durationMs: Date.now() - start,
+        sandbox: false,
+        errorScreenshot: null,
+        metadata: {
+          url: rawUrl,
+          detectedMode: discovery.detectedMode,
+          reachable: discovery.reachable,
+        },
+      });
+      res.json(discovery);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Erro ao sondar URL.';
+      addIntegrationLog({
+        tenantId,
+        action: 'AUTO_DISCOVER_SERVER',
+        engine: 'SSRF_GUARD',
+        status: 'ERROR',
+        summary: message,
+        durationMs: Date.now() - start,
+        sandbox: false,
+        errorScreenshot: null,
+        metadata: { url: rawUrl },
+      });
+      res.status(400).json({ error: message });
+    }
+  });
+
+  // GET /api/servers
+  router.get('/servers', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const items = db.servers.filter((s) => s.tenantId === tenantId).map(sanitizeServer);
+    res.json({ items });
+  });
+
+  // POST /api/servers
+  router.post('/servers', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === tenantId)!;
+    const currentServers = db.servers.filter((s) => s.tenantId === tenantId);
+
+    if (currentServers.length >= tenant.maxServers) {
+      res.status(403).json({
+        error: `Limite de ${tenant.maxServers} servidores atingido para o plano ${tenant.planType}.`,
+      });
+      return;
+    }
+
+    const name = String(req.body?.name || '').trim();
+    const typeRaw = String(req.body?.type || 'CUSTOM').toUpperCase() as ServerType;
+    const url = String(req.body?.url || '').trim();
+    const modeRaw = String(req.body?.integrationMode || 'REST_API').toUpperCase() as IntegrationMode;
+    const sandbox = Boolean(req.body?.sandbox);
+    const parsedTotal = Number.parseFloat(String(req.body?.creditsTotal ?? 500).replace(',', '.'));
+    const creditsTotal = Math.max(1, Math.round((Number.isFinite(parsedTotal) ? parsedTotal : 500) * 100) / 100);
+    const parsedRemaining = Number.parseFloat(
+      String(req.body?.creditsRemaining ?? creditsTotal).replace(',', '.'),
+    );
+    const creditsRemaining = Math.max(
+      0,
+      Math.round((Number.isFinite(parsedRemaining) ? parsedRemaining : creditsTotal) * 100) / 100,
+    );
+
+    if (!name || !url) {
+      res.status(400).json({ error: 'Nome e URL HTTPS do servidor são obrigatórios.' });
+      return;
+    }
+
+    const ssrfCheck = await validatePublicHttpsUrl(url);
+    if (!ssrfCheck.valid || !ssrfCheck.normalizedUrl) {
+      res.status(400).json({ error: ssrfCheck.error || 'URL inválida.' });
+      return;
+    }
+
+    const creds = req.body?.credentials || {};
+    const fieldMapping = sanitizeFieldMapping(req.body?.fieldMapping);
+    const rpaConfig = sanitizeRpaConfig(req.body?.rpaConfig);
+
+    if (rpaConfig?.loginUrl) {
+      const loginSsrf = await validatePublicHttpsUrl(rpaConfig.loginUrl);
+      if (!loginSsrf.valid || !loginSsrf.normalizedUrl) {
+        res.status(400).json({ error: `URL de Login RPA inválida: ${loginSsrf.error}` });
+        return;
+      }
+      rpaConfig.loginUrl = loginSsrf.normalizedUrl;
+    }
+    if (rpaConfig?.clientsPageUrl) {
+      const pageSsrf = await validatePublicHttpsUrl(rpaConfig.clientsPageUrl);
+      if (!pageSsrf.valid || !pageSsrf.normalizedUrl) {
+        res.status(400).json({ error: `URL de Clientes RPA inválida: ${pageSsrf.error}` });
+        return;
+      }
+      rpaConfig.clientsPageUrl = pageSsrf.normalizedUrl;
+    }
+
+    const now = new Date().toISOString();
+
+    const resolvedMode: IntegrationMode =
+      VALID_MODES.has(modeRaw) && (req.body?.integrationMode || creds.apiKey)
+        ? modeRaw
+        : creds.apiKey
+          ? 'REST_API'
+          : 'WEB_SESSION';
+
+    const server: ServerRecord = {
+      id: newId('srv'),
+      tenantId,
+      name,
+      type: VALID_SERVER_TYPES.has(typeRaw) ? typeRaw : 'CUSTOM',
+      url: ssrfCheck.normalizedUrl.replace(/\/$/, ''),
+      integrationMode: resolvedMode,
+      sandbox,
+      creditsTotal,
+      creditsRemaining,
+      status: sandbox ? 'ONLINE' : 'UNVERIFIED',
+      lastSyncAt: sandbox ? now : null,
+      credentials: {
+        usernameEnc: encryptSecret(String(creds.username || '')),
+        passwordEnc: encryptSecret(String(creds.password || '')),
+        apiKeyEnc: encryptSecret(String(creds.apiKey || '')),
+        proxyEnc: encryptSecret(String(creds.proxy || '')),
+      },
+      customActions: req.body?.customActions || undefined,
+      fieldMapping,
+      rpaConfig,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (!sandbox && !creds.apiKey) {
+      await resolveServerIntegrationMode(server);
+    }
+
+    db.servers.push(server);
+    persistStore();
+
+    addIntegrationLog({
+      tenantId,
+      action: 'CREATE_SERVER',
+      engine: server.integrationMode,
+      status: server.sandbox ? 'SANDBOX' : 'SUCCESS',
+      summary: `Servidor "${server.name}" cadastrado com credenciais criptografadas (AES-256-GCM).`,
+      durationMs: 18,
+      sandbox: server.sandbox,
+      errorScreenshot: null,
+      metadata: { serverId: server.id, type: server.type },
+    });
+
+    res.status(201).json({ item: sanitizeServer(server) });
+  });
+
+  // PUT /api/servers/:id
+  router.put('/servers/:id', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const server = db.servers.find((s) => s.id === req.params.id && s.tenantId === tenantId);
+
+    if (!server) {
+      res.status(404).json({ error: 'Servidor não encontrado.' });
+      return;
+    }
+
+    if (req.body?.url) {
+      const ssrfCheck = await validatePublicHttpsUrl(String(req.body.url));
+      if (!ssrfCheck.valid || !ssrfCheck.normalizedUrl) {
+        res.status(400).json({ error: ssrfCheck.error || 'URL inválida.' });
+        return;
+      }
+      server.url = ssrfCheck.normalizedUrl.replace(/\/$/, '');
+    }
+
+    if (req.body?.name !== undefined) server.name = String(req.body.name).trim() || server.name;
+    if (req.body?.type && VALID_SERVER_TYPES.has(String(req.body.type).toUpperCase() as ServerType)) {
+      server.type = String(req.body.type).toUpperCase() as ServerType;
+    }
+    if (
+      req.body?.integrationMode &&
+      VALID_MODES.has(String(req.body.integrationMode).toUpperCase() as IntegrationMode)
+    ) {
+      server.integrationMode = String(req.body.integrationMode).toUpperCase() as IntegrationMode;
+    }
+    if (req.body?.sandbox !== undefined) server.sandbox = Boolean(req.body.sandbox);
+    if (req.body?.creditsTotal !== undefined) {
+      const parsedTotal = Number.parseFloat(String(req.body.creditsTotal).replace(',', '.'));
+      if (Number.isFinite(parsedTotal)) {
+        server.creditsTotal = Math.max(1, Math.round(parsedTotal * 100) / 100);
+      }
+    }
+    if (req.body?.creditsRemaining !== undefined) {
+      const parsedRem = Number.parseFloat(String(req.body.creditsRemaining).replace(',', '.'));
+      if (Number.isFinite(parsedRem)) {
+        server.creditsRemaining = Math.max(0, Math.round(parsedRem * 100) / 100);
+      }
+    }
+
+    const creds = req.body?.credentials;
+    if (creds) {
+      if (creds.username !== undefined) server.credentials.usernameEnc = encryptSecret(String(creds.username));
+      if (creds.password && creds.password !== '••••••••') {
+        server.credentials.passwordEnc = encryptSecret(String(creds.password));
+      }
+      if (creds.apiKey && creds.apiKey !== '••••••••') {
+        server.credentials.apiKeyEnc = encryptSecret(String(creds.apiKey));
+      }
+      if (creds.proxy !== undefined && creds.proxy !== '••••••••') {
+        server.credentials.proxyEnc = encryptSecret(String(creds.proxy));
+      }
+    }
+
+    if (req.body?.customActions && typeof req.body.customActions === 'object') {
+      const ca = req.body.customActions;
+      server.customActions = {
+        info: String(ca.info || '').trim() || undefined,
+        clients: String(ca.clients || '').trim() || undefined,
+        plans: String(ca.plans || '').trim() || undefined,
+        quickTest: String(ca.quickTest || '').trim() || undefined,
+        renew: String(ca.renew || '').trim() || undefined,
+        block: String(ca.block || '').trim() || undefined,
+        delete: String(ca.delete || '').trim() || undefined,
+      };
+    }
+
+    if (req.body?.fieldMapping !== undefined) {
+      server.fieldMapping = sanitizeFieldMapping(req.body.fieldMapping);
+    }
+
+    if (req.body?.rpaConfig !== undefined) {
+      const nextRpa = sanitizeRpaConfig(req.body.rpaConfig);
+      if (nextRpa?.loginUrl) {
+        const loginSsrf = await validatePublicHttpsUrl(nextRpa.loginUrl);
+        if (!loginSsrf.valid || !loginSsrf.normalizedUrl) {
+          res.status(400).json({ error: `URL de Login RPA inválida: ${loginSsrf.error}` });
+          return;
+        }
+        nextRpa.loginUrl = loginSsrf.normalizedUrl;
+      }
+      if (nextRpa?.clientsPageUrl) {
+        const pageSsrf = await validatePublicHttpsUrl(nextRpa.clientsPageUrl);
+        if (!pageSsrf.valid || !pageSsrf.normalizedUrl) {
+          res.status(400).json({ error: `URL de Clientes RPA inválida: ${pageSsrf.error}` });
+          return;
+        }
+        nextRpa.clientsPageUrl = pageSsrf.normalizedUrl;
+      }
+      server.rpaConfig = nextRpa;
+    }
+
+    server.updatedAt = new Date().toISOString();
+    persistStore();
+
+    res.json({ item: sanitizeServer(server) });
+  });
+
+  // DELETE /api/servers/:id
+  router.delete('/servers/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const idx = db.servers.findIndex((s) => s.id === req.params.id && s.tenantId === tenantId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Servidor não encontrado.' });
+      return;
+    }
+    const [removed] = db.servers.splice(idx, 1);
+    db.plans = db.plans.filter((p) => !(p.tenantId === tenantId && p.serverId === removed.id));
+    db.customers = db.customers.filter((c) => !(c.tenantId === tenantId && c.serverId === removed.id));
+    persistStore();
+
+    addIntegrationLog({
+      tenantId,
+      action: 'DELETE_SERVER',
+      engine: removed.integrationMode,
+      status: 'SUCCESS',
+      summary: `Servidor "${removed.name}" removido do workspace.`,
+      durationMs: 12,
+      sandbox: removed.sandbox,
+      errorScreenshot: null,
+      metadata: { serverId: removed.id },
+    });
+
+    res.json({ deleted: true });
+  });
+
+  // POST /api/servers/:id/test-connection
+  router.post('/servers/:id/test-connection', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const server = db.servers.find((s) => s.id === req.params.id && s.tenantId === tenantId);
+
+    if (!server) {
+      res.status(404).json({ error: 'Servidor não encontrado.' });
+      return;
+    }
+
+    const start = Date.now();
+    if (server.sandbox) {
+      const localCount = db.customers.filter(
+        (c) => c.tenantId === tenantId && c.serverId === server.id && isCustomerNotDeleted(c),
+      ).length;
+      server.status = 'ONLINE';
+      server.lastSyncAt = new Date().toISOString();
+      server.updatedAt = server.lastSyncAt;
+      persistStore();
+
+      const log = addIntegrationLog({
+        tenantId,
+        action: 'TEST_CONNECTION',
+        engine: server.integrationMode,
+        status: 'SANDBOX',
+        summary: `Teste em Sandbox concluído para "${server.name}" · ${localCount} registro(s) encontrado(s). Saldo: ${server.creditsRemaining} créditos.`,
+        durationMs: Math.max(45, Date.now() - start),
+        sandbox: true,
+        errorScreenshot: null,
+        metadata: {
+          serverId: server.id,
+          creditsRemaining: server.creditsRemaining,
+          recordsFound: localCount,
+        },
+      });
+
+      res.json({
+        ok: true,
+        server: sanitizeServer(server),
+        recordsFound: localCount,
+        detectedFields: ['id', 'username', 'name', 'whatsapp', 'expires_at', 'status'],
+        log,
+      });
+      return;
+    }
+
+    try {
+      if (!decryptSecret(server.credentials.apiKeyEnc)) {
+        await resolveServerIntegrationMode(server);
+      }
+      const adapter = getPanelAdapter(server);
+      const result = await adapter.testarConexao(server);
+
+      if (result.ok) {
+        server.status = 'ONLINE';
+        if (result.creditsRemaining !== undefined) {
+          const keepExistingFraction =
+            result.creditsRemaining % 1 === 0 &&
+            server.creditsRemaining % 1 !== 0 &&
+            Math.floor(server.creditsRemaining) === result.creditsRemaining;
+          if (!keepExistingFraction) {
+            server.creditsRemaining = result.creditsRemaining;
+          }
+          if (server.creditsRemaining > server.creditsTotal) {
+            server.creditsTotal = server.creditsRemaining;
+          }
+        }
+        server.lastSyncAt = new Date().toISOString();
+        server.updatedAt = server.lastSyncAt;
+        persistStore();
+
+        const recordsLabel =
+          result.recordsFound !== null
+            ? `${result.recordsFound} registro(s) encontrado(s)`
+            : 'Conexão validada';
+        const log = addIntegrationLog({
+          tenantId,
+          action: 'TEST_CONNECTION',
+          engine: server.integrationMode,
+          status: 'SUCCESS',
+          summary: `Conexão OK com "${server.name}" (HTTP ${result.httpStatus ?? 200}) · ${recordsLabel}. Saldo: ${server.creditsRemaining} créditos.`,
+          durationMs: Date.now() - start,
+          sandbox: false,
+          errorScreenshot: null,
+          metadata: {
+            serverId: server.id,
+            httpStatus: result.httpStatus ?? null,
+            creditsRemaining: server.creditsRemaining,
+            recordsFound: result.recordsFound ?? null,
+          },
+        });
+        res.json({
+          ok: true,
+          server: sanitizeServer(server),
+          recordsFound: result.recordsFound,
+          detectedFields: result.detectedFields,
+          log,
+        });
+        return;
+      }
+
+      server.status = 'OFFLINE';
+      server.updatedAt = new Date().toISOString();
+      persistStore();
+
+      const screenshot =
+        server.integrationMode === 'WEB_SESSION'
+          ? createDiagnosticErrorScreenshotSvg(`Falha de Sessão — ${server.name}`, result.message)
+          : null;
+
+      const log = addIntegrationLog({
+        tenantId,
+        action: 'TEST_CONNECTION',
+        engine: server.integrationMode,
+        status: 'ERROR',
+        summary: result.message,
+        durationMs: Date.now() - start,
+        sandbox: false,
+        errorScreenshot: screenshot,
+        metadata: {
+          serverId: server.id,
+          httpStatus: result.httpStatus ?? null,
+          recordsFound: result.recordsFound ?? null,
+          cloudflare: result.message === CLOUDFLARE_FRIENDLY_MESSAGE,
+        },
+      });
+      res.status(502).json({
+        error: result.message,
+        server: sanitizeServer(server),
+        recordsFound: result.recordsFound,
+        detectedFields: result.detectedFields,
+        log,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao conectar no servidor.';
+      server.status = 'OFFLINE';
+      persistStore();
+
+      const log = addIntegrationLog({
+        tenantId,
+        action: 'TEST_CONNECTION',
+        engine: server.integrationMode,
+        status: 'ERROR',
+        summary: msg,
+        durationMs: Date.now() - start,
+        sandbox: false,
+        errorScreenshot: null,
+        metadata: { serverId: server.id },
+      });
+      res.status(400).json({ error: msg, server: sanitizeServer(server), log });
+    }
+  });
+
+  // POST /api/servers/:id/quick-test
+  router.post('/servers/:id/quick-test', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const server = db.servers.find((s) => s.id === req.params.id && s.tenantId === tenantId);
+
+    if (!server) {
+      res.status(404).json({ error: 'Servidor não encontrado.' });
+      return;
+    }
+
+    const start = Date.now();
+    let testUser = `teste_${crypto.randomBytes(3).toString('hex')}`;
+    let testPass = crypto.randomBytes(4).toString('hex');
+    const expiresAt = new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString();
+
+    if (!server.sandbox) {
+      const adapter = getPanelAdapter(server);
+      const result = await adapter.createQuickTest(server);
+      if (!result.ok) {
+        const log = addIntegrationLog({
+          tenantId,
+          action: 'QUICK_TEST_USER',
+          engine: server.integrationMode,
+          status: 'ERROR',
+          summary: `Erro ao gerar teste no painel "${server.name}": ${result.message}`,
+          durationMs: Date.now() - start,
+          sandbox: false,
+          errorScreenshot: null,
+          metadata: { serverId: server.id, httpStatus: result.httpStatus ?? null },
+        });
+        res.status(502).json({ error: result.message, log });
+        return;
+      }
+      if (result.username) testUser = result.username;
+      if (result.password) testPass = result.password;
+    }
+
+    const log = addIntegrationLog({
+      tenantId,
+      action: 'QUICK_TEST_USER',
+      engine: server.integrationMode,
+      status: server.sandbox ? 'SANDBOX' : 'SUCCESS',
+      summary: `Usuário de teste rápido "${testUser}" gerado em "${server.name}" (validade 4h).`,
+      durationMs: Math.max(38, Date.now() - start),
+      sandbox: server.sandbox,
+      errorScreenshot: null,
+      metadata: { serverId: server.id, testUser, expiresAt },
+    });
+
+    res.json({
+      username: testUser,
+      password: testPass,
+      serverUrl: server.url,
+      expiresAt,
+      sandbox: server.sandbox,
+      log,
+    });
+  });
+
+  // POST /api/servers/:id/sync-async (Background Worker)
+  router.post('/servers/:id/sync-async', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const server = db.servers.find((s) => s.id === req.params.id && s.tenantId === tenantId);
+
+    if (!server) {
+      res.status(404).json({ error: 'Servidor não encontrado.' });
+      return;
+    }
+
+    const { job, alreadyRunning } = startAsyncServerSync(tenantId, server, req.auth?.email);
+    res.status(alreadyRunning ? 200 : 202).json({ job, alreadyRunning });
+  });
+
+  // GET /api/servers/sync-jobs/:jobId
+  router.get('/servers/sync-jobs/:jobId', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const job = getSyncJob(tenantId, String(req.params.jobId || ''));
+    if (!job) {
+      res.status(404).json({ error: 'Job de sincronização não encontrado.' });
+      return;
+    }
+    const db = getDb();
+    const server = db.servers.find((s) => s.id === job.serverId && s.tenantId === tenantId);
+    res.json({
+      job,
+      server: server ? sanitizeServer(server) : null,
+    });
+  });
+
+  // POST /api/servers/:id/sync
+  router.post('/servers/:id/sync', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const server = db.servers.find((s) => s.id === req.params.id && s.tenantId === tenantId);
+
+    if (!server) {
+      res.status(404).json({ error: 'Servidor não encontrado.' });
+      return;
+    }
+
+    const { job, alreadyRunning } = createSyncJob(tenantId, server);
+    if (alreadyRunning) {
+      res.status(409).json({
+        error: 'Já existe uma sincronização em lote em andamento para este servidor.',
+        job,
+      });
+      return;
+    }
+
+    const completed = await runServerSyncJob(job, req.auth?.email);
+    res.json({
+      ok: completed.status === 'COMPLETED',
+      server: sanitizeServer(server),
+      importedPlans: completed.importedPlans,
+      importedCustomers: completed.importedCustomers,
+      updatedCustomers: completed.updatedCustomers,
+      pendingReviewCount: completed.pendingReviewCount,
+      batchesProcessed: completed.batchesProcessed,
+      summary: completed.summary,
+      diagnostics: completed.diagnostics || {
+        infoStatus: '—',
+        clientsStatus: '—',
+        plansStatus: '—',
+        rawSamples: {},
+      },
+    });
+  });
+
+  // =========================================================================
+  // PLANS (4)
+  // =========================================================================
+
+  // GET /api/plans
+  router.get('/plans', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const validServerIds = new Set(db.servers.filter((s) => s.tenantId === tenantId).map((s) => s.id));
+    const items = db.plans.filter((p) => p.tenantId === tenantId && validServerIds.has(p.serverId));
+    res.json({ items });
+  });
+
+  // POST /api/plans
+  router.post('/plans', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+
+    const name = String(req.body?.name || '').trim();
+    const serverId = String(req.body?.serverId || '').trim();
+    const durationDays = Math.max(1, Number.parseInt(String(req.body?.durationDays || 30), 10) || 30);
+    const priceCents = Math.max(100, Math.round(Number(req.body?.priceCents || 0)));
+    const externalPlanId = String(req.body?.externalPlanId || '').trim();
+
+    if (!name || !serverId) {
+      res.status(400).json({ error: 'Nome do plano e servidor associado são obrigatórios.' });
+      return;
+    }
+
+    const serverExists = db.servers.some((s) => s.id === serverId && s.tenantId === tenantId);
+    if (!serverExists) {
+      res.status(404).json({ error: 'Servidor associado não encontrado neste tenant.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const plan: Plan = {
+      id: newId('pln'),
+      tenantId,
+      serverId,
+      name,
+      durationDays,
+      priceCents,
+      externalPlanId: externalPlanId || `EXT_${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.plans.push(plan);
+    persistStore();
+    res.status(201).json({ item: plan });
+  });
+
+  // PUT /api/plans/:id
+  router.put('/plans/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const plan = db.plans.find((p) => p.id === req.params.id && p.tenantId === tenantId);
+
+    if (!plan) {
+      res.status(404).json({ error: 'Plano não encontrado.' });
+      return;
+    }
+
+    if (req.body?.serverId) {
+      const serverExists = db.servers.some(
+        (s) => s.id === String(req.body.serverId) && s.tenantId === tenantId,
+      );
+      if (!serverExists) {
+        res.status(404).json({ error: 'Servidor informado não pertence ao tenant.' });
+        return;
+      }
+      plan.serverId = String(req.body.serverId);
+    }
+
+    if (req.body?.name !== undefined) plan.name = String(req.body.name).trim() || plan.name;
+    if (req.body?.durationDays !== undefined) {
+      plan.durationDays = Math.max(1, Number.parseInt(String(req.body.durationDays), 10) || plan.durationDays);
+    }
+    if (req.body?.priceCents !== undefined) {
+      plan.priceCents = Math.max(100, Math.round(Number(req.body.priceCents)));
+    }
+    if (req.body?.externalPlanId !== undefined) {
+      plan.externalPlanId = String(req.body.externalPlanId).trim();
+    }
+
+    plan.updatedAt = new Date().toISOString();
+    persistStore();
+    res.json({ item: plan });
+  });
+
+  // DELETE /api/plans/:id
+  router.delete('/plans/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const idx = db.plans.findIndex((p) => p.id === req.params.id && p.tenantId === tenantId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Plano não encontrado.' });
+      return;
+    }
+    db.plans.splice(idx, 1);
+    persistStore();
+    res.json({ deleted: true });
+  });
+
+  // =========================================================================
+  // CUSTOMERS (7)
+  // =========================================================================
+
+  // GET /api/customers
+  router.get('/customers', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const statusFilter = String(req.query.status || 'ALL').toUpperCase();
+    const pendingReviewOnly = String(req.query.pendingReview || '').toLowerCase() === 'true';
+    const db = getDb();
+    const validServerIds = new Set(db.servers.filter((s) => s.tenantId === tenantId).map((s) => s.id));
+
+    let list = db.customers
+      .filter((c) => c.tenantId === tenantId && validServerIds.has(c.serverId) && isCustomerNotDeleted(c))
+      .map(sanitizeCustomer);
+
+    if (search) {
+      list = list.filter(
+        (c) =>
+          c.name.toLowerCase().includes(search) ||
+          c.username.toLowerCase().includes(search) ||
+          c.whatsapp.toLowerCase().includes(search) ||
+          c.email.toLowerCase().includes(search) ||
+          (c.externalId ? c.externalId.toLowerCase().includes(search) : false),
+      );
+    }
+
+    if (pendingReviewOnly) {
+      list = list.filter((c) => c.pendingReview);
+    } else if (statusFilter !== 'ALL') {
+      list = list.filter((c) => c.status === statusFilter);
+    }
+
+    res.json({ items: list });
+  });
+
+  // POST /api/customers
+  router.post('/customers', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === tenantId)!;
+    const validServerIds = new Set(db.servers.filter((s) => s.tenantId === tenantId).map((s) => s.id));
+    const currentCount = db.customers.filter(
+      (c) => c.tenantId === tenantId && validServerIds.has(c.serverId) && isCustomerNotDeleted(c),
+    ).length;
+
+    if (currentCount >= tenant.maxClients) {
+      res.status(403).json({
+        error: `Limite de ${tenant.maxClients} clientes atingido para o plano ${tenant.planType}.`,
+      });
+      return;
+    }
+
+    const name = String(req.body?.name || '').trim();
+    const whatsapp = normalizeBrWhatsapp(String(req.body?.whatsapp || ''));
+    const cpfCnpj = String(req.body?.cpfCnpj || '').replace(/\D/g, '').slice(0, 14);
+    const rawPlanPriceCents = req.body?.planPriceCents;
+    const planPriceCents =
+      rawPlanPriceCents !== undefined && rawPlanPriceCents !== null && rawPlanPriceCents !== ''
+        ? Math.max(100, Math.round(Number(rawPlanPriceCents)))
+        : null;
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const serverId = String(req.body?.serverId || '').trim();
+    const planId = String(req.body?.planId || '').trim();
+    const username =
+      String(req.body?.username || '').trim() ||
+      `${slugify(name).slice(0, 10)}_${crypto.randomBytes(2).toString('hex')}`;
+    const password = String(req.body?.password || '').trim() || crypto.randomBytes(4).toString('hex');
+    const notes = String(req.body?.notes || '').trim();
+
+    if (!name || !serverId || !planId) {
+      res.status(400).json({ error: 'Nome, servidor e plano são obrigatórios.' });
+      return;
+    }
+
+    if (!isValidBrWhatsapp(whatsapp)) {
+      res.status(400).json({
+        error: 'WhatsApp obrigatório no padrão 55 + DDD + Número (ex: 71988887777 ou 5571988887777).',
+      });
+      return;
+    }
+
+    const server = db.servers.find((s) => s.id === serverId && s.tenantId === tenantId);
+    const plan = db.plans.find((p) => p.id === planId && p.tenantId === tenantId);
+    if (!server || !plan) {
+      res.status(404).json({ error: 'Servidor ou plano inválido para este tenant.' });
+      return;
+    }
+
+    const now = new Date();
+    const expiresAt = req.body?.expiresAt
+      ? new Date(String(req.body.expiresAt)).toISOString()
+      : new Date(now.getTime() + plan.durationDays * 24 * 60 * 60 * 1000).toISOString();
+
+    const customer: Customer = {
+      id: newId('cus'),
+      tenantId,
+      serverId,
+      planId,
+      externalId: null,
+      name,
+      manualName: true,
+      pendingReview: false,
+      syncError: false,
+      whatsapp,
+      cpfCnpj: cpfCnpj || undefined,
+      planPriceCents,
+      email,
+      username,
+      passwordEnc: encryptSecret(password),
+      status: 'ACTIVE',
+      expiresAt,
+      notes,
+      rawMetadata: null,
+      lastSyncedAt: null,
+      deletedAt: null,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    };
+
+    db.customers.unshift(customer);
+    persistStore();
+
+    addIntegrationLog({
+      tenantId,
+      action: 'CREATE_CUSTOMER',
+      engine: server.integrationMode,
+      status: server.sandbox ? 'SANDBOX' : 'SUCCESS',
+      summary: `Cliente "${customer.name}" criado no servidor "${server.name}" (${plan.name}).`,
+      durationMs: 85,
+      sandbox: server.sandbox,
+      errorScreenshot: null,
+      metadata: {
+        customerId: customer.id,
+        serverId: server.id,
+        planId: plan.id,
+        operator: req.auth?.email || null,
+      },
+    });
+
+    res.status(201).json({ item: sanitizeCustomer(customer) });
+  });
+
+  // PUT /api/customers/:id
+  router.put('/customers/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const customer = db.customers.find(
+      (c) => c.id === req.params.id && c.tenantId === tenantId && isCustomerNotDeleted(c),
+    );
+
+    if (!customer) {
+      res.status(404).json({ error: 'Cliente não encontrado.' });
+      return;
+    }
+
+    const payloadBefore = JSON.stringify({
+      name: customer.name,
+      manualName: Boolean(customer.manualName),
+      status: customer.status,
+      expiresAt: customer.expiresAt,
+      planId: customer.planId,
+      serverId: customer.serverId,
+    });
+
+    if (req.body?.serverId) {
+      const serverOk = db.servers.some(
+        (s) => s.id === String(req.body.serverId) && s.tenantId === tenantId,
+      );
+      if (!serverOk) {
+        res.status(404).json({ error: 'Servidor inválido.' });
+        return;
+      }
+      customer.serverId = String(req.body.serverId);
+    }
+
+    if (req.body?.planId) {
+      const planOk = db.plans.some(
+        (p) => p.id === String(req.body.planId) && p.tenantId === tenantId,
+      );
+      if (!planOk) {
+        res.status(404).json({ error: 'Plano inválido.' });
+        return;
+      }
+      customer.planId = String(req.body.planId);
+    }
+
+    if (req.body?.name !== undefined) {
+      const nextName = String(req.body.name).trim();
+      if (nextName && nextName !== customer.name) {
+        customer.name = nextName;
+        // Editing the name manually protects it from future sync overwrites unless explicitly unchecked
+        customer.manualName = req.body?.manualName !== undefined ? Boolean(req.body.manualName) : true;
+        customer.pendingReview = false;
+      } else if (req.body?.manualName !== undefined) {
+        customer.manualName = Boolean(req.body.manualName);
+        if (customer.manualName) customer.pendingReview = false;
+      }
+    } else if (req.body?.manualName !== undefined) {
+      customer.manualName = Boolean(req.body.manualName);
+      if (customer.manualName) customer.pendingReview = false;
+    }
+
+    if (req.body?.whatsapp !== undefined) {
+      const normalized = normalizeBrWhatsapp(String(req.body.whatsapp));
+      if (!normalized || !isValidBrWhatsapp(normalized)) {
+        res.status(400).json({
+          error: 'WhatsApp inválido. Use DDD + Número (ex: 71988887777 ou 5571988887777).',
+        });
+        return;
+      }
+      customer.whatsapp = normalized;
+    }
+    if (req.body?.cpfCnpj !== undefined) {
+      customer.cpfCnpj = String(req.body.cpfCnpj).replace(/\D/g, '').slice(0, 14);
+    }
+    if (req.body?.planPriceCents !== undefined) {
+      customer.planPriceCents =
+        req.body.planPriceCents === null || req.body.planPriceCents === ''
+          ? null
+          : Math.max(100, Math.round(Number(req.body.planPriceCents)));
+    }
+    if (req.body?.email !== undefined) customer.email = String(req.body.email).trim().toLowerCase();
+    if (req.body?.username !== undefined) customer.username = String(req.body.username).trim() || customer.username;
+    if (req.body?.password) customer.passwordEnc = encryptSecret(String(req.body.password));
+    if (req.body?.notes !== undefined) customer.notes = String(req.body.notes).trim();
+    if (req.body?.expiresAt) customer.expiresAt = new Date(String(req.body.expiresAt)).toISOString();
+    if (req.body?.status && ['ACTIVE', 'EXPIRING', 'EXPIRED', 'BLOCKED'].includes(String(req.body.status))) {
+      customer.status = req.body.status;
+    }
+
+    customer.updatedAt = new Date().toISOString();
+    persistStore();
+
+    addIntegrationLog({
+      tenantId,
+      action: 'UPDATE_CUSTOMER',
+      engine: 'LOCAL_ORCHESTRATOR',
+      status: 'SUCCESS',
+      summary: `Dados de "${customer.name}" atualizados${customer.manualName ? ' (nome manual fixado)' : ''}.`,
+      durationMs: 18,
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: {
+        customerId: customer.id,
+        operator: req.auth?.email || null,
+        payloadBefore,
+        payloadAfter: JSON.stringify({
+          name: customer.name,
+          manualName: Boolean(customer.manualName),
+          status: customer.status,
+          expiresAt: customer.expiresAt,
+          planId: customer.planId,
+          serverId: customer.serverId,
+        }),
+      },
+    });
+
+    res.json({ item: sanitizeCustomer(customer) });
+  });
+
+  // POST /api/customers/:id/renew (External-First + Lock contra cliques duplos)
+  router.post('/customers/:id/renew', async (req: AuthenticatedRequest, res) => {
+    const start = Date.now();
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const customer = db.customers.find(
+      (c) => c.id === req.params.id && c.tenantId === tenantId && isCustomerNotDeleted(c),
+    );
+
+    if (!customer) {
+      res.status(404).json({ error: 'Cliente não encontrado.' });
+      return;
+    }
+
+    if (processingCustomerLocks.has(customer.id)) {
+      res.status(409).json({
+        error: 'Operação já em andamento para este cliente. Aguarde a conclusão antes de tentar novamente.',
+      });
+      return;
+    }
+
+    processingCustomerLocks.add(customer.id);
+    try {
+      const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
+      const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
+      const daysToAdd = Number.parseInt(String(req.body?.days || 30), 10) || 30;
+      const payloadBefore = JSON.stringify({
+        status: customer.status,
+        expiresAt: customer.expiresAt,
+        creditsRemaining: server?.creditsRemaining ?? null,
+      });
+
+      if (server && !server.sandbox && server.creditsRemaining <= 0) {
+        const log = addIntegrationLog({
+          tenantId,
+          action: 'RENEW_CUSTOMER',
+          engine: server.integrationMode,
+          status: 'ERROR',
+          summary: `Créditos insuficientes no servidor "${server.name}" para renovar ${customer.name}.`,
+          durationMs: Date.now() - start,
+          sandbox: false,
+          errorScreenshot: createDiagnosticErrorScreenshotSvg(
+            'Saldo de Créditos Esgotado',
+            `Servidor ${server.name} possui 0 créditos restantes`,
+          ),
+          metadata: { customerId: customer.id, serverId: server.id, operator: req.auth?.email || null },
+        });
+        res.status(400).json({ error: 'Créditos insuficientes no servidor.', log });
+        return;
+      }
+
+      // 1. Execução Externa (External-First): aborta sem alterar vencimento local se o painel externo falhar
+      let externalExpiresAt: string | undefined;
+      if (server && !server.sandbox) {
+        const adapter = getExternalPanelAdapter(server);
+        const result = await adapter.renovarCliente(
+          server,
+          customer.externalId,
+          daysToAdd,
+          customer.username,
+        );
+        if (!result.ok) {
+          customer.syncError = true;
+          customer.updatedAt = new Date().toISOString();
+          persistStore();
+          const log = addIntegrationLog({
+            tenantId,
+            action: 'RENEW_CUSTOMER',
+            engine: server.integrationMode,
+            status: 'ERROR',
+            summary: `External-First abortado ao renovar "${customer.name}" em "${server.name}": ${result.message}`,
+            durationMs: Date.now() - start,
+            sandbox: false,
+            errorScreenshot: null,
+            metadata: {
+              customerId: customer.id,
+              serverId: server.id,
+              httpStatus: result.httpStatus ?? null,
+              operator: req.auth?.email || null,
+              payloadBefore,
+            },
+          });
+          res.status(502).json({ error: result.message, log });
+          return;
+        }
+        externalExpiresAt = result.newExpiresAt;
+        if (result.creditsRemaining !== undefined) {
+          server.creditsRemaining = result.creditsRemaining;
+        }
+      }
+
+      // 2. Confirmação e Sync local
+      const nowIso = new Date().toISOString();
+      const baseDate = Math.max(Date.now(), new Date(customer.expiresAt).getTime());
+      customer.expiresAt =
+        externalExpiresAt || new Date(baseDate + daysToAdd * 24 * 60 * 60 * 1000).toISOString();
+      customer.status = 'ACTIVE';
+      customer.syncError = false;
+      customer.lastSyncedAt = nowIso;
+      customer.updatedAt = nowIso;
+
+      if (server && !server.sandbox && server.creditsRemaining >= 1 && server.integrationMode !== 'REST_API') {
+        server.creditsRemaining = Math.round((server.creditsRemaining - 1) * 100) / 100;
+        server.updatedAt = nowIso;
+      }
+
+      persistStore();
+
+      const log = addIntegrationLog({
+        tenantId,
+        action: 'RENEW_CUSTOMER',
+        engine: server?.integrationMode || 'REST_API',
+        status: server?.sandbox ? 'SANDBOX' : 'SUCCESS',
+        summary: `Cliente "${customer.name}" renovado (+${daysToAdd} dias) via ${server?.name || 'integração'} (${plan?.name || 'Plano padrão'}).`,
+        durationMs: Math.max(64, Date.now() - start),
+        sandbox: server?.sandbox ?? true,
+        errorScreenshot: null,
+        metadata: {
+          customerId: customer.id,
+          daysAdded: daysToAdd,
+          newExpiresAt: customer.expiresAt,
+          operator: req.auth?.email || null,
+          payloadBefore,
+          payloadAfter: JSON.stringify({
+            status: customer.status,
+            expiresAt: customer.expiresAt,
+            creditsRemaining: server?.creditsRemaining ?? null,
+          }),
+        },
+      });
+
+      res.json({ item: sanitizeCustomer(customer), log });
+    } finally {
+      processingCustomerLocks.delete(customer.id);
+    }
+  });
+
+  // POST /api/customers/:id/block
+  router.post('/customers/:id/block', async (req: AuthenticatedRequest, res) => {
+    const start = Date.now();
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const customer = db.customers.find(
+      (c) => c.id === req.params.id && c.tenantId === tenantId && isCustomerNotDeleted(c),
+    );
+
+    if (!customer) {
+      res.status(404).json({ error: 'Cliente não encontrado.' });
+      return;
+    }
+
+    if (processingCustomerLocks.has(customer.id)) {
+      res.status(409).json({
+        error: 'Operação já em andamento para este cliente. Aguarde a conclusão.',
+      });
+      return;
+    }
+
+    processingCustomerLocks.add(customer.id);
+    try {
+      const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
+      const shouldUnblock = customer.status === 'BLOCKED' && req.body?.unblock !== false;
+      const actionName = shouldUnblock ? 'UNBLOCK_CUSTOMER' : 'BLOCK_CUSTOMER';
+
+      if (server && !server.sandbox) {
+        const adapter = getExternalPanelAdapter(server);
+        const result = await adapter.blockCustomer(server, {
+          username: customer.username,
+          unblock: shouldUnblock,
+          externalId: customer.externalId,
+        });
+        if (!result.ok) {
+          customer.syncError = true;
+          customer.updatedAt = new Date().toISOString();
+          persistStore();
+          const log = addIntegrationLog({
+            tenantId,
+            action: actionName,
+            engine: server.integrationMode,
+            status: 'ERROR',
+            summary: `Falha no painel "${server.name}": ${result.message}`,
+            durationMs: Date.now() - start,
+            sandbox: false,
+            errorScreenshot: null,
+            metadata: {
+              customerId: customer.id,
+              serverId: server.id,
+              httpStatus: result.httpStatus ?? null,
+              operator: req.auth?.email || null,
+            },
+          });
+          res.status(502).json({ error: result.message, log });
+          return;
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      customer.status = shouldUnblock ? 'ACTIVE' : 'BLOCKED';
+      customer.syncError = false;
+      customer.lastSyncedAt = nowIso;
+      customer.updatedAt = nowIso;
+      persistStore();
+
+      const log = addIntegrationLog({
+        tenantId,
+        action: actionName,
+        engine: server?.integrationMode || 'REST_API',
+        status: server?.sandbox ? 'SANDBOX' : 'SUCCESS',
+        summary: shouldUnblock
+          ? `Acesso de "${customer.name}" desbloqueado no painel "${server?.name || 'externo'}".`
+          : `Acesso de "${customer.name}" bloqueado no painel "${server?.name || 'externo'}".`,
+        durationMs: Math.max(52, Date.now() - start),
+        sandbox: server?.sandbox ?? true,
+        errorScreenshot: null,
+        metadata: {
+          customerId: customer.id,
+          serverId: server?.id || null,
+          operator: req.auth?.email || null,
+        },
+      });
+
+      res.json({ item: sanitizeCustomer(customer), log });
+    } finally {
+      processingCustomerLocks.delete(customer.id);
+    }
+  });
+
+  // DELETE /api/customers/:id (External-First + Soft Delete Local)
+  router.delete('/customers/:id', async (req: AuthenticatedRequest, res) => {
+    const start = Date.now();
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const customer = db.customers.find(
+      (c) => c.id === req.params.id && c.tenantId === tenantId && isCustomerNotDeleted(c),
+    );
+
+    if (!customer) {
+      res.status(404).json({ error: 'Cliente não encontrado.' });
+      return;
+    }
+
+    if (processingCustomerLocks.has(customer.id)) {
+      res.status(409).json({
+        error: 'Operação já em andamento para este cliente. Aguarde a conclusão.',
+      });
+      return;
+    }
+
+    processingCustomerLocks.add(customer.id);
+    try {
+      const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
+      const forceLocal = String(req.query.forceLocal || '').toLowerCase() === 'true';
+      const payloadBefore = JSON.stringify({
+        id: customer.id,
+        name: customer.name,
+        username: customer.username,
+        status: customer.status,
+        deletedAt: null,
+      });
+
+      if (server && !server.sandbox && !forceLocal) {
+        const adapter = getExternalPanelAdapter(server);
+        const remoteResult = await adapter.excluirCliente(
+          server,
+          customer.externalId,
+          customer.username,
+        );
+        if (!remoteResult.ok) {
+          const log = addIntegrationLog({
+            tenantId,
+            action: 'DELETE_CUSTOMER',
+            engine: server.integrationMode,
+            status: 'ERROR',
+            summary: `Exclusão remota abortada para "${customer.name}" em "${server.name}": ${remoteResult.message}`,
+            durationMs: Date.now() - start,
+            sandbox: false,
+            errorScreenshot: null,
+            metadata: {
+              customerId: customer.id,
+              serverId: server.id,
+              httpStatus: remoteResult.httpStatus ?? null,
+              operator: req.auth?.email || null,
+              payloadBefore,
+            },
+          });
+          res.status(502).json({
+            error: `Painel externo recusou a exclusão (${remoteResult.message}). Nenhuma alteração local foi aplicada.`,
+            canForceLocal: true,
+            log,
+          });
+          return;
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      customer.deletedAt = nowIso;
+      customer.updatedAt = nowIso;
+      persistStore();
+
+      const log = addIntegrationLog({
+        tenantId,
+        action: 'DELETE_CUSTOMER',
+        engine: server?.integrationMode || 'LOCAL_ORCHESTRATOR',
+        status: server?.sandbox ? 'SANDBOX' : 'SUCCESS',
+        summary: forceLocal
+          ? `Cliente "${customer.name}" arquivado localmente (Soft Delete).`
+          : `Cliente "${customer.name}" excluído no painel externo e arquivado via Soft Delete.`,
+        durationMs: Math.max(40, Date.now() - start),
+        sandbox: server?.sandbox ?? false,
+        errorScreenshot: null,
+        metadata: {
+          customerId: customer.id,
+          serverId: server?.id || null,
+          forceLocal,
+          operator: req.auth?.email || null,
+          payloadBefore,
+          payloadAfter: JSON.stringify({ id: customer.id, deletedAt: nowIso }),
+        },
+      });
+
+      res.json({ deleted: true, softDeleted: true, deletedAt: nowIso, log });
+    } finally {
+      processingCustomerLocks.delete(customer.id);
+    }
+  });
+
+  // POST /api/customers/:id/sync (Sincronização individual + Extração de Nome)
+  router.post('/customers/:id/sync', async (req: AuthenticatedRequest, res) => {
+    const start = Date.now();
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const customer = db.customers.find(
+      (c) => c.id === req.params.id && c.tenantId === tenantId && isCustomerNotDeleted(c),
+    );
+
+    if (!customer) {
+      res.status(404).json({ error: 'Cliente não encontrado.' });
+      return;
+    }
+
+    const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
+    if (!server) {
+      res.status(404).json({ error: 'Servidor vinculado não encontrado.' });
+      return;
+    }
+
+    if (server.sandbox) {
+      const reextracted = !customer.manualName
+        ? extrairNomePessoa(customer.notes || customer.name, {
+            username: customer.username,
+            externalId: customer.externalId,
+          })
+        : null;
+      if (reextracted) {
+        customer.name = reextracted.extractedName;
+        customer.pendingReview = reextracted.pendingReview;
+      }
+      customer.lastSyncedAt = new Date().toISOString();
+      customer.updatedAt = customer.lastSyncedAt;
+      persistStore();
+
+      const log = addIntegrationLog({
+        tenantId,
+        action: 'SYNC_CUSTOMER',
+        engine: server.integrationMode,
+        status: 'SANDBOX',
+        summary: `Dados de "${customer.name}" sincronizados localmente (Sandbox).`,
+        durationMs: Math.max(40, Date.now() - start),
+        sandbox: true,
+        errorScreenshot: null,
+        metadata: { customerId: customer.id, serverId: server.id },
+      });
+      res.json({ item: sanitizeCustomer(customer), log });
+      return;
+    }
+
+    const adapter = getPanelAdapter(server);
+    let matched = null;
+    let actionHint: string | undefined;
+
+    for (let page = 1; page <= 15; page += 1) {
+      const batch = await adapter.fetchCustomersBatch(server, {
+        page,
+        limit: 50,
+        actionHint,
+      });
+      if (!batch.ok || batch.customers.length === 0) break;
+      actionHint = batch.actionUsed;
+      matched =
+        batch.customers.find(
+          (ext) =>
+            (customer.externalId && ext.externalId === customer.externalId) ||
+            ext.username.toLowerCase() === customer.username.toLowerCase(),
+        ) || null;
+      if (matched) break;
+      if (batch.totalPages && page >= batch.totalPages) break;
+      if (!batch.totalPages && batch.customers.length < 50) break;
+    }
+
+    if (!matched) {
+      customer.syncError = true;
+      customer.updatedAt = new Date().toISOString();
+      persistStore();
+      const log = addIntegrationLog({
+        tenantId,
+        action: 'SYNC_CUSTOMER',
+        engine: server.integrationMode,
+        status: 'ERROR',
+        summary: `Cliente "${customer.username}" não localizado no painel externo "${server.name}".`,
+        durationMs: Date.now() - start,
+        sandbox: false,
+        errorScreenshot: null,
+        metadata: { customerId: customer.id, serverId: server.id },
+      });
+      res.status(404).json({ error: 'Registro não localizado no painel externo.', log });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    if (!customer.manualName) {
+      customer.name = matched.name;
+      customer.pendingReview = matched.pendingReview;
+    }
+    if (matched.externalId && !customer.externalId) {
+      customer.externalId = matched.externalId;
+    }
+    customer.expiresAt = matched.expiresAt;
+    customer.status = matched.status;
+    customer.syncError = false;
+    customer.rawMetadata = matched.rawMetadata;
+    customer.lastSyncedAt = nowIso;
+    if (!customer.whatsapp && matched.whatsapp) customer.whatsapp = matched.whatsapp;
+    if (matched.password) customer.passwordEnc = encryptSecret(matched.password);
+    customer.updatedAt = nowIso;
+    persistStore();
+
+    const log = addIntegrationLog({
+      tenantId,
+      action: 'SYNC_CUSTOMER',
+      engine: server.integrationMode,
+      status: 'SUCCESS',
+      summary: `Cliente "${customer.name}" sincronizado com "${server.name}" (vencimento e nome atualizados).`,
+      durationMs: Date.now() - start,
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: {
+        customerId: customer.id,
+        serverId: server.id,
+        manualName: Boolean(customer.manualName),
+        pendingReview: Boolean(customer.pendingReview),
+      },
+    });
+
+    res.json({ item: sanitizeCustomer(customer), log });
+  });
+
+  // POST /api/customers/:id/generate-pix
+  router.post('/customers/:id/generate-pix', async (req: AuthenticatedRequest, res) => {
+    const start = Date.now();
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === tenantId)!;
+    const customer = db.customers.find(
+      (c) => c.id === req.params.id && c.tenantId === tenantId && isCustomerNotDeleted(c),
+    );
+
+    if (!customer) {
+      res.status(404).json({ error: 'Cliente não encontrado.' });
+      return;
+    }
+
+    const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
+    const requestedGatewayId = req.body?.gatewayId ? String(req.body.gatewayId) : '';
+    const gateway =
+      (requestedGatewayId
+        ? db.gateways.find((g) => g.id === requestedGatewayId && g.tenantId === tenantId)
+        : db.gateways.find((g) => g.tenantId === tenantId && g.active)) ||
+      db.gateways.find((g) => g.tenantId === tenantId);
+
+    if (!gateway) {
+      res.status(400).json({
+        error: 'Nenhum gateway Pix configurado. Configure um provedor em Gateways Pix.',
+      });
+      return;
+    }
+
+    const amountCents = customer.planPriceCents || plan?.priceCents || 3500;
+    const host = req.get('host');
+    const webhookUrl = host
+      ? `${req.protocol}://${host}/api/webhooks/pix/${tenantId}/${gateway.provider}`
+      : undefined;
+
+    let generated;
+    try {
+      generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
+        gateway,
+        amountCents,
+        merchantName: tenant.name,
+        description: `${plan?.name || 'Renovação'} - ${customer.name}`,
+        customerName: customer.name,
+        customerEmail: customer.email || undefined,
+        customerCpfCnpj: customer.cpfCnpj || undefined,
+        webhookUrl,
+        txidPrefix: 'CUS',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha ao gerar cobrança Pix no gateway.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+
+    const chargeToken = crypto.randomBytes(12).toString('hex');
+    const charge: PixCharge = {
+      id: newId('pix'),
+      tenantId,
+      gatewayId: gateway.id,
+      provider: gateway.provider,
+      customerId: customer.id,
+      description: `${plan?.name || 'Renovação'} - ${customer.name}`,
+      chargeToken,
+      txid: generated.txid,
+      amountCents,
+      brCode: generated.brCode,
+      qrCodeDataUrl: generated.qrCodeDataUrl,
+      status: 'PENDING' as const,
+      sandbox: gateway.sandbox,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      paidAt: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    db.pixCharges.unshift(charge);
+    upsertInvoiceForCharge({
+      tenantId,
+      customer,
+      planId: customer.planId,
+      charge,
+      stage: 'MANUAL',
+      whatsappSent: false,
+    });
+
+    addIntegrationLog({
+      tenantId,
+      action: 'GENERATE_PIX',
+      engine: `PIX_${gateway.provider}`,
+      status: gateway.sandbox ? 'SANDBOX' : 'SUCCESS',
+      summary: `Cobrança Pix de R$ ${(amountCents / 100).toFixed(2)} gerada para "${customer.name}" via ${PIX_PROVIDER_META[gateway.provider]?.name || gateway.provider}.`,
+      durationMs: Math.max(70, Date.now() - start),
+      sandbox: gateway.sandbox,
+      errorScreenshot: null,
+      metadata: {
+        customerId: customer.id,
+        txid: generated.txid,
+        gateway: gateway.provider,
+        liveApiCalled: generated.liveApiCalled,
+      },
+    });
+
+    res.json({ charge, customerName: customer.name, planName: plan?.name || 'Renovação' });
+  });
+
+  // POST /api/customers/:id/charge-whatsapp (Gera Pix + envia cobrança via WhatsApp)
+  router.post('/customers/:id/charge-whatsapp', async (req: AuthenticatedRequest, res) => {
+    const start = Date.now();
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === tenantId)!;
+    const customer = db.customers.find(
+      (c) => c.id === req.params.id && c.tenantId === tenantId && isCustomerNotDeleted(c),
+    );
+
+    if (!customer) {
+      res.status(404).json({ error: 'Cliente não encontrado.' });
+      return;
+    }
+
+    if (!customer.whatsapp) {
+      res.status(400).json({ error: 'Cliente sem WhatsApp cadastrado para receber a cobrança.' });
+      return;
+    }
+
+    const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
+    const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
+    const gateway =
+      db.gateways.find((g) => g.tenantId === tenantId && g.active) ||
+      db.gateways.find((g) => g.tenantId === tenantId);
+
+    if (!gateway) {
+      res.status(400).json({
+        error: 'Nenhum gateway Pix configurado. Configure um provedor em Gateways Pix.',
+      });
+      return;
+    }
+
+    const amountCents = customer.planPriceCents || plan?.priceCents || 3500;
+    const host = req.get('host');
+    const baseHostUrl = host ? `${req.protocol}://${host}` : undefined;
+    const webhookUrl = baseHostUrl
+      ? `${baseHostUrl}/api/webhooks/pix/${tenantId}/${gateway.provider}`
+      : undefined;
+
+    let generated;
+    try {
+      generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
+        gateway,
+        amountCents,
+        merchantName: tenant.name,
+        description: `${plan?.name || 'Renovação'} - ${customer.name}`,
+        customerName: customer.name,
+        customerEmail: customer.email || undefined,
+        customerCpfCnpj: customer.cpfCnpj || undefined,
+        webhookUrl,
+        txidPrefix: 'CHG',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha ao gerar cobrança Pix no gateway.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+
+    const txid = generated.txid;
+    const brCode = generated.brCode;
+    const qrCodeDataUrl = generated.qrCodeDataUrl;
+    const chargeToken = crypto.randomBytes(12).toString('hex');
+
+    const charge: PixCharge = {
+      id: newId('pix'),
+      tenantId,
+      gatewayId: gateway.id,
+      provider: gateway.provider,
+      customerId: customer.id,
+      description: `${plan?.name || 'Renovação'} - ${customer.name}`,
+      chargeToken,
+      txid,
+      amountCents,
+      brCode,
+      qrCodeDataUrl,
+      status: 'PENDING' as const,
+      sandbox: gateway.sandbox,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      paidAt: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    db.pixCharges.unshift(charge);
+
+    const wpp = ensureTenantWhatsappConfig(tenantId);
+    const valorBrl = `R$ ${(amountCents / 100).toFixed(2).replace('.', ',')}`;
+    const paymentUrl = buildPublicPayUrl(chargeToken, baseHostUrl);
+    const messageText = formatBillingMessage({
+      template: wpp.billingMessageTemplate,
+      customerName: customer.name,
+      username: customer.username,
+      password: decryptSecret(customer.passwordEnc),
+      serverName: server?.name,
+      whatsapp: customer.whatsapp,
+      planName: plan?.name || 'Mensal',
+      amountCents,
+      expiresAtIso: customer.expiresAt,
+      durationDays: plan?.durationDays || 30,
+      brCode,
+      paymentUrl,
+      stage: 'MANUAL',
+    });
+
+    const delivery = await sendEvolutionWhatsappText({
+      config: wpp,
+      toWhatsapp: customer.whatsapp,
+      text: messageText,
+    });
+    const deliveredViaLiveApi = delivery.delivered;
+
+    upsertInvoiceForCharge({
+      tenantId,
+      customer,
+      planId: customer.planId,
+      charge,
+      stage: 'MANUAL',
+      whatsappSent: deliveredViaLiveApi,
+    });
+
+    const log = addIntegrationLog({
+      tenantId,
+      action: 'CHARGE_WHATSAPP',
+      engine: `PIX_${gateway.provider}+EVOLUTION`,
+      status: deliveredViaLiveApi ? 'SUCCESS' : 'SANDBOX',
+      summary: deliveredViaLiveApi
+        ? `Cobrança Pix (${valorBrl}) enviada via WhatsApp para ${customer.name} (${customer.whatsapp}).`
+        : `Cobrança Pix (${valorBrl}) gerada para ${customer.name} e mensagem preparada para ${customer.whatsapp}.`,
+      durationMs: Math.max(85, Date.now() - start),
+      sandbox: gateway.sandbox || !deliveredViaLiveApi,
+      errorScreenshot: null,
+      metadata: {
+        customerId: customer.id,
+        txid,
+        amountCents,
+        whatsapp: customer.whatsapp,
+        deliveredViaLiveApi,
+      },
+    });
+
+    res.json({
+      charge,
+      customerName: customer.name,
+      planName: plan?.name || 'Renovação',
+      recipient: customer.whatsapp,
+      previewMessage: messageText,
+      whatsappSent: deliveredViaLiveApi,
+      log,
+    });
+  });
+
+  // POST /api/customers/:id/send-whatsapp
+  router.post('/customers/:id/send-whatsapp', async (req: AuthenticatedRequest, res) => {
+    const start = Date.now();
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const customer = db.customers.find((c) => c.id === req.params.id && c.tenantId === tenantId);
+
+    if (!customer) {
+      res.status(404).json({ error: 'Cliente não encontrado.' });
+      return;
+    }
+
+    if (!customer.whatsapp) {
+      res.status(400).json({ error: 'Cliente sem número de WhatsApp cadastrado.' });
+      return;
+    }
+
+    const wpp = ensureTenantWhatsappConfig(tenantId);
+    if (!wpp.active) {
+      res.status(400).json({
+        error: 'Integração Evolution API está desativada. Ative-a nas configurações de WhatsApp.',
+      });
+      return;
+    }
+
+    const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
+    const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
+    const plainPass = decryptSecret(customer.passwordEnc);
+    const expiryPt = new Date(customer.expiresAt).toLocaleDateString('pt-BR');
+
+    const messageText = [
+      `Olá ${customer.name}, aqui estão suas credenciais de acesso:`,
+      `Servidor: ${server?.name || 'Principal'}`,
+      `Usuário: ${customer.username}`,
+      `Senha: ${plainPass}`,
+      `Plano: ${plan?.name || 'Mensal'} (Vencimento: ${expiryPt})`,
+    ].join('\n');
+
+    const delivery = await sendEvolutionWhatsappText({
+      config: wpp,
+      toWhatsapp: customer.whatsapp,
+      text: messageText,
+    });
+    const deliveredViaLiveApi = delivery.delivered;
+
+    const log = addIntegrationLog({
+      tenantId,
+      action: 'SEND_WHATSAPP',
+      engine: 'EVOLUTION_API',
+      status: deliveredViaLiveApi ? 'SUCCESS' : 'SANDBOX',
+      summary: deliveredViaLiveApi
+        ? `Credenciais enviadas via Evolution API (${wpp.instanceName}) para ${customer.whatsapp}.`
+        : `Mensagem formatada e enfileirada via Evolution API (${wpp.instanceName}) para ${customer.name} (${customer.whatsapp}).`,
+      durationMs: Math.max(92, Date.now() - start),
+      sandbox: !deliveredViaLiveApi,
+      errorScreenshot: null,
+      metadata: { customerId: customer.id, whatsapp: customer.whatsapp, instance: wpp.instanceName },
+    });
+
+    res.json({
+      sent: true,
+      recipient: customer.whatsapp,
+      previewMessage: messageText,
+      log,
+    });
+  });
+
+  // =========================================================================
+  // GATEWAYS PIX (4)
+  // =========================================================================
+
+  // GET /api/gateways
+  router.get('/gateways', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const items = db.gateways.filter((g) => g.tenantId === tenantId).map(sanitizeGateway);
+    res.json({
+      items,
+      supportedProviders: Object.entries(PIX_PROVIDER_META).map(([provider, meta]) => ({
+        provider,
+        ...meta,
+      })),
+    });
+  });
+
+  // POST /api/gateways
+  router.post('/gateways', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const provider = String(req.body?.provider || '').toUpperCase() as PixProvider;
+
+    if (!VALID_PROVIDERS.has(provider)) {
+      res.status(400).json({ error: 'Provedor Pix inválido.' });
+      return;
+    }
+
+    const existing = db.gateways.find(
+      (g) => g.tenantId === tenantId && g.provider === provider,
+    );
+    const tenantGateways = db.gateways.filter((g) => g.tenantId === tenantId);
+
+    if (!existing && tenantGateways.length >= 8) {
+      res.status(400).json({ error: 'Limite máximo de 8 gateways Pix por tenant atingido.' });
+      return;
+    }
+
+    const label = String(req.body?.label || PIX_PROVIDER_META[provider].name).trim();
+    const sandbox = req.body?.sandbox !== undefined ? Boolean(req.body.sandbox) : true;
+    const active = req.body?.active !== undefined ? Boolean(req.body.active) : true;
+    const apiKey = String(req.body?.apiKey || '');
+    const clientId = String(req.body?.clientId || '');
+    const clientSecret = String(req.body?.clientSecret || '');
+    const webhookSecret = String(req.body?.webhookSecret || '');
+    const certificateData = String(req.body?.certificateData || '');
+    const certificatePassword = String(req.body?.certificatePassword || '');
+    const pixKey = String(req.body?.pixKey || '').trim();
+    const customBrCodePath = String(req.body?.customBrCodePath || '').trim();
+    const customTxidPath = String(req.body?.customTxidPath || '').trim();
+
+    let customApiUrl = String(req.body?.customApiUrl || '').trim();
+    if (customApiUrl) {
+      const ssrf = await validatePublicHttpsUrl(customApiUrl);
+      if (!ssrf.valid || !ssrf.normalizedUrl) {
+        res.status(400).json({ error: `URL de API Pix inválida: ${ssrf.error}` });
+        return;
+      }
+      customApiUrl = ssrf.normalizedUrl;
+    }
+
+    const rawFallbackCpf = String(req.body?.fallbackCpfCnpj || '').trim();
+    let fallbackCpfCnpj = '';
+    if (rawFallbackCpf) {
+      fallbackCpfCnpj = normalizeCpfCnpj(rawFallbackCpf);
+      if (!fallbackCpfCnpj) {
+        res.status(400).json({
+          error: 'CPF/CNPJ de contingência inválido. Informe 11 dígitos (CPF) ou 14 dígitos (CNPJ).',
+        });
+        return;
+      }
+    }
+
+    const now = new Date().toISOString();
+
+    if (existing) {
+      existing.label = label;
+      existing.sandbox = sandbox;
+      existing.active = active;
+      if (apiKey && apiKey !== '••••••••') existing.apiKeyEnc = encryptSecret(apiKey);
+      if (clientId && clientId !== '••••••••') existing.clientIdEnc = encryptSecret(clientId);
+      if (clientSecret && clientSecret !== '••••••••') {
+        existing.clientSecretEnc = encryptSecret(clientSecret);
+      }
+      if (webhookSecret && webhookSecret !== '••••••••') {
+        existing.webhookSecretEnc = encryptSecret(webhookSecret);
+      }
+      if (certificateData && certificateData !== '••••••••') {
+        existing.certificateEnc = encryptSecret(certificateData);
+      }
+      if (certificatePassword && certificatePassword !== '••••••••') {
+        existing.certificatePasswordEnc = encryptSecret(certificatePassword);
+      }
+      existing.pixKey = pixKey || undefined;
+      existing.customApiUrl = customApiUrl || undefined;
+      existing.customBrCodePath = customBrCodePath || undefined;
+      existing.customTxidPath = customTxidPath || undefined;
+      existing.fallbackCpfCnpj = fallbackCpfCnpj || undefined;
+      existing.updatedAt = now;
+      persistStore();
+      res.json({ item: sanitizeGateway(existing) });
+      return;
+    }
+
+    const created: GatewayConfig = {
+      id: newId('gtw'),
+      tenantId,
+      provider,
+      label,
+      sandbox,
+      active,
+      apiKeyEnc: encryptSecret(apiKey),
+      clientIdEnc: encryptSecret(clientId),
+      clientSecretEnc: encryptSecret(clientSecret),
+      webhookSecretEnc: encryptSecret(webhookSecret),
+      certificateEnc: certificateData ? encryptSecret(certificateData) : undefined,
+      certificatePasswordEnc: certificatePassword ? encryptSecret(certificatePassword) : undefined,
+      pixKey: pixKey || undefined,
+      customApiUrl: customApiUrl || undefined,
+      customBrCodePath: customBrCodePath || undefined,
+      customTxidPath: customTxidPath || undefined,
+      fallbackCpfCnpj: fallbackCpfCnpj || undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.gateways.push(created);
+    persistStore();
+    res.status(201).json({ item: sanitizeGateway(created) });
+  });
+
+  // PUT /api/gateways/:id
+  router.put('/gateways/:id', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const gateway = db.gateways.find((g) => g.id === req.params.id && g.tenantId === tenantId);
+
+    if (!gateway) {
+      res.status(404).json({ error: 'Gateway não encontrado.' });
+      return;
+    }
+
+    if (req.body?.customApiUrl !== undefined) {
+      const nextUrl = String(req.body.customApiUrl || '').trim();
+      if (nextUrl) {
+        const ssrf = await validatePublicHttpsUrl(nextUrl);
+        if (!ssrf.valid || !ssrf.normalizedUrl) {
+          res.status(400).json({ error: `URL de API Pix inválida: ${ssrf.error}` });
+          return;
+        }
+        gateway.customApiUrl = ssrf.normalizedUrl;
+      } else {
+        gateway.customApiUrl = undefined;
+      }
+    }
+
+    if (req.body?.fallbackCpfCnpj !== undefined) {
+      const rawCpf = String(req.body.fallbackCpfCnpj || '').trim();
+      if (rawCpf) {
+        const normalized = normalizeCpfCnpj(rawCpf);
+        if (!normalized) {
+          res.status(400).json({
+            error: 'CPF/CNPJ de contingência inválido. Informe 11 dígitos (CPF) ou 14 dígitos (CNPJ).',
+          });
+          return;
+        }
+        gateway.fallbackCpfCnpj = normalized;
+      } else {
+        gateway.fallbackCpfCnpj = undefined;
+      }
+    }
+
+    if (req.body?.label !== undefined) gateway.label = String(req.body.label).trim() || gateway.label;
+    if (req.body?.sandbox !== undefined) gateway.sandbox = Boolean(req.body.sandbox);
+    if (req.body?.active !== undefined) gateway.active = Boolean(req.body.active);
+    if (req.body?.pixKey !== undefined) gateway.pixKey = String(req.body.pixKey).trim() || undefined;
+    if (req.body?.customBrCodePath !== undefined) {
+      gateway.customBrCodePath = String(req.body.customBrCodePath).trim() || undefined;
+    }
+    if (req.body?.customTxidPath !== undefined) {
+      gateway.customTxidPath = String(req.body.customTxidPath).trim() || undefined;
+    }
+    if (req.body?.apiKey && req.body.apiKey !== '••••••••') {
+      gateway.apiKeyEnc = encryptSecret(String(req.body.apiKey));
+    }
+    if (req.body?.clientId && req.body.clientId !== '••••••••') {
+      gateway.clientIdEnc = encryptSecret(String(req.body.clientId));
+    }
+    if (req.body?.clientSecret && req.body.clientSecret !== '••••••••') {
+      gateway.clientSecretEnc = encryptSecret(String(req.body.clientSecret));
+    }
+    if (req.body?.webhookSecret && req.body.webhookSecret !== '••••••••') {
+      gateway.webhookSecretEnc = encryptSecret(String(req.body.webhookSecret));
+    }
+    if (req.body?.certificateData && req.body.certificateData !== '••••••••') {
+      gateway.certificateEnc = encryptSecret(String(req.body.certificateData));
+    }
+    if (req.body?.certificatePassword && req.body.certificatePassword !== '••••••••') {
+      gateway.certificatePasswordEnc = encryptSecret(String(req.body.certificatePassword));
+    }
+
+    gateway.updatedAt = new Date().toISOString();
+    persistStore();
+    res.json({ item: sanitizeGateway(gateway) });
+  });
+
+  // DELETE /api/gateways/:id
+  router.delete('/gateways/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const idx = db.gateways.findIndex((g) => g.id === req.params.id && g.tenantId === tenantId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Gateway não encontrado.' });
+      return;
+    }
+    db.gateways.splice(idx, 1);
+    persistStore();
+    res.json({ deleted: true });
+  });
+
+  // POST /api/gateways/:id/test-pix
+  router.post('/gateways/:id/test-pix', async (req: AuthenticatedRequest, res) => {
+    const start = Date.now();
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === tenantId)!;
+    const gateway = db.gateways.find((g) => g.id === req.params.id && g.tenantId === tenantId);
+
+    if (!gateway) {
+      res.status(404).json({ error: 'Gateway não encontrado.' });
+      return;
+    }
+
+    const amountCents = 100; // R$ 1,00
+    const host = req.get('host');
+    const webhookUrl = host
+      ? `${req.protocol}://${host}/api/webhooks/pix/${tenantId}/${gateway.provider}`
+      : undefined;
+
+    let generated;
+    try {
+      generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
+        gateway,
+        amountCents,
+        merchantName: tenant.name,
+        description: `Validação Pix R$ 1,00 - ${gateway.label}`,
+        customerName: tenant.name,
+        webhookUrl,
+        txidPrefix: 'TST',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha ao testar geração de Pix.';
+      addIntegrationLog({
+        tenantId,
+        action: 'TEST_PIX_GATEWAY',
+        engine: `PIX_${gateway.provider}`,
+        status: 'ERROR',
+        summary: `Teste Pix R$ 1,00 falhou em ${gateway.label}: ${msg}`,
+        durationMs: Date.now() - start,
+        sandbox: gateway.sandbox,
+        errorScreenshot: null,
+        metadata: { gatewayId: gateway.id, provider: gateway.provider },
+      });
+      res.status(400).json({ error: msg });
+      return;
+    }
+
+    const charge: PixCharge = {
+      id: newId('pix'),
+      tenantId,
+      gatewayId: gateway.id,
+      provider: gateway.provider,
+      customerId: null,
+      description: `Validação Pix R$ 1,00 - ${gateway.label}`,
+      chargeToken: crypto.randomBytes(12).toString('hex'),
+      txid: generated.txid,
+      amountCents,
+      brCode: generated.brCode,
+      qrCodeDataUrl: generated.qrCodeDataUrl,
+      status: 'PENDING' as const,
+      sandbox: gateway.sandbox,
+      expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+      paidAt: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    db.pixCharges.unshift(charge);
+    persistStore();
+
+    addIntegrationLog({
+      tenantId,
+      action: 'TEST_PIX_GATEWAY',
+      engine: `PIX_${gateway.provider}`,
+      status: gateway.sandbox ? 'SANDBOX' : 'SUCCESS',
+      summary: `${generated.message} (${generated.txid})`,
+      durationMs: Math.max(58, Date.now() - start),
+      sandbox: gateway.sandbox,
+      errorScreenshot: null,
+      metadata: {
+        gatewayId: gateway.id,
+        provider: gateway.provider,
+        txid: generated.txid,
+        liveApiCalled: generated.liveApiCalled,
+      },
+    });
+
+    res.json({ charge, gatewayLabel: gateway.label });
+  });
+
+  // =========================================================================
+  // WHATSAPP & INVOICES (3)
+  // =========================================================================
+
+  // GET /api/invoices
+  router.get('/invoices', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const statusFilter = String(req.query.status || 'ALL').toUpperCase();
+    const db = getDb();
+    const planMap = new Map(db.plans.filter((p) => p.tenantId === tenantId).map((p) => [p.id, p.name]));
+
+    let items = db.invoices.filter((inv) => inv.tenantId === tenantId);
+    if (statusFilter !== 'ALL') {
+      items = items.filter((inv) => inv.status === statusFilter);
+    }
+
+    res.json({
+      items: items.slice(0, 200).map((inv) => ({
+        ...inv,
+        planName: planMap.get(inv.planId) || 'Mensal',
+      })),
+    });
+  });
+
+  // GET /api/whatsapp/config
+  router.get('/whatsapp/config', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const config = ensureTenantWhatsappConfig(tenantId);
+    res.json({
+      config: {
+        id: config.id,
+        tenantId: config.tenantId,
+        apiUrl: config.apiUrl,
+        hasApiKey: Boolean(config.apiKeyEnc),
+        apiKeyMasked: maskSecret(config.apiKeyEnc),
+        hasWebhookSecret: Boolean(config.webhookSecretEnc),
+        webhookSecretMasked: maskSecret(config.webhookSecretEnc || ''),
+        webhookUrl: `/api/webhooks/evolution/${tenantId}`,
+        instanceName: config.instanceName,
+        active: config.active,
+        autoCollectionEnabled: config.autoCollectionEnabled !== false,
+        billingMessageTemplate: config.billingMessageTemplate,
+        renewalReceiptTemplate: config.renewalReceiptTemplate || '',
+        reminderDaysBefore: config.reminderDaysBefore,
+        updatedAt: config.updatedAt,
+      },
+    });
+  });
+
+  // PUT /api/whatsapp/config
+  router.put('/whatsapp/config', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const config = ensureTenantWhatsappConfig(tenantId);
+
+    const apiUrl = String(req.body?.apiUrl ?? config.apiUrl).trim();
+    if (apiUrl) {
+      const check = await validatePublicHttpsUrl(apiUrl);
+      if (!check.valid || !check.normalizedUrl) {
+        res.status(400).json({ error: check.error || 'URL da Evolution API inválida.' });
+        return;
+      }
+      config.apiUrl = check.normalizedUrl.replace(/\/$/, '');
+    } else {
+      config.apiUrl = '';
+    }
+
+    if (req.body?.apiKey && req.body.apiKey !== '••••••••') {
+      config.apiKeyEnc = encryptSecret(String(req.body.apiKey));
+    }
+    if (req.body?.webhookSecret && req.body.webhookSecret !== '••••••••') {
+      config.webhookSecretEnc = encryptSecret(String(req.body.webhookSecret));
+    }
+    if (req.body?.instanceName !== undefined) {
+      config.instanceName = String(req.body.instanceName).trim() || 'principal';
+    }
+    if (req.body?.active !== undefined) config.active = Boolean(req.body.active);
+    if (req.body?.autoCollectionEnabled !== undefined) {
+      config.autoCollectionEnabled = Boolean(req.body.autoCollectionEnabled);
+    }
+    if (req.body?.billingMessageTemplate !== undefined) {
+      config.billingMessageTemplate = String(req.body.billingMessageTemplate);
+    }
+    if (req.body?.renewalReceiptTemplate !== undefined) {
+      config.renewalReceiptTemplate = String(req.body.renewalReceiptTemplate);
+    }
+    if (req.body?.reminderDaysBefore !== undefined) {
+      config.reminderDaysBefore = Math.max(
+        1,
+        Math.min(15, Number.parseInt(String(req.body.reminderDaysBefore), 10) || 3),
+      );
+    }
+
+    config.updatedAt = new Date().toISOString();
+    persistStore();
+
+    addIntegrationLog({
+      tenantId,
+      action: 'UPDATE_WHATSAPP_CONFIG',
+      engine: 'EVOLUTION_API',
+      status: 'SUCCESS',
+      summary: `Configuração Evolution API atualizada (Instância: ${config.instanceName}, ${config.active ? 'Ativa' : 'Inativa'}).`,
+      durationMs: 22,
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: { instanceName: config.instanceName, active: config.active },
+    });
+
+    res.json({
+      config: {
+        id: config.id,
+        tenantId: config.tenantId,
+        apiUrl: config.apiUrl,
+        hasApiKey: Boolean(config.apiKeyEnc),
+        apiKeyMasked: maskSecret(config.apiKeyEnc),
+        hasWebhookSecret: Boolean(config.webhookSecretEnc),
+        webhookSecretMasked: maskSecret(config.webhookSecretEnc || ''),
+        webhookUrl: `/api/webhooks/evolution/${tenantId}`,
+        instanceName: config.instanceName,
+        active: config.active,
+        autoCollectionEnabled: config.autoCollectionEnabled !== false,
+        billingMessageTemplate: config.billingMessageTemplate,
+        renewalReceiptTemplate: config.renewalReceiptTemplate || '',
+        reminderDaysBefore: config.reminderDaysBefore,
+        updatedAt: config.updatedAt,
+      },
+    });
+  });
+
+  // GET /api/whatsapp/support-alerts
+  router.get('/whatsapp/support-alerts', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const items = db.supportAlerts.filter((a) => a.tenantId === tenantId);
+    res.json({ items });
+  });
+
+  // POST /api/whatsapp/support-alerts/:id/resolve
+  router.post('/whatsapp/support-alerts/:id/resolve', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const alert = db.supportAlerts.find((a) => a.id === req.params.id && a.tenantId === tenantId);
+    if (!alert) {
+      res.status(404).json({ error: 'Notificação não encontrada.' });
+      return;
+    }
+    alert.status = 'RESOLVED';
+    const session = db.whatsappBotSessions.find(
+      (s) => s.tenantId === tenantId && s.whatsappNormalized === alert.whatsappNormalized,
+    );
+    if (session && req.body?.resumeBot) {
+      session.pausedUntil = null;
+    }
+    persistStore();
+    res.json({ item: alert });
+  });
+
+  // =========================================================================
+  // FINANCIAL MODULE (TRANSACTIONS, MONTHLY SUMMARY, QUOTES, COMPANY)
+  // =========================================================================
+
+  // GET /api/financial/transactions
+  router.get('/financial/transactions', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const typeFilter = String(req.query.type || 'ALL').toUpperCase();
+    const db = getDb();
+    let items = db.transactions.filter((t) => t.tenantId === tenantId);
+    if (typeFilter === 'INCOME' || typeFilter === 'EXPENSE') {
+      items = items.filter((t) => t.type === typeFilter);
+    }
+    items = items.slice().sort((a, b) => (b.date || b.createdAt).localeCompare(a.date || a.createdAt));
+    res.json({ items });
+  });
+
+  // POST /api/financial/transactions
+  router.post('/financial/transactions', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const type = String(req.body?.type || '').toUpperCase();
+    if (type !== 'INCOME' && type !== 'EXPENSE') {
+      res.status(400).json({ error: 'Tipo deve ser INCOME ou EXPENSE.' });
+      return;
+    }
+    const category = String(req.body?.category || 'Geral').trim();
+    const description = String(req.body?.description || '').trim();
+    const amountCents = Math.max(1, Math.round(Number(req.body?.amountCents || 0)));
+    const date = String(req.body?.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const customerId = req.body?.customerId ? String(req.body.customerId) : null;
+
+    if (!description || !Number.isFinite(amountCents) || amountCents <= 0) {
+      res.status(400).json({ error: 'Descrição e valor são obrigatórios.' });
+      return;
+    }
+
+    const tx: FinancialTransaction = {
+      id: newId('trn'),
+      tenantId,
+      type,
+      category,
+      description,
+      amountCents,
+      date,
+      customerId,
+      createdAt: new Date().toISOString(),
+    };
+    db.transactions.unshift(tx);
+    persistStore();
+    res.status(201).json({ item: tx });
+  });
+
+  // DELETE /api/financial/transactions/:id
+  router.delete('/financial/transactions/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const idx = db.transactions.findIndex((t) => t.id === req.params.id && t.tenantId === tenantId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Lançamento não encontrado.' });
+      return;
+    }
+    db.transactions.splice(idx, 1);
+    persistStore();
+    res.json({ deleted: true });
+  });
+
+  // GET /api/financial/summary-monthly
+  router.get('/financial/summary-monthly', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const yearParam = Number.parseInt(String(req.query.year || new Date().getFullYear()), 10);
+    const year = Number.isFinite(yearParam) ? yearParam : new Date().getFullYear();
+    const db = getDb();
+
+    const MONTH_LABELS = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+    const points = MONTH_LABELS.map((label, idx) => ({
+      month: idx + 1,
+      label,
+      incomeCents: 0,
+      expenseCents: 0,
+      profitCents: 0,
+    }));
+
+    for (const tr of db.transactions) {
+      if (tr.tenantId !== tenantId) continue;
+      const d = tr.date || tr.createdAt.slice(0, 10);
+      const [yStr, mStr] = d.split('-');
+      if (Number.parseInt(yStr, 10) !== year) continue;
+      const mIdx = Number.parseInt(mStr, 10) - 1;
+      if (mIdx >= 0 && mIdx < 12) {
+        if (tr.type === 'INCOME') points[mIdx].incomeCents += tr.amountCents;
+        else points[mIdx].expenseCents += tr.amountCents;
+      }
+    }
+
+    for (const inv of db.invoices) {
+      if (inv.tenantId !== tenantId || inv.status !== 'PAID' || !inv.paidAt) continue;
+      const d = inv.paidAt.slice(0, 10);
+      const [yStr, mStr] = d.split('-');
+      if (Number.parseInt(yStr, 10) !== year) continue;
+      const mIdx = Number.parseInt(mStr, 10) - 1;
+      if (mIdx >= 0 && mIdx < 12) {
+        points[mIdx].incomeCents += inv.amountCents;
+      }
+    }
+
+    for (const pt of points) {
+      pt.profitCents = pt.incomeCents - pt.expenseCents;
+    }
+
+    res.json({ year, months: points });
+  });
+
+  // GET /api/quotes
+  router.get('/quotes', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const items = db.quotes.filter((q) => q.tenantId === tenantId);
+    res.json({ items });
+  });
+
+  // POST /api/quotes
+  router.post('/quotes', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const customerName = String(req.body?.customerName || '').trim();
+    const customerPhone = normalizeBrWhatsapp(String(req.body?.customerPhone || ''));
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    const items: QuoteItem[] = rawItems
+      .map((it: Record<string, unknown>) => ({
+        description: String(it.description || '').trim(),
+        qty: Math.max(1, Number.parseInt(String(it.qty || 1), 10) || 1),
+        unitPriceCents: Math.max(100, Math.round(Number(it.unitPriceCents || 0))),
+      }))
+      .filter((it: QuoteItem) => it.description);
+
+    if (!customerName || items.length === 0) {
+      res.status(400).json({ error: 'Nome do cliente e ao menos 1 item são obrigatórios.' });
+      return;
+    }
+
+    const totalCents = items.reduce((acc, it) => acc + it.qty * it.unitPriceCents, 0);
+    const validUntil = req.body?.validUntil
+      ? new Date(String(req.body.validUntil)).toISOString()
+      : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+    const quote: Quote = {
+      id: newId('qte'),
+      tenantId,
+      customerName,
+      customerPhone,
+      items,
+      totalCents,
+      status: 'DRAFT',
+      validUntil,
+      createdAt: new Date().toISOString(),
+    };
+    db.quotes.unshift(quote);
+    persistStore();
+    res.status(201).json({ item: quote });
+  });
+
+  // PUT /api/quotes/:id
+  router.put('/quotes/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const quote = db.quotes.find((q) => q.id === req.params.id && q.tenantId === tenantId);
+    if (!quote) {
+      res.status(404).json({ error: 'Orçamento não encontrado.' });
+      return;
+    }
+    if (req.body?.customerName !== undefined) {
+      quote.customerName = String(req.body.customerName).trim() || quote.customerName;
+    }
+    if (req.body?.customerPhone !== undefined) {
+      quote.customerPhone = normalizeBrWhatsapp(String(req.body.customerPhone)) || quote.customerPhone;
+    }
+    if (Array.isArray(req.body?.items)) {
+      const nextItems: QuoteItem[] = req.body.items
+        .map((it: Record<string, unknown>) => ({
+          description: String(it.description || '').trim(),
+          qty: Math.max(1, Number.parseInt(String(it.qty || 1), 10) || 1),
+          unitPriceCents: Math.max(100, Math.round(Number(it.unitPriceCents || 0))),
+        }))
+        .filter((it: QuoteItem) => it.description);
+      if (nextItems.length > 0) {
+        quote.items = nextItems;
+        quote.totalCents = nextItems.reduce((acc, it) => acc + it.qty * it.unitPriceCents, 0);
+      }
+    }
+    if (req.body?.status && ['DRAFT', 'SENT', 'APPROVED', 'CONVERTED'].includes(String(req.body.status))) {
+      quote.status = req.body.status;
+    }
+    if (req.body?.validUntil) {
+      quote.validUntil = new Date(String(req.body.validUntil)).toISOString();
+    }
+    persistStore();
+    res.json({ item: quote });
+  });
+
+  // DELETE /api/quotes/:id
+  router.delete('/quotes/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const idx = db.quotes.findIndex((q) => q.id === req.params.id && q.tenantId === tenantId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Orçamento não encontrado.' });
+      return;
+    }
+    db.quotes.splice(idx, 1);
+    persistStore();
+    res.json({ deleted: true });
+  });
+
+  // POST /api/quotes/:id/convert-pix
+  router.post('/quotes/:id/convert-pix', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === tenantId)!;
+    const quote = db.quotes.find((q) => q.id === req.params.id && q.tenantId === tenantId);
+    if (!quote) {
+      res.status(404).json({ error: 'Orçamento não encontrado.' });
+      return;
+    }
+
+    const gateway =
+      db.gateways.find((g) => g.tenantId === tenantId && g.active) ||
+      db.gateways.find((g) => g.tenantId === tenantId);
+    if (!gateway) {
+      res.status(400).json({ error: 'Nenhum gateway Pix configurado.' });
+      return;
+    }
+
+    const host = req.get('host');
+    const baseHostUrl = host ? `${req.protocol}://${host}` : undefined;
+    const webhookUrl = baseHostUrl
+      ? `${baseHostUrl}/api/webhooks/pix/${tenantId}/${gateway.provider}`
+      : undefined;
+    const description = quote.items.map((it) => `${it.qty}x ${it.description}`).join(', ').slice(0, 120);
+
+    try {
+      const generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
+        gateway,
+        amountCents: quote.totalCents,
+        merchantName: tenant.name,
+        description: `Orçamento - ${description}`,
+        customerName: quote.customerName,
+        webhookUrl,
+        txidPrefix: 'QTE',
+      });
+
+      const chargeToken = crypto.randomBytes(12).toString('hex');
+      const charge: PixCharge = {
+        id: newId('pix'),
+        tenantId,
+        gatewayId: gateway.id,
+        provider: gateway.provider,
+        customerId: null,
+        description: `Orçamento: ${description}`,
+        chargeToken,
+        txid: generated.txid,
+        amountCents: quote.totalCents,
+        brCode: generated.brCode,
+        qrCodeDataUrl: generated.qrCodeDataUrl,
+        status: 'PENDING',
+        sandbox: gateway.sandbox,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        paidAt: null,
+        createdAt: new Date().toISOString(),
+      };
+      db.pixCharges.unshift(charge);
+      quote.status = 'CONVERTED';
+      persistStore();
+
+      res.json({
+        quote,
+        charge,
+        paymentUrl: buildPublicPayUrl(chargeToken, baseHostUrl),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Falha ao gerar PIX do orçamento.' });
+    }
+  });
+
+  // GET /api/company & PUT /api/company
+  router.get('/company', (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === req.auth!.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Empresa não encontrada.' });
+      return;
+    }
+    res.json({ tenant });
+  });
+
+  router.put('/company', (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === req.auth!.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Empresa não encontrada.' });
+      return;
+    }
+    if (req.body?.name !== undefined) {
+      tenant.name = String(req.body.name).trim() || tenant.name;
+    }
+    if (req.body?.autoBlockAfterDays !== undefined) {
+      const days = Number.parseInt(String(req.body.autoBlockAfterDays), 10);
+      if (Number.isFinite(days) && days >= 0 && days <= 60) {
+        tenant.autoBlockAfterDays = days;
+      }
+    }
+    persistStore();
+    res.json({ tenant });
+  });
+
+  // =========================================================================
+  // STORE MODULE (ITEMS & ORDERS)
+  // =========================================================================
+
+  const VALID_STORE_CATEGORIES = new Set<StoreItemCategory>([
+    'CREDITS',
+    'APP_CODE',
+    'EXTRA_SCREEN',
+    'OTHER',
+  ]);
+
+  router.get('/store/items', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const items = db.storeItems.filter((it) => it.tenantId === tenantId);
+    res.json({ items });
+  });
+
+  router.post('/store/items', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const name = String(req.body?.name || '').trim();
+    const description = String(req.body?.description || '').trim();
+    const categoryRaw = String(req.body?.category || 'OTHER').toUpperCase() as StoreItemCategory;
+    const category: StoreItemCategory = VALID_STORE_CATEGORIES.has(categoryRaw) ? categoryRaw : 'OTHER';
+    const priceCents = Math.max(100, Math.round(Number(req.body?.priceCents || 0)));
+    const deliveryMode =
+      String(req.body?.deliveryMode || 'VOUCHER_STOCK').toUpperCase() === 'DYNAMIC_CODE'
+        ? 'DYNAMIC_CODE'
+        : 'VOUCHER_STOCK';
+    const vouchersRaw = Array.isArray(req.body?.vouchers)
+      ? req.body.vouchers
+      : String(req.body?.vouchers || '').split(/\r?\n/);
+    const vouchers = vouchersRaw.map((v: unknown) => String(v || '').trim()).filter(Boolean);
+    const dynamicPrefix = String(req.body?.dynamicPrefix || '').trim() || undefined;
+    const active = req.body?.active !== undefined ? Boolean(req.body.active) : true;
+
+    if (!name) {
+      res.status(400).json({ error: 'Nome do produto da loja é obrigatório.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const item: StoreItem = {
+      id: newId('itm'),
+      tenantId,
+      name,
+      description,
+      category,
+      priceCents,
+      deliveryMode,
+      vouchers,
+      dynamicPrefix,
+      active,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.storeItems.unshift(item);
+    persistStore();
+    res.status(201).json({ item });
+  });
+
+  router.put('/store/items/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const item = db.storeItems.find((it) => it.id === req.params.id && it.tenantId === tenantId);
+    if (!item) {
+      res.status(404).json({ error: 'Produto da loja não encontrado.' });
+      return;
+    }
+
+    if (req.body?.name !== undefined) item.name = String(req.body.name).trim() || item.name;
+    if (req.body?.description !== undefined) item.description = String(req.body.description).trim();
+    if (req.body?.category) {
+      const cat = String(req.body.category).toUpperCase() as StoreItemCategory;
+      if (VALID_STORE_CATEGORIES.has(cat)) item.category = cat;
+    }
+    if (req.body?.priceCents !== undefined) {
+      item.priceCents = Math.max(100, Math.round(Number(req.body.priceCents)));
+    }
+    if (req.body?.deliveryMode) {
+      item.deliveryMode =
+        String(req.body.deliveryMode).toUpperCase() === 'DYNAMIC_CODE'
+          ? 'DYNAMIC_CODE'
+          : 'VOUCHER_STOCK';
+    }
+    if (req.body?.vouchers !== undefined) {
+      const vouchersRaw = Array.isArray(req.body.vouchers)
+        ? req.body.vouchers
+        : String(req.body.vouchers || '').split(/\r?\n/);
+      item.vouchers = vouchersRaw.map((v: unknown) => String(v || '').trim()).filter(Boolean);
+    }
+    if (req.body?.dynamicPrefix !== undefined) {
+      item.dynamicPrefix = String(req.body.dynamicPrefix).trim() || undefined;
+    }
+    if (req.body?.active !== undefined) {
+      item.active = Boolean(req.body.active);
+    }
+
+    item.updatedAt = new Date().toISOString();
+    persistStore();
+    res.json({ item });
+  });
+
+  router.delete('/store/items/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const idx = db.storeItems.findIndex((it) => it.id === req.params.id && it.tenantId === tenantId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Produto não encontrado.' });
+      return;
+    }
+    db.storeItems.splice(idx, 1);
+    persistStore();
+    res.json({ deleted: true });
+  });
+
+  router.get('/store/orders', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const items = db.storeOrders.filter((o) => o.tenantId === tenantId);
+    res.json({ items });
+  });
+
+  router.post('/store/orders', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === tenantId)!;
+    const itemId = String(req.body?.itemId || '').trim();
+    const buyerName = String(req.body?.buyerName || '').trim();
+    const buyerWhatsapp = normalizeBrWhatsapp(String(req.body?.buyerWhatsapp || ''));
+    const quantity = Math.max(1, Number.parseInt(String(req.body?.quantity || 1), 10) || 1);
+
+    const item = db.storeItems.find((it) => it.id === itemId && it.tenantId === tenantId);
+    if (!item) {
+      res.status(404).json({ error: 'Item da loja não encontrado.' });
+      return;
+    }
+    if (!buyerName) {
+      res.status(400).json({ error: 'Nome do comprador é obrigatório.' });
+      return;
+    }
+    if (item.deliveryMode === 'VOUCHER_STOCK' && item.vouchers.length < quantity) {
+      res.status(400).json({
+        error: `Estoque insuficiente (${item.vouchers.length} voucher(s) disponível(is) para quantidade ${quantity}).`,
+      });
+      return;
+    }
+
+    const gateway =
+      db.gateways.find((g) => g.tenantId === tenantId && g.active) ||
+      db.gateways.find((g) => g.tenantId === tenantId);
+    if (!gateway) {
+      res.status(400).json({ error: 'Configure um gateway Pix antes de gerar pedidos da loja.' });
+      return;
+    }
+
+    const totalCents = item.priceCents * quantity;
+    const host = req.get('host');
+    const baseHostUrl = host ? `${req.protocol}://${host}` : undefined;
+    const webhookUrl = baseHostUrl
+      ? `${baseHostUrl}/api/webhooks/pix/${tenantId}/${gateway.provider}`
+      : undefined;
+
+    try {
+      const generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
+        gateway,
+        amountCents: totalCents,
+        merchantName: tenant.name,
+        description: `${item.name} x${quantity} - ${buyerName}`,
+        customerName: buyerName,
+        webhookUrl,
+        txidPrefix: 'LOJ',
+      });
+
+      const orderId = newId('ord');
+      const chargeToken = crypto.randomBytes(12).toString('hex');
+      const nowIso = new Date().toISOString();
+
+      const charge: PixCharge = {
+        id: newId('pix'),
+        tenantId,
+        gatewayId: gateway.id,
+        provider: gateway.provider,
+        customerId: null,
+        storeOrderId: orderId,
+        description: `${item.name} (x${quantity})`,
+        chargeToken,
+        txid: generated.txid,
+        amountCents: totalCents,
+        brCode: generated.brCode,
+        qrCodeDataUrl: generated.qrCodeDataUrl,
+        status: 'PENDING',
+        sandbox: gateway.sandbox,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        paidAt: null,
+        createdAt: nowIso,
+      };
+      db.pixCharges.unshift(charge);
+
+      const order: StoreOrder = {
+        id: orderId,
+        tenantId,
+        itemId: item.id,
+        itemName: item.name,
+        buyerName,
+        buyerWhatsapp,
+        quantity,
+        unitPriceCents: item.priceCents,
+        totalCents,
+        pixChargeId: charge.id,
+        txid: charge.txid,
+        chargeToken,
+        status: 'PENDING',
+        deliveredVouchers: [],
+        whatsappDelivered: false,
+        paidAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      db.storeOrders.unshift(order);
+      persistStore();
+
+      res.status(201).json({
+        order,
+        charge,
+        paymentUrl: buildPublicPayUrl(chargeToken, baseHostUrl),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao criar pedido da loja.' });
+    }
+  });
+
+  router.delete('/store/orders/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const idx = db.storeOrders.findIndex((o) => o.id === req.params.id && o.tenantId === tenantId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Pedido não encontrado.' });
+      return;
+    }
+    db.storeOrders.splice(idx, 1);
+    persistStore();
+    res.json({ deleted: true });
+  });
+
+  // =========================================================================
+  // LOGS (2)
+  // =========================================================================
+
+  // GET /api/logs
+  router.get('/logs', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const statusFilter = String(req.query.status || 'ALL').toUpperCase();
+    const engineFilter = String(req.query.engine || 'ALL').toUpperCase();
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const db = getDb();
+
+    let items = db.logs.filter((l) => l.tenantId === tenantId);
+
+    if (statusFilter !== 'ALL') {
+      items = items.filter((l) => l.status === statusFilter);
+    }
+    if (engineFilter !== 'ALL') {
+      items = items.filter((l) => l.engine.toUpperCase().includes(engineFilter));
+    }
+    if (search) {
+      items = items.filter(
+        (l) =>
+          l.action.toLowerCase().includes(search) ||
+          l.summary.toLowerCase().includes(search) ||
+          l.engine.toLowerCase().includes(search),
+      );
+    }
+
+    res.json({ items: items.slice(0, 150) });
+  });
+
+  // GET /api/logs/:id
+  router.get('/logs/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const item = db.logs.find((l) => l.id === req.params.id && l.tenantId === tenantId);
+    if (!item) {
+      res.status(404).json({ error: 'Log de integração não encontrado.' });
+      return;
+    }
+    res.json({ item });
+  });
+
+  // =========================================================================
+  // SUPER ADMIN (2)
+  // =========================================================================
+
+  // GET /api/admin/tenants
+  router.get('/admin/tenants', requireSuperAdmin, (_req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const items = db.tenants.map((t) => {
+      const tenantServers = db.servers.filter((s) => s.tenantId === t.id);
+      const validServerIds = new Set(tenantServers.map((s) => s.id));
+      return {
+        ...t,
+        counts: {
+          users: db.users.filter((u) => u.tenantId === t.id).length,
+          servers: tenantServers.length,
+          customers: db.customers.filter(
+            (c) => c.tenantId === t.id && validServerIds.has(c.serverId) && isCustomerNotDeleted(c),
+          ).length,
+        },
+      };
+    });
+    res.json({ items });
+  });
+
+  // PUT /api/admin/tenants/:id
+  router.put('/admin/tenants/:id', requireSuperAdmin, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === req.params.id);
+    if (!tenant) {
+      res.status(404).json({ error: 'Tenant não encontrado.' });
+      return;
+    }
+
+    const validPlans = new Set<PlanType>(['TRIAL', 'STARTER', 'PRO', 'ENTERPRISE']);
+    const validSubStatuses = new Set<SubscriptionStatus>([
+      'ACTIVE',
+      'TRIAL',
+      'PAST_DUE',
+      'SUSPENDED',
+    ]);
+
+    if (req.body?.planType && validPlans.has(String(req.body.planType).toUpperCase() as PlanType)) {
+      tenant.planType = String(req.body.planType).toUpperCase() as PlanType;
+    }
+    if (
+      req.body?.subscriptionStatus &&
+      validSubStatuses.has(String(req.body.subscriptionStatus).toUpperCase() as SubscriptionStatus)
+    ) {
+      tenant.subscriptionStatus = String(req.body.subscriptionStatus).toUpperCase() as SubscriptionStatus;
+    }
+    if (req.body?.maxServers !== undefined) {
+      tenant.maxServers = Math.max(1, Number.parseInt(String(req.body.maxServers), 10) || tenant.maxServers);
+    }
+    if (req.body?.maxClients !== undefined) {
+      tenant.maxClients = Math.max(1, Number.parseInt(String(req.body.maxClients), 10) || tenant.maxClients);
+    }
+    if (req.body?.expiresAt) {
+      tenant.expiresAt = new Date(String(req.body.expiresAt)).toISOString();
+    }
+
+    persistStore();
+
+    const tenantServers = db.servers.filter((s) => s.tenantId === tenant.id);
+    const validServerIds = new Set(tenantServers.map((s) => s.id));
+    res.json({
+      item: {
+        ...tenant,
+        counts: {
+          users: db.users.filter((u) => u.tenantId === tenant.id).length,
+          servers: tenantServers.length,
+          customers: db.customers.filter(
+            (c) => c.tenantId === tenant.id && validServerIds.has(c.serverId) && isCustomerNotDeleted(c),
+          ).length,
+        },
+      },
+    });
+  });
+
+  return router;
+}

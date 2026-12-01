@@ -1,0 +1,580 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { encryptSecret } from './crypto.ts';
+import type {
+  Customer,
+  CustomerStatus,
+  DatabaseState,
+  GatewayConfig,
+  IntegrationLog,
+  Plan,
+  ServerRecord,
+  Tenant,
+  User,
+  WhatsappConfig,
+} from './types.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const STORE_PATH = path.join(DATA_DIR, 'store.json');
+
+function createEmptyState(): DatabaseState {
+  return {
+    tenants: [],
+    users: [],
+    servers: [],
+    plans: [],
+    customers: [],
+    gateways: [],
+    pixCharges: [],
+    invoices: [],
+    whatsappConfigs: [],
+    whatsappBotSessions: [],
+    supportAlerts: [],
+    storeItems: [],
+    storeOrders: [],
+    transactions: [],
+    quotes: [],
+    logs: [],
+    passwordResets: [],
+  };
+}
+
+let state: DatabaseState = loadInitialState();
+
+function loadInitialState(): DatabaseState {
+  try {
+    if (fs.existsSync(STORE_PATH)) {
+      const raw = fs.readFileSync(STORE_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<DatabaseState>;
+      const charges = Array.isArray(parsed.pixCharges) ? parsed.pixCharges : [];
+      for (const ch of charges) {
+        if (!ch.chargeToken) {
+          ch.chargeToken = crypto.randomBytes(12).toString('hex');
+        }
+      }
+      return {
+        tenants: Array.isArray(parsed.tenants) ? parsed.tenants : [],
+        users: Array.isArray(parsed.users) ? parsed.users : [],
+        servers: Array.isArray(parsed.servers) ? parsed.servers : [],
+        plans: Array.isArray(parsed.plans) ? parsed.plans : [],
+        customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+        gateways: Array.isArray(parsed.gateways) ? parsed.gateways : [],
+        pixCharges: charges,
+        invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
+        whatsappConfigs: Array.isArray(parsed.whatsappConfigs) ? parsed.whatsappConfigs : [],
+        whatsappBotSessions: Array.isArray(parsed.whatsappBotSessions)
+          ? parsed.whatsappBotSessions
+          : [],
+        supportAlerts: Array.isArray(parsed.supportAlerts) ? parsed.supportAlerts : [],
+        storeItems: Array.isArray(parsed.storeItems) ? parsed.storeItems : [],
+        storeOrders: Array.isArray(parsed.storeOrders) ? parsed.storeOrders : [],
+        transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+        quotes: Array.isArray(parsed.quotes) ? parsed.quotes : [],
+        logs: Array.isArray(parsed.logs) ? parsed.logs : [],
+        passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
+      };
+    }
+  } catch {
+    // Fallback to clean state if disk file is corrupted
+  }
+  return createEmptyState();
+}
+
+export function persistStore(): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpPath = `${STORE_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf8');
+    fs.renameSync(tmpPath, STORE_PATH);
+  } catch {
+    // Non-fatal in read-only sandboxes; in-memory state remains authoritative
+  }
+}
+
+export function getDb(): DatabaseState {
+  return state;
+}
+
+export function newId(prefix: string): string {
+  return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
+}
+
+export function computeEffectiveCustomerStatus(customer: Customer): CustomerStatus {
+  if (customer.status === 'BLOCKED') return 'BLOCKED';
+  const now = Date.now();
+  const exp = new Date(customer.expiresAt).getTime();
+  if (Number.isNaN(exp) || exp <= now) return 'EXPIRED';
+  const fiveDaysMs = 5 * 24 * 60 * 60 * 1000;
+  if (exp - now <= fiveDaysMs) return 'EXPIRING';
+  return 'ACTIVE';
+}
+
+export function isCustomerNotDeleted(customer: Customer): boolean {
+  return !customer.deletedAt;
+}
+
+export function addIntegrationLog(
+  entry: Omit<IntegrationLog, 'id' | 'createdAt'>,
+): IntegrationLog {
+  const log: IntegrationLog = {
+    id: newId('log'),
+    createdAt: new Date().toISOString(),
+    ...entry,
+  };
+  state.logs.unshift(log);
+  if (state.logs.length > 500) {
+    state.logs = state.logs.slice(0, 500);
+  }
+  persistStore();
+  return log;
+}
+
+export function createDiagnosticErrorScreenshotSvg(title: string, detail: string): string {
+  const safeTitle = title.replace(/[<>&"']/g, '');
+  const safeDetail = detail.replace(/[<>&"']/g, '').slice(0, 72);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="380" viewBox="0 0 720 380">
+    <rect width="720" height="380" fill="#0f172a"/>
+    <rect x="24" y="24" width="672" height="332" rx="8" fill="#1e293b" stroke="#334155"/>
+    <rect x="24" y="24" width="672" height="40" rx="8" fill="#0f172a"/>
+    <circle cx="48" cy="44" r="6" fill="#ef4444"/>
+    <circle cx="68" cy="44" r="6" fill="#f59e0b"/>
+    <circle cx="88" cy="44" r="6" fill="#22c55e"/>
+    <text x="112" y="49" fill="#94a3b8" font-family="monospace" font-size="13">web-session-capture — headless viewport</text>
+    <rect x="56" y="96" width="608" height="220" rx="6" fill="#0f172a" stroke="#ef4444" stroke-opacity="0.4"/>
+    <text x="80" y="138" fill="#f87171" font-family="sans-serif" font-size="18" font-weight="bold">${safeTitle}</text>
+    <text x="80" y="172" fill="#cbd5e1" font-family="monospace" font-size="13">${safeDetail}</text>
+    <text x="80" y="216" fill="#64748b" font-family="monospace" font-size="12">HTTP 403 / Challenge CSRF detectado na sessão externa</text>
+    <text x="80" y="240" fill="#64748b" font-family="monospace" font-size="12">Ação interrompida com segurança sem alteração de créditos</text>
+  </svg>`;
+  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+}
+
+export const DEFAULT_RENEWAL_RECEIPT_TEMPLATE =
+  'Pagamento confirmado! Olá {{nome}}, seu acesso ({{usuario}}) no plano {{plano}} foi renovado até {{vencimento}} (+{{dias}} dias).';
+
+export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
+  let existing = state.whatsappConfigs.find((w) => w.tenantId === tenantId);
+  if (!existing) {
+    existing = {
+      id: newId('wpp'),
+      tenantId,
+      apiUrl: '',
+      apiKeyEnc: '',
+      instanceName: 'principal',
+      active: false,
+      autoCollectionEnabled: true,
+      billingMessageTemplate:
+        'Olá {{nome}}, seu acesso no plano {{plano}} vence em {{vencimento}}. Utilize o código Pix abaixo para renovar automaticamente por +{{dias}} dias.',
+      renewalReceiptTemplate: DEFAULT_RENEWAL_RECEIPT_TEMPLATE,
+      reminderDaysBefore: 3,
+      updatedAt: new Date().toISOString(),
+    };
+    state.whatsappConfigs.push(existing);
+    persistStore();
+  } else {
+    if (existing.renewalReceiptTemplate === undefined) {
+      existing.renewalReceiptTemplate = DEFAULT_RENEWAL_RECEIPT_TEMPLATE;
+    }
+    if (existing.autoCollectionEnabled === undefined) {
+      existing.autoCollectionEnabled = true;
+    }
+  }
+  return existing;
+}
+
+export function seedWorkspaceForSuperAdmin(tenant: Tenant, owner: User): void {
+  const now = Date.now();
+  const isoOffsetDays = (days: number) => new Date(now + days * 24 * 60 * 60 * 1000).toISOString();
+
+  // Secondary demo tenant so Super Admin Panel immediately shows multi-tenant management
+  const partnerTenant: Tenant = {
+    id: newId('tnt'),
+    name: 'Rede Sul Digital',
+    slug: 'rede-sul-digital',
+    planType: 'PRO',
+    maxServers: 10,
+    maxClients: 500,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: isoOffsetDays(26),
+    createdAt: isoOffsetDays(-18),
+  };
+
+  const trialTenant: Tenant = {
+    id: newId('tnt'),
+    name: 'Conecta Stream BR',
+    slug: 'conecta-stream-br',
+    planType: 'TRIAL',
+    maxServers: 2,
+    maxClients: 50,
+    subscriptionStatus: 'TRIAL',
+    expiresAt: isoOffsetDays(7),
+    createdAt: isoOffsetDays(-7),
+  };
+
+  state.tenants.push(partnerTenant, trialTenant);
+
+  const serverA: ServerRecord = {
+    id: newId('srv'),
+    tenantId: tenant.id,
+    name: 'Cluster Alpha BR-01',
+    type: 'XUI_ONE',
+    url: 'https://painel-alpha.exemplo.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 1000,
+    creditsRemaining: 640,
+    status: 'ONLINE',
+    lastSyncAt: isoOffsetDays(0),
+    credentials: {
+      usernameEnc: encryptSecret('revenda_alpha'),
+      passwordEnc: encryptSecret('demo-pass-alpha'),
+      apiKeyEnc: encryptSecret('xui_live_key_alpha_demo'),
+      proxyEnc: '',
+    },
+    createdAt: isoOffsetDays(-30),
+    updatedAt: isoOffsetDays(0),
+  };
+
+  const serverB: ServerRecord = {
+    id: newId('srv'),
+    tenantId: tenant.id,
+    name: 'Servidor Beta Edge',
+    type: 'UNIPLAY',
+    url: 'https://beta-edge.exemplo.com',
+    integrationMode: 'WEB_SESSION',
+    sandbox: true,
+    creditsTotal: 500,
+    creditsRemaining: 72, // < 100 to demonstrate low-credit alert bar
+    status: 'ONLINE',
+    lastSyncAt: isoOffsetDays(-1),
+    credentials: {
+      usernameEnc: encryptSecret('operador_beta'),
+      passwordEnc: encryptSecret('demo-pass-beta'),
+      apiKeyEnc: '',
+      proxyEnc: '',
+    },
+    createdAt: isoOffsetDays(-20),
+    updatedAt: isoOffsetDays(-1),
+  };
+
+  const partnerServer: ServerRecord = {
+    id: newId('srv'),
+    tenantId: partnerTenant.id,
+    name: 'Sul Node Core',
+    type: 'XTREAM_UI',
+    url: 'https://sul-node.exemplo.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 2000,
+    creditsRemaining: 1480,
+    status: 'ONLINE',
+    lastSyncAt: isoOffsetDays(0),
+    credentials: {
+      usernameEnc: encryptSecret('sul_admin'),
+      passwordEnc: encryptSecret('sul-pass'),
+      apiKeyEnc: encryptSecret('xt_sul_key'),
+      proxyEnc: '',
+    },
+    createdAt: isoOffsetDays(-15),
+    updatedAt: isoOffsetDays(0),
+  };
+
+  state.servers.push(serverA, serverB, partnerServer);
+
+  const planMensal: Plan = {
+    id: newId('pln'),
+    tenantId: tenant.id,
+    serverId: serverA.id,
+    name: 'Mensal Completo HD',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: 'PKG_30D_FULL',
+    createdAt: isoOffsetDays(-28),
+    updatedAt: isoOffsetDays(-28),
+  };
+
+  const planTrimestral: Plan = {
+    id: newId('pln'),
+    tenantId: tenant.id,
+    serverId: serverA.id,
+    name: 'Trimestral 2 Telas',
+    durationDays: 90,
+    priceCents: 9000,
+    externalPlanId: 'PKG_90D_DUAL',
+    createdAt: isoOffsetDays(-28),
+    updatedAt: isoOffsetDays(-28),
+  };
+
+  const planBetaMensal: Plan = {
+    id: newId('pln'),
+    tenantId: tenant.id,
+    serverId: serverB.id,
+    name: 'Beta Essencial 30d',
+    durationDays: 30,
+    priceCents: 2990,
+    externalPlanId: 'UNI_30_STD',
+    createdAt: isoOffsetDays(-18),
+    updatedAt: isoOffsetDays(-18),
+  };
+
+  state.plans.push(planMensal, planTrimestral, planBetaMensal);
+
+  const customers: Customer[] = [
+    {
+      id: newId('cus'),
+      tenantId: tenant.id,
+      serverId: serverA.id,
+      planId: planMensal.id,
+      name: 'Rafael Almeida',
+      whatsapp: '5511998421104',
+      email: 'rafael.almeida@exemplo.com',
+      username: 'rafael_hd01',
+      passwordEnc: encryptSecret('R@fa2026'),
+      status: 'ACTIVE',
+      expiresAt: isoOffsetDays(22),
+      notes: 'Cliente recorrente via Pix',
+      createdAt: isoOffsetDays(-40),
+      updatedAt: isoOffsetDays(-8),
+    },
+    {
+      id: newId('cus'),
+      tenantId: tenant.id,
+      serverId: serverA.id,
+      planId: planTrimestral.id,
+      name: 'Camila Ferreira',
+      whatsapp: '5521987114490',
+      email: 'camila.ferreira@exemplo.com',
+      username: 'camila_dual90',
+      passwordEnc: encryptSecret('Cam90#tv'),
+      status: 'EXPIRING',
+      expiresAt: isoOffsetDays(2),
+      notes: 'Enviar lembrete 48h antes',
+      createdAt: isoOffsetDays(-88),
+      updatedAt: isoOffsetDays(-2),
+    },
+    {
+      id: newId('cus'),
+      tenantId: tenant.id,
+      serverId: serverB.id,
+      planId: planBetaMensal.id,
+      name: 'Bruno Carvalho',
+      whatsapp: '5531991038821',
+      email: 'bruno.carvalho@exemplo.com',
+      username: 'bruno_beta30',
+      passwordEnc: encryptSecret('Brn#3011'),
+      status: 'EXPIRED',
+      expiresAt: isoOffsetDays(-3),
+      notes: 'Aguardando pagamento Pix',
+      createdAt: isoOffsetDays(-33),
+      updatedAt: isoOffsetDays(-3),
+    },
+    {
+      id: newId('cus'),
+      tenantId: tenant.id,
+      serverId: serverB.id,
+      planId: planBetaMensal.id,
+      name: 'Mariana Costa',
+      whatsapp: '5541996542210',
+      email: 'mariana.costa@exemplo.com',
+      username: 'mari_costa',
+      passwordEnc: encryptSecret('Mari$882'),
+      status: 'BLOCKED',
+      expiresAt: isoOffsetDays(-12),
+      notes: 'Bloqueio preventivo por solicitação',
+      createdAt: isoOffsetDays(-60),
+      updatedAt: isoOffsetDays(-10),
+    },
+  ];
+
+  state.customers.push(...customers);
+
+  const mpGateway: GatewayConfig = {
+    id: newId('gtw'),
+    tenantId: tenant.id,
+    provider: 'MERCADO_PAGO',
+    label: 'Mercado Pago Principal',
+    sandbox: true,
+    active: true,
+    apiKeyEnc: encryptSecret('APP_USR_SANDBOX_DEMO_KEY'),
+    clientIdEnc: encryptSecret('MP_CLIENT_DEMO'),
+    clientSecretEnc: encryptSecret('MP_SECRET_DEMO'),
+    webhookSecretEnc: encryptSecret('whsec_mp_demo'),
+    createdAt: isoOffsetDays(-25),
+    updatedAt: isoOffsetDays(-1),
+  };
+
+  const asaasGateway: GatewayConfig = {
+    id: newId('gtw'),
+    tenantId: tenant.id,
+    provider: 'ASAAS',
+    label: 'Asaas Contingência',
+    sandbox: true,
+    active: false,
+    apiKeyEnc: encryptSecret('$aact_sandbox_demo'),
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: encryptSecret('whsec_asaas_demo'),
+    createdAt: isoOffsetDays(-15),
+    updatedAt: isoOffsetDays(-5),
+  };
+
+  state.gateways.push(mpGateway, asaasGateway);
+
+  state.whatsappConfigs.push({
+    id: newId('wpp'),
+    tenantId: tenant.id,
+    apiUrl: 'https://evolution-demo.exemplo.com',
+    apiKeyEnc: encryptSecret('evo_demo_api_key_2026'),
+    instanceName: 'atendimento-principal',
+    active: true,
+    autoCollectionEnabled: true,
+    billingMessageTemplate:
+      'Olá {{nome}}, seu acesso ({{usuario}}) no plano {{plano}} vence em {{vencimento}}. Pague via Pix para renovar automaticamente por +{{dias}} dias.',
+    renewalReceiptTemplate: DEFAULT_RENEWAL_RECEIPT_TEMPLATE,
+    reminderDaysBefore: 3,
+    updatedAt: isoOffsetDays(-1),
+  });
+
+  const logs: IntegrationLog[] = [
+    {
+      id: newId('log'),
+      tenantId: tenant.id,
+      action: 'TEST_CONNECTION',
+      engine: 'REST_API',
+      status: 'SANDBOX',
+      summary: 'Conexão validada em modo Sandbox com Cluster Alpha BR-01 (640 créditos disponíveis).',
+      durationMs: 142,
+      sandbox: true,
+      errorScreenshot: null,
+      metadata: { server: serverA.name, creditsRemaining: 640, operator: owner.email },
+      createdAt: isoOffsetDays(0),
+    },
+    {
+      id: newId('log'),
+      tenantId: tenant.id,
+      action: 'RENEW_CUSTOMER',
+      engine: 'REST_API',
+      status: 'SUCCESS',
+      summary: 'Renovação automática de Rafael Almeida (+30 dias) concluída após confirmação Pix.',
+      durationMs: 318,
+      sandbox: true,
+      errorScreenshot: null,
+      metadata: { customer: 'Rafael Almeida', daysAdded: 30, server: serverA.name },
+      createdAt: isoOffsetDays(-1),
+    },
+    {
+      id: newId('log'),
+      tenantId: tenant.id,
+      action: 'BLOCK_CUSTOMER',
+      engine: 'WEB_SESSION',
+      status: 'ERROR',
+      summary: 'Falha ao autenticar sessão web no Servidor Beta Edge: desafio CSRF detectado.',
+      durationMs: 1840,
+      sandbox: false,
+      errorScreenshot: createDiagnosticErrorScreenshotSvg(
+        'Erro de Sessão Web — Servidor Beta Edge',
+        'POST /reseller/login -> HTTP 403 Forbidden (Token CSRF expirado)',
+      ),
+      metadata: { server: serverB.name, attempt: 1 },
+      createdAt: isoOffsetDays(-2),
+    },
+  ];
+
+  state.logs.push(...logs);
+
+  const todayStr = new Date(now).toISOString().slice(0, 10);
+  const lastMonthDate = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  state.transactions.push(
+    {
+      id: newId('trn'),
+      tenantId: tenant.id,
+      type: 'INCOME',
+      category: 'Assinaturas',
+      description: 'Recebimento mensal carteira recorrente',
+      amountCents: 245000,
+      date: todayStr,
+      createdAt: isoOffsetDays(-1),
+    },
+    {
+      id: newId('trn'),
+      tenantId: tenant.id,
+      type: 'EXPENSE',
+      category: 'Créditos de Painel',
+      description: 'Recarga 500 créditos Cluster Alpha',
+      amountCents: 65000,
+      date: todayStr,
+      createdAt: isoOffsetDays(-2),
+    },
+    {
+      id: newId('trn'),
+      tenantId: tenant.id,
+      type: 'INCOME',
+      category: 'Vendas Avulsas',
+      description: 'Pacote revenda fechado mês anterior',
+      amountCents: 189000,
+      date: lastMonthDate,
+      createdAt: isoOffsetDays(-30),
+    },
+    {
+      id: newId('trn'),
+      tenantId: tenant.id,
+      type: 'EXPENSE',
+      category: 'Infraestrutura / Chip',
+      description: 'Manutenção VPS + Chip WhatsApp',
+      amountCents: 22000,
+      date: lastMonthDate,
+      createdAt: isoOffsetDays(-31),
+    },
+  );
+
+  state.quotes.push({
+    id: newId('qte'),
+    tenantId: tenant.id,
+    customerName: 'Lucas Andrade Revenda',
+    customerPhone: '5511988123344',
+    items: [
+      { description: 'Pacote 100 Créditos Painel Alpha', qty: 1, unitPriceCents: 18000 },
+      { description: 'Ativação App Player 12m', qty: 2, unitPriceCents: 2500 },
+    ],
+    totalCents: 23000,
+    status: 'APPROVED',
+    validUntil: isoOffsetDays(7),
+    createdAt: isoOffsetDays(-1),
+  });
+
+  state.storeItems.push(
+    {
+      id: newId('itm'),
+      tenantId: tenant.id,
+      name: 'Pacote 50 Créditos Revenda',
+      description: 'Créditos imediatos para ativação de contas no painel principal.',
+      category: 'CREDITS',
+      priceCents: 12000,
+      deliveryMode: 'VOUCHER_STOCK',
+      vouchers: ['CRD50-ALPHA-9012', 'CRD50-ALPHA-9013', 'CRD50-ALPHA-9014'],
+      active: true,
+      createdAt: isoOffsetDays(-10),
+      updatedAt: isoOffsetDays(-1),
+    },
+    {
+      id: newId('itm'),
+      tenantId: tenant.id,
+      name: 'Licença App Smart Player Anual',
+      description: 'Código de ativação digital entregue automaticamente após o Pix.',
+      category: 'APP_CODE',
+      priceCents: 2990,
+      deliveryMode: 'DYNAMIC_CODE',
+      vouchers: [],
+      dynamicPrefix: 'SMART12M',
+      active: true,
+      createdAt: isoOffsetDays(-7),
+      updatedAt: isoOffsetDays(-1),
+    },
+  );
+
+  persistStore();
+}

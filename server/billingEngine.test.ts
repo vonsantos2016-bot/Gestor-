@@ -1,0 +1,383 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  determineCollectionStage,
+  reconcilePaidPixAndRenew,
+  runBillingCollectionSequence,
+} from './billingEngine.ts';
+import { encryptSecret } from './crypto.ts';
+import { getDb, newId } from './store.ts';
+import { formatBillingMessage, formatRenewalReceiptMessage } from './whatsapp.ts';
+
+test('determineCollectionStage classifies D-3, D-1, D-0, D+1, and D+3 accurately in BRT', () => {
+  const ref = new Date('2026-11-29T15:00:00Z'); // 12:00 BRT on 2026-11-29
+
+  assert.equal(determineCollectionStage('2026-12-02T14:00:00Z', 3, ref), 'D_MINUS_3');
+  assert.equal(determineCollectionStage('2026-11-30T14:00:00Z', 3, ref), 'D_MINUS_1');
+  assert.equal(determineCollectionStage('2026-11-29T23:00:00Z', 3, ref), 'D_ZERO');
+  assert.equal(determineCollectionStage('2026-11-28T14:00:00Z', 3, ref), 'D_PLUS_1');
+  assert.equal(determineCollectionStage('2026-11-26T14:00:00Z', 3, ref), 'D_PLUS_3');
+  assert.equal(determineCollectionStage('2026-12-10T14:00:00Z', 3, ref), null);
+});
+
+test('runBillingCollectionSequence creates idempotent invoices for 5 stages, auto-blocks overdue, and skips duplicates', async () => {
+  const db = getDb();
+  const tenantId = newId('tnt');
+  const serverId = newId('srv');
+  const planId = newId('pln');
+  const gatewayId = newId('gtw');
+  const ref = new Date('2026-11-29T15:00:00Z');
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant Régua Teste',
+    slug: `regua-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    autoBlockAfterDays: 3,
+    expiresAt: '2027-01-01T00:00:00Z',
+    createdAt: ref.toISOString(),
+  });
+
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Servidor Sandbox Teste',
+    type: 'XUI_ONE',
+    url: 'https://sandbox.exemplo.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 90,
+    status: 'ONLINE',
+    lastSyncAt: ref.toISOString(),
+    credentials: {
+      usernameEnc: encryptSecret('admin'),
+      passwordEnc: encryptSecret('pass'),
+      apiKeyEnc: encryptSecret('key'),
+      proxyEnc: '',
+    },
+    createdAt: ref.toISOString(),
+    updatedAt: ref.toISOString(),
+  });
+
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Mensal 30d',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: '30D',
+    createdAt: ref.toISOString(),
+    updatedAt: ref.toISOString(),
+  });
+
+  db.gateways.push({
+    id: gatewayId,
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    label: 'MP Sandbox',
+    sandbox: true,
+    active: true,
+    apiKeyEnc: encryptSecret('mp_key'),
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: '',
+    createdAt: ref.toISOString(),
+    updatedAt: ref.toISOString(),
+  });
+
+  const cD3Id = newId('cus');
+  const cDm1Id = newId('cus');
+  const cD0Id = newId('cus');
+  const cD1Id = newId('cus');
+  const cDp3Id = newId('cus');
+
+  db.customers.push(
+    {
+      id: cD3Id,
+      tenantId,
+      serverId,
+      planId,
+      name: 'Cliente D3',
+      whatsapp: '5571988881111',
+      email: 'd3@exemplo.com',
+      username: 'user_d3',
+      passwordEnc: encryptSecret('1234'),
+      status: 'EXPIRING',
+      expiresAt: '2026-12-02T15:00:00Z',
+      notes: '',
+      createdAt: ref.toISOString(),
+      updatedAt: ref.toISOString(),
+    },
+    {
+      id: cDm1Id,
+      tenantId,
+      serverId,
+      planId,
+      name: 'Cliente D-1',
+      whatsapp: '5571988881119',
+      email: 'dm1@exemplo.com',
+      username: 'user_dm1',
+      passwordEnc: encryptSecret('1234'),
+      status: 'EXPIRING',
+      expiresAt: '2026-11-30T15:00:00Z',
+      notes: '',
+      createdAt: ref.toISOString(),
+      updatedAt: ref.toISOString(),
+    },
+    {
+      id: cD0Id,
+      tenantId,
+      serverId,
+      planId,
+      name: 'Cliente D0',
+      whatsapp: '5571988882222',
+      email: 'd0@exemplo.com',
+      username: 'user_d0',
+      passwordEnc: encryptSecret('1234'),
+      status: 'EXPIRING',
+      expiresAt: '2026-11-29T18:00:00Z',
+      notes: '',
+      createdAt: ref.toISOString(),
+      updatedAt: ref.toISOString(),
+    },
+    {
+      id: cD1Id,
+      tenantId,
+      serverId,
+      planId,
+      name: 'Cliente D1',
+      whatsapp: '5571988883333',
+      email: 'd1@exemplo.com',
+      username: 'user_d1',
+      passwordEnc: encryptSecret('1234'),
+      status: 'EXPIRED',
+      expiresAt: '2026-11-28T15:00:00Z',
+      notes: '',
+      createdAt: ref.toISOString(),
+      updatedAt: ref.toISOString(),
+    },
+    {
+      id: cDp3Id,
+      tenantId,
+      serverId,
+      planId,
+      name: 'Cliente D+3',
+      whatsapp: '5571988884444',
+      email: 'dp3@exemplo.com',
+      username: 'user_dp3',
+      passwordEnc: encryptSecret('1234'),
+      status: 'EXPIRED',
+      expiresAt: '2026-11-26T15:00:00Z',
+      notes: '',
+      createdAt: ref.toISOString(),
+      updatedAt: ref.toISOString(),
+    },
+  );
+
+  const firstRun = await runBillingCollectionSequence({
+    tenantId,
+    referenceDate: ref,
+    respectAutoToggle: false,
+    dispatchDelayRangeMs: [0, 0],
+  });
+
+  assert.equal(firstRun.evaluated, 5);
+  assert.equal(firstRun.sentCount, 5);
+  assert.equal(firstRun.dMinus3Sent, 1);
+  assert.equal(firstRun.dMinus1Sent, 1);
+  assert.equal(firstRun.dZeroSent, 1);
+  assert.equal(firstRun.dPlus1Sent, 1);
+  assert.equal(firstRun.dPlus3Sent, 1);
+  assert.equal(firstRun.skippedDuplicate, 0);
+  assert.equal(firstRun.invoices.length, 5);
+
+  // D+3 overdue customer should be auto-blocked when autoBlockAfterDays = 3
+  const dPlus3Customer = db.customers.find((c) => c.id === cDp3Id)!;
+  assert.equal(dPlus3Customer.status, 'BLOCKED');
+
+  // Second run on same day must be idempotent and skip duplicates
+  const secondRun = await runBillingCollectionSequence({
+    tenantId,
+    referenceDate: ref,
+    respectAutoToggle: false,
+    dispatchDelayRangeMs: [0, 0],
+  });
+
+  assert.equal(secondRun.evaluated, 4); // blocked customer excluded
+  assert.equal(secondRun.sentCount, 0);
+  assert.equal(secondRun.skippedDuplicate, 4);
+
+  // Strict txid requirement: empty txid must not reconcile any charge
+  const emptyTxidRes = await reconcilePaidPixAndRenew({
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    txid: '',
+    statusRaw: 'PAID',
+    sandboxFallback: true,
+  });
+  assert.equal(emptyTxidRes.matched, false);
+  assert.equal(emptyTxidRes.reconciled, false);
+
+  // Reconcile one invoice via webhook and confirm status PAID + customer expiration extended
+  const targetInvoice = firstRun.invoices[0];
+  const beforeExpiry = new Date(
+    db.customers.find((c) => c.id === targetInvoice.customerId)!.expiresAt,
+  ).getTime();
+
+  const reconciled = await reconcilePaidPixAndRenew({
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    txid: targetInvoice.txid,
+    statusRaw: 'PAID',
+    sandboxFallback: true,
+  });
+
+  assert.equal(reconciled.matched, true);
+  assert.equal(reconciled.reconciled, true);
+  assert.equal(reconciled.remoteRenewed, true);
+  assert.equal(reconciled.invoice?.status, 'PAID');
+
+  const updatedCustomer = db.customers.find((c) => c.id === targetInvoice.customerId)!;
+  assert.equal(updatedCustomer.status, 'ACTIVE');
+  assert.ok(new Date(updatedCustomer.expiresAt).getTime() > beforeExpiry);
+});
+
+test('reconcilePaidPixAndRenew fulfills StoreOrder voucher stock and records income transaction', async () => {
+  const db = getDb();
+  const tenantId = newId('tnt');
+  const itemId = newId('itm');
+  const orderId = newId('ord');
+  const chargeId = newId('pix');
+  const txid = `LOJ_${Date.now()}`;
+  const now = new Date().toISOString();
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant Loja Teste',
+    slug: `loja-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2027-01-01T00:00:00Z',
+    createdAt: now,
+  });
+
+  db.storeItems.push({
+    id: itemId,
+    tenantId,
+    name: 'Voucher App 12 Meses',
+    description: 'Ativação anual',
+    category: 'APP_CODE',
+    priceCents: 4500,
+    deliveryMode: 'VOUCHER_STOCK',
+    vouchers: ['CODE-AAA-111', 'CODE-BBB-222'],
+    active: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.pixCharges.push({
+    id: chargeId,
+    tenantId,
+    gatewayId: 'gtw_loja',
+    provider: 'MERCADO_PAGO',
+    customerId: null,
+    storeOrderId: orderId,
+    description: 'Voucher App 12 Meses (x1)',
+    chargeToken: `tok_${Date.now()}`,
+    txid,
+    amountCents: 4500,
+    brCode: '000201LOJA',
+    qrCodeDataUrl: '',
+    status: 'PENDING',
+    sandbox: true,
+    expiresAt: '2027-01-01T00:00:00Z',
+    paidAt: null,
+    createdAt: now,
+  });
+
+  db.storeOrders.push({
+    id: orderId,
+    tenantId,
+    itemId,
+    itemName: 'Voucher App 12 Meses',
+    buyerName: 'Lucas Comprador',
+    buyerWhatsapp: '5511999997777',
+    quantity: 1,
+    unitPriceCents: 4500,
+    totalCents: 4500,
+    pixChargeId: chargeId,
+    txid,
+    chargeToken: 'tok_x',
+    status: 'PENDING',
+    deliveredVouchers: [],
+    whatsappDelivered: false,
+    paidAt: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const res = await reconcilePaidPixAndRenew({
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    txid,
+    statusRaw: 'PAID',
+    sandboxFallback: true,
+  });
+
+  assert.equal(res.reconciled, true);
+  const order = db.storeOrders.find((o) => o.id === orderId)!;
+  assert.equal(order.status, 'DELIVERED');
+  assert.deepEqual(order.deliveredVouchers, ['CODE-AAA-111']);
+
+  const item = db.storeItems.find((it) => it.id === itemId)!;
+  assert.deepEqual(item.vouchers, ['CODE-BBB-222']);
+
+  const incomeTx = db.transactions.find(
+    (tr) => tr.tenantId === tenantId && tr.type === 'INCOME' && tr.amountCents === 4500,
+  );
+  assert.ok(incomeTx);
+});
+
+test('WhatsApp message formatters interpolate senha, servidor, link_pagamento, and receipt variables', () => {
+  const billing = formatBillingMessage({
+    template:
+      'Cliente {{nome}}, usuário {{usuario}} e senha {{senha}} ({{servidor}}): pague em {{link_pagamento}} ou Pix {{pix_copia_cola}}.',
+    customerName: 'Ana Paula',
+    username: 'ana_tv',
+    password: 'secret_99',
+    serverName: 'Servidor Alpha',
+    whatsapp: '5571999990000',
+    planName: 'Mensal HD',
+    amountCents: 3500,
+    expiresAtIso: '2026-12-01T15:00:00Z',
+    durationDays: 30,
+    brCode: '000201PIXTESTE',
+    paymentUrl: 'https://app.painelsync.com/pagar/abc123',
+    stage: 'D_ZERO',
+  });
+  assert.ok(billing.includes('Ana Paula'));
+  assert.ok(billing.includes('secret_99'));
+  assert.ok(billing.includes('Servidor Alpha'));
+  assert.ok(billing.includes('https://app.painelsync.com/pagar/abc123'));
+  assert.ok(billing.includes('000201PIXTESTE'));
+
+  const receipt = formatRenewalReceiptMessage({
+    customerName: 'Ana Paula',
+    username: 'ana_tv',
+    planName: 'Mensal HD',
+    amountCents: 3500,
+    newExpiresAtIso: '2026-12-31T15:00:00Z',
+    durationDays: 30,
+    txid: 'TX123',
+  });
+  assert.ok(receipt.includes('Ana Paula'));
+  assert.ok(receipt.includes('ana_tv'));
+  assert.ok(receipt.includes('+30 dias'));
+});

@@ -519,10 +519,10 @@ export function seedWorkspaceForSuperAdmin(tenant: Tenant, owner: User): void {
   state.whatsappConfigs.push({
     id: newId('wpp'),
     tenantId: tenant.id,
-    apiUrl: 'https://evolution-demo.exemplo.com',
-    apiKeyEnc: encryptSecret('evo_demo_api_key_2026'),
+    apiUrl: '',
+    apiKeyEnc: '',
     instanceName: 'atendimento-principal',
-    active: true,
+    active: false,
     autoCollectionEnabled: true,
     billingMessageTemplate:
       'Olá {{nome}}, seu acesso ({{usuario}}) no plano {{plano}} vence em {{vencimento}}. Pague via Pix para renovar automaticamente por +{{dias}} dias.',

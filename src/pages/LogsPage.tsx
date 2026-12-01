@@ -88,7 +88,8 @@ export function LogsPage({ onNotify }: LogsPageProps) {
             <option value="REST_API">REST_API</option>
             <option value="WEB_SESSION">WEB_SESSION</option>
             <option value="PIX">PIX</option>
-            <option value="EVOLUTION_API">EVOLUTION_API</option>
+            <option value="WHATSAPP_BAILEYS">WHATSAPP_BAILEYS</option>
+            <option value="EVOLUTION_API">EVOLUTION_API (Legado)</option>
           </select>
         </div>
       </div>

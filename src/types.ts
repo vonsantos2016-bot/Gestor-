@@ -308,10 +308,28 @@ export interface CollectionSequenceResult {
   invoices: InvoiceItem[];
 }
 
+export type BaileysConnectionStatus =
+  | 'DISCONNECTED'
+  | 'CONNECTING'
+  | 'QR_READY'
+  | 'CONNECTED'
+  | 'ERROR';
+
+export interface BaileysSessionStatus {
+  tenantId: string;
+  status: BaileysConnectionStatus;
+  qrCodeDataUrl: string | null;
+  pairingCode: string | null;
+  phoneNumber: string | null;
+  pushName: string | null;
+  lastError: string | null;
+  updatedAt: string;
+}
+
 export interface WhatsappConfig {
   id: string;
   tenantId: string;
-  apiUrl: string;
+  apiUrl?: string;
   hasApiKey: boolean;
   apiKeyMasked: string;
   hasWebhookSecret?: boolean;
@@ -324,6 +342,7 @@ export interface WhatsappConfig {
   renewalReceiptTemplate: string;
   reminderDaysBefore: number;
   updatedAt: string;
+  baileys?: BaileysSessionStatus;
 }
 
 export interface OperatorNotification {

@@ -359,7 +359,7 @@ export function WorkspaceSectionsPage({
           <li>Conexão universal via REST API ou Sessão Web autenticada com proteção de rede.</li>
           <li>Régua automática em 5 estágios (D-3, D-1, D-0, D+1 e D+3) com intervalo anti-banimento.</li>
           <li>Checkout público PIX (/pagar/:token) com QR Code, Copia e Cola e conciliação automática.</li>
-          <li>Chatbot Evolution API para renovação, dados de acesso, teste grátis e atendimento humano.</li>
+          <li>Chatbot WhatsApp nativo (Baileys) para renovação, dados de acesso, teste grátis e atendimento humano.</li>
           <li>Loja digital integrada com estoque de vouchers, geração dinâmica e entrega no WhatsApp.</li>
         </ul>
         <div className="pt-3 border-t border-slate-100 flex items-center gap-2 text-xs text-slate-500">

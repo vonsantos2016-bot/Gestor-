@@ -1,4 +1,5 @@
 import type {
+  BaileysSessionStatus,
   CollectionSequenceResult,
   CustomerItem,
   DashboardKpis,
@@ -398,10 +399,25 @@ export const api = {
       },
     ),
 
-  // WhatsApp & Invoices
+  // WhatsApp (Baileys) & Invoices
+  getBaileysStatus: () => request<{ session: BaileysSessionStatus }>('/api/whatsapp/baileys/status'),
+  connectBaileys: (payload?: { pairingPhone?: string; forceNew?: boolean }) =>
+    request<{ session: BaileysSessionStatus }>('/api/whatsapp/baileys/connect', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  disconnectBaileys: () =>
+    request<{ session: BaileysSessionStatus }>('/api/whatsapp/baileys/disconnect', {
+      method: 'POST',
+    }),
+  testBaileysSend: (payload: { phone: string; text: string }) =>
+    request<{ delivered: boolean; reason: string }>('/api/whatsapp/baileys/test-send', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getWhatsappConfig: () => request<{ config: WhatsappConfig }>('/api/whatsapp/config'),
   updateWhatsappConfig: (payload: {
-    apiUrl: string;
+    apiUrl?: string;
     apiKey?: string;
     webhookSecret?: string;
     instanceName: string;

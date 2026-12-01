@@ -5,9 +5,10 @@ import {
   reconcilePaidPixAndRenew,
   runBillingCollectionSequence,
 } from './billingEngine.ts';
+import { processWhatsappChatbotMessage } from './chatbot.ts';
 import { encryptSecret } from './crypto.ts';
 import { getDb, newId } from './store.ts';
-import { formatBillingMessage, formatRenewalReceiptMessage } from './whatsapp.ts';
+import { formatBillingMessage, formatRenewalReceiptMessage, sendWhatsappText } from './whatsapp.ts';
 
 test('determineCollectionStage classifies D-3, D-1, D-0, D+1, and D+3 accurately in BRT', () => {
   const ref = new Date('2026-11-29T15:00:00Z'); // 12:00 BRT on 2026-11-29
@@ -381,3 +382,167 @@ test('WhatsApp message formatters interpolate senha, servidor, link_pagamento, a
   assert.ok(receipt.includes('ana_tv'));
   assert.ok(receipt.includes('+30 dias'));
 });
+
+test('processWhatsappChatbotMessage handles menu, PIX renewal, access data, 30d trial cooldown, and 4h operator handoff', async () => {
+  const db = getDb();
+  const tenantId = newId('tnt');
+  const serverId = newId('srv');
+  const planId = newId('pln');
+  const gatewayId = newId('gtw');
+  const now = new Date().toISOString();
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant Chatbot Teste',
+    slug: `bot-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2027-01-01T00:00:00Z',
+    createdAt: now,
+  });
+
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Servidor Bot Alpha',
+    type: 'XUI_ONE',
+    url: 'https://sandbox-bot.exemplo.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 50,
+    creditsRemaining: 50,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: {
+      usernameEnc: encryptSecret('admin'),
+      passwordEnc: encryptSecret('pass'),
+      apiKeyEnc: encryptSecret('key'),
+      proxyEnc: '',
+    },
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Plano Ouro',
+    durationDays: 30,
+    priceCents: 4000,
+    externalPlanId: 'OURO',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.gateways.push({
+    id: gatewayId,
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    label: 'MP Bot',
+    sandbox: true,
+    active: true,
+    apiKeyEnc: encryptSecret('mp_key'),
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.customers.push({
+    id: newId('cus'),
+    tenantId,
+    serverId,
+    planId,
+    name: 'Carlos Bot',
+    whatsapp: '5511988887777',
+    email: 'carlos@exemplo.com',
+    username: 'carlos_tv',
+    passwordEnc: encryptSecret('senha_bot_123'),
+    status: 'ACTIVE',
+    expiresAt: '2026-12-20T15:00:00Z',
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const remoteJid = '5511988887777@s.whatsapp.net';
+
+  const menuRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: 'oi',
+  });
+  assert.equal(menuRes.action, 'MENU');
+  assert.ok(menuRes.replyText?.includes('1 — Renovar Assinatura'));
+
+  const pixRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '1',
+    baseHostUrl: 'https://painelsync.exemplo.com',
+  });
+  assert.equal(pixRes.action, 'RENEW_PIX');
+  assert.ok(pixRes.replyText?.includes('https://painelsync.exemplo.com/pagar/'));
+
+  const accessRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '2',
+  });
+  assert.equal(accessRes.action, 'ACCESS_DATA');
+  assert.ok(accessRes.replyText?.includes('carlos_tv'));
+  assert.ok(accessRes.replyText?.includes('senha_bot_123'));
+
+  const trial1 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '3',
+  });
+  assert.equal(trial1.action, 'FREE_TRIAL');
+
+  const trial2 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '3',
+  });
+  assert.equal(trial2.action, 'FREE_TRIAL_BLOCKED');
+
+  const handoff = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '0',
+  });
+  assert.equal(handoff.action, 'HANDOFF_OPERATOR');
+  assert.equal(db.supportAlerts.filter((a) => a.tenantId === tenantId).length, 1);
+
+  const paused = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '1',
+  });
+  assert.equal(paused.ignored, true);
+  assert.equal(paused.reason, 'BOT_PAUSED');
+
+  const wppSend = await sendWhatsappText({
+    config: {
+      id: 'wpp_test',
+      tenantId,
+      apiUrl: '',
+      apiKeyEnc: '',
+      instanceName: 'test',
+      active: true,
+      autoCollectionEnabled: true,
+      billingMessageTemplate: '',
+      reminderDaysBefore: 3,
+      updatedAt: now,
+    },
+    toWhatsapp: '5511988887777',
+    text: 'Oi',
+  });
+  assert.equal(wppSend.delivered, false);
+});
+

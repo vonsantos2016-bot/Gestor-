@@ -1,17 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
+  AlertCircle,
   BellRing,
   Bot,
   CheckCircle2,
   Copy,
+  KeyRound,
+  Loader2,
+  LogOut,
   Play,
+  QrCode,
   RefreshCw,
   Save,
+  Send,
+  Smartphone,
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type {
+  BaileysSessionStatus,
   CollectionSequenceResult,
   InvoiceItem,
   InvoiceStage,
@@ -39,10 +47,26 @@ function formatBrl(cents: number): string {
 }
 
 export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: WhatsappPageProps) {
-  const [apiUrl, setApiUrl] = useState('');
-  const [apiKey, setApiKey] = useState('');
-  const [webhookSecret, setWebhookSecret] = useState('');
-  const [instanceName, setInstanceName] = useState('');
+  const [baileysSession, setBaileysSession] = useState<BaileysSessionStatus>({
+    tenantId,
+    status: 'DISCONNECTED',
+    qrCodeDataUrl: null,
+    pairingCode: null,
+    phoneNumber: null,
+    pushName: null,
+    lastError: null,
+    updatedAt: new Date().toISOString(),
+  });
+  const [connectMethod, setConnectMethod] = useState<'qr' | 'pairing'>('qr');
+  const [pairingPhone, setPairingPhone] = useState('');
+  const [connecting, setConnecting] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+
+  const [testPhone, setTestPhone] = useState('');
+  const [testMessage, setTestMessage] = useState('Teste PainelSync: conexão WhatsApp via Baileys ativa!');
+  const [sendingTest, setSendingTest] = useState(false);
+
+  const [instanceName, setInstanceName] = useState('atendimento-principal');
   const [active, setActive] = useState(false);
   const [autoCollectionEnabled, setAutoCollectionEnabled] = useState(true);
   const [billingMessageTemplate, setBillingMessageTemplate] = useState('');
@@ -59,8 +83,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
 
   const [supportAlerts, setSupportAlerts] = useState<OperatorNotification[]>([]);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
-
-  const webhookUrl = `${window.location.origin}/api/webhooks/evolution/${tenantId}`;
 
   const loadInvoices = useCallback(
     async (statusFilter: string) => {
@@ -88,19 +110,25 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
 
   useEffect(() => {
     let mounted = true;
-    Promise.all([api.getWhatsappConfig(), api.getInvoices('ALL'), api.getSupportAlerts()])
-      .then(([cfgRes, invRes, alertRes]) => {
+    Promise.all([
+      api.getWhatsappConfig(),
+      api.getBaileysStatus(),
+      api.getInvoices('ALL'),
+      api.getSupportAlerts(),
+    ])
+      .then(([cfgRes, baileysRes, invRes, alertRes]) => {
         if (!mounted) return;
         const c = cfgRes.config;
-        setApiUrl(c.apiUrl || '');
-        setApiKey(c.hasApiKey ? '••••••••' : '');
-        setWebhookSecret(c.hasWebhookSecret ? '••••••••' : '');
-        setInstanceName(c.instanceName || 'principal');
+        setInstanceName(c.instanceName || 'atendimento-principal');
         setActive(c.active);
         setAutoCollectionEnabled(c.autoCollectionEnabled !== false);
         setBillingMessageTemplate(c.billingMessageTemplate);
         setRenewalReceiptTemplate(c.renewalReceiptTemplate || '');
         setReminderDaysBefore(c.reminderDaysBefore);
+        setBaileysSession(baileysRes.session);
+        if (baileysRes.session.status === 'CONNECTED') {
+          setActive(true);
+        }
         setInvoices(invRes.items);
         setSupportAlerts(alertRes.items);
       })
@@ -117,14 +145,107 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     };
   }, [onNotify]);
 
+  // Poll Baileys session status every 2s while waiting for QR scan or pairing handshake
+  useEffect(() => {
+    if (baileysSession.status !== 'CONNECTING' && baileysSession.status !== 'QR_READY') {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      api
+        .getBaileysStatus()
+        .then((res) => {
+          setBaileysSession(res.session);
+          if (res.session.status === 'CONNECTED') {
+            setActive(true);
+            onNotify(
+              'success',
+              `WhatsApp conectado com sucesso${res.session.phoneNumber ? ` (+${res.session.phoneNumber})` : ''}!`,
+            );
+          }
+        })
+        .catch(() => undefined);
+    }, 2000);
+
+    return () => window.clearInterval(timer);
+  }, [baileysSession.status, onNotify]);
+
+  const handleConnectQr = async (forceNew = false) => {
+    setConnecting(true);
+    try {
+      const res = await api.connectBaileys({ forceNew });
+      setBaileysSession(res.session);
+      if (res.session.status === 'CONNECTED') {
+        setActive(true);
+        onNotify('success', 'Sessão WhatsApp já está conectada.');
+      } else {
+        onNotify('success', 'Gerando QR Code do WhatsApp... Aguarde alguns segundos.');
+      }
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Falha ao iniciar conexão Baileys.');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleConnectPairingCode = async (e: FormEvent) => {
+    e.preventDefault();
+    const digits = pairingPhone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      onNotify('error', 'Digite o número com DDI e DDD (ex: 5511999998888).');
+      return;
+    }
+    setConnecting(true);
+    try {
+      const res = await api.connectBaileys({ pairingPhone: digits, forceNew: true });
+      setBaileysSession(res.session);
+      onNotify(
+        'success',
+        'Solicitando código de pareamento... O código de 8 dígitos aparecerá em instantes.',
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao gerar código de pareamento.');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    setDisconnecting(true);
+    try {
+      const res = await api.disconnectBaileys();
+      setBaileysSession(res.session);
+      setActive(false);
+      onNotify('success', 'WhatsApp desconectado e sessão encerrada.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Falha ao desconectar WhatsApp.');
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
+  const handleTestSend = async (e: FormEvent) => {
+    e.preventDefault();
+    setSendingTest(true);
+    try {
+      const res = await api.testBaileysSend({ phone: testPhone, text: testMessage });
+      if (res.delivered) {
+        onNotify('success', 'Mensagem de teste enviada via Baileys!');
+      } else {
+        onNotify('error', res.reason || 'Não foi possível enviar a mensagem de teste.');
+      }
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao enviar teste.');
+    } finally {
+      setSendingTest(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
       const res = await api.updateWhatsappConfig({
-        apiUrl,
-        apiKey,
-        webhookSecret,
         instanceName,
         active,
         autoCollectionEnabled,
@@ -132,10 +253,10 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         renewalReceiptTemplate,
         reminderDaysBefore,
       });
-      setApiUrl(res.config.apiUrl);
-      setApiKey(res.config.hasApiKey ? '••••••••' : '');
-      setWebhookSecret(res.config.hasWebhookSecret ? '••••••••' : '');
-      onNotify('success', 'Configurações da Evolution API, Webhook e templates salvos.');
+      if (res.config.baileys) {
+        setBaileysSession(res.config.baileys);
+      }
+      onNotify('success', 'Configurações e templates de WhatsApp (Baileys) salvos.');
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Falha ao salvar configuração.');
     } finally {
@@ -192,6 +313,281 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   }
 
   const openAlerts = supportAlerts.filter((a) => a.status === 'OPEN');
+  const isConnected = baileysSession.status === 'CONNECTED';
+
+  const statusIndicator = (() => {
+    switch (baileysSession.status) {
+      case 'CONNECTED':
+        return (
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 whitespace-nowrap">
+            <CheckCircle2 className="w-4 h-4" />
+            Conectado{baileysSession.phoneNumber ? ` (+${baileysSession.phoneNumber})` : ''}
+          </span>
+        );
+      case 'QR_READY':
+        return (
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 whitespace-nowrap">
+            <QrCode className="w-4 h-4" />
+            Aguardando leitura do QR Code
+          </span>
+        );
+      case 'CONNECTING':
+        return (
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 whitespace-nowrap">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            Conectando ao WhatsApp...
+          </span>
+        );
+      case 'ERROR':
+        return (
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700 whitespace-nowrap">
+            <AlertCircle className="w-4 h-4" />
+            Erro na Conexão
+          </span>
+        );
+      default:
+        return (
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 whitespace-nowrap">
+            <XCircle className="w-4 h-4" />
+            Desconectado
+          </span>
+        );
+    }
+  })();
+
+  const connectionCard = (
+    <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+            <Smartphone className="w-5 h-5 text-emerald-700" />
+          </div>
+          <div>
+            <h3 className="font-display text-base font-bold text-slate-900">
+              Conexão Direta WhatsApp (Biblioteca Baileys)
+            </h3>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Conecte seu número diretamente sem servidor externo ou API paga. Suporta QR Code ou
+              Código de Pareamento para conectar pelo próprio celular.
+            </p>
+          </div>
+        </div>
+        <div>{statusIndicator}</div>
+      </div>
+
+      {baileysSession.lastError && (
+        <div className="px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{baileysSession.lastError}</span>
+        </div>
+      )}
+
+      {isConnected ? (
+        <div className="space-y-4">
+          <div className="p-4 rounded-lg bg-emerald-50/70 border border-emerald-200 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold text-emerald-950">
+                Sessão WhatsApp ativa e pronta para disparos e chatbot
+              </p>
+              <p className="text-xs text-emerald-800 font-mono">
+                Número: +{baileysSession.phoneNumber || 'Desconhecido'}
+                {baileysSession.pushName ? ` · Nome: ${baileysSession.pushName}` : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={disconnecting}
+              onClick={() => void handleDisconnect()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              {disconnecting ? 'Desconectando...' : 'Desconectar WhatsApp'}
+            </button>
+          </div>
+
+          <form
+            onSubmit={handleTestSend}
+            className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3"
+          >
+            <p className="text-xs font-semibold text-slate-800">Testar Envio de Mensagem</p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input
+                type="text"
+                required
+                value={testPhone}
+                onChange={(e) => setTestPhone(e.target.value)}
+                placeholder="5511999998888"
+                className="px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-600"
+              />
+              <input
+                type="text"
+                required
+                value={testMessage}
+                onChange={(e) => setTestMessage(e.target.value)}
+                placeholder="Mensagem de teste..."
+                className="sm:col-span-2 px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-600"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={sendingTest}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {sendingTest ? 'Enviando...' : 'Enviar Mensagem de Teste'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+            <button
+              type="button"
+              onClick={() => setConnectMethod('qr')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                connectMethod === 'qr'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              Conectar via QR Code
+            </button>
+            <button
+              type="button"
+              onClick={() => setConnectMethod('pairing')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                connectMethod === 'pairing'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Conectar por Número (Mesmo Celular)
+            </button>
+          </div>
+
+          {connectMethod === 'qr' ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+              <div className="space-y-3">
+                <ol className="text-xs text-slate-700 space-y-1.5 list-decimal pl-4">
+                  <li>Clique em <strong>Gerar QR Code</strong> ao lado.</li>
+                  <li>Abra o WhatsApp no seu celular.</li>
+                  <li>
+                    Toque em <strong>Aparelhos conectados</strong> &gt;{' '}
+                    <strong>Conectar aparelho</strong>.
+                  </li>
+                  <li>Aponte a câmera para o QR Code na tela.</li>
+                </ol>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={connecting}
+                    onClick={() => void handleConnectQr(baileysSession.status === 'ERROR')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-50"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    {connecting
+                      ? 'Iniciando...'
+                      : baileysSession.qrCodeDataUrl
+                        ? 'Atualizar QR Code'
+                        : 'Gerar QR Code'}
+                  </button>
+                  {(baileysSession.status === 'CONNECTING' || baileysSession.status === 'QR_READY') && (
+                    <button
+                      type="button"
+                      disabled={disconnecting}
+                      onClick={() => void handleDisconnect()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-center p-4 rounded-xl bg-slate-50 border border-slate-200 min-h-[240px]">
+                {baileysSession.qrCodeDataUrl ? (
+                  <div className="text-center space-y-2">
+                    <img
+                      src={baileysSession.qrCodeDataUrl}
+                      alt="QR Code de conexão WhatsApp Baileys"
+                      className="w-56 h-56 mx-auto rounded-lg border border-slate-200 bg-white p-2"
+                    />
+                    <p className="text-[11px] text-slate-500">
+                      Atualizando automaticamente a cada 2s...
+                    </p>
+                  </div>
+                ) : baileysSession.status === 'CONNECTING' ? (
+                  <div className="text-center space-y-2 text-slate-500">
+                    <Loader2 className="w-8 h-8 animate-spin mx-auto text-blue-600" />
+                    <p className="text-xs">Gerando QR Code com servidores do WhatsApp...</p>
+                  </div>
+                ) : (
+                  <div className="text-center space-y-1.5 text-slate-400">
+                    <QrCode className="w-10 h-10 mx-auto" />
+                    <p className="text-xs">Clique em &ldquo;Gerar QR Code&rdquo; para parear</p>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleConnectPairingCode} className="space-y-4">
+              <p className="text-xs text-slate-600">
+                Ideal se você estiver usando o painel pelo celular: informe seu WhatsApp com DDI e
+                DDD (ex.: <code className="font-mono">5511999998888</code>) e digite o código
+                gerado em <strong>Aparelhos conectados &gt; Conectar com número de telefone</strong>.
+              </p>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="tel"
+                  required
+                  value={pairingPhone}
+                  onChange={(e) => setPairingPhone(e.target.value)}
+                  placeholder="5511999998888"
+                  className="flex-1 px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="submit"
+                  disabled={connecting}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-50 shrink-0"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  {connecting ? 'Gerando...' : 'Gerar Código de Pareamento'}
+                </button>
+              </div>
+
+              {baileysSession.pairingCode && (
+                <div className="p-4 rounded-xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                      Código de Pareamento WhatsApp
+                    </p>
+                    <p className="font-mono text-2xl font-bold tracking-[0.25em] mt-1">
+                      {baileysSession.pairingCode}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy(baileysSession.pairingCode!, 'Código de pareamento copiado!')
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 rounded-lg"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Copiar Código
+                  </button>
+                </div>
+              )}
+            </form>
+          )}
+        </div>
+      )}
+    </section>
+  );
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -200,61 +596,37 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
           <h2 className="font-display text-xl font-bold text-slate-900">
             {mode === 'messages'
               ? 'Mensagens, Régua Automática & Chatbot'
-              : 'Conectar WhatsApp · Evolution API'}
+              : 'Conectar WhatsApp · Baileys Nativo'}
           </h2>
           <p className="text-sm text-slate-600">
-            Régua completa D-{reminderDaysBefore} / D-1 / D-0 / D+1 / D+3 com delay anti-banimento
-            (8s–18s), link público de pagamento e chatbot de autoatendimento.
+            Conexão direta via biblioteca Baileys, régua completa D-{reminderDaysBefore} / D-1 /
+            D-0 / D+1 / D+3 com delay anti-banimento (8s–18s), link público de pagamento e chatbot
+            de autoatendimento.
           </p>
         </div>
-        {active ? (
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 pt-1 whitespace-nowrap">
-            <CheckCircle2 className="w-4 h-4" />
-            Instância Ativa
-          </span>
-        ) : (
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 pt-1 whitespace-nowrap">
-            <XCircle className="w-4 h-4" />
-            Desativada
-          </span>
-        )}
+        <div className="pt-1">{statusIndicator}</div>
       </div>
 
-      {/* Chatbot Webhook Box & Open Human Support Alerts */}
+      {connectionCard}
+
+      {/* Native Baileys Chatbot & Human Support Alerts */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-start gap-2.5">
             <Bot className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" />
             <div>
               <h3 className="font-display text-sm font-bold text-slate-900">
-                Webhook do Chatbot de Autoatendimento (Evolution API)
+                Chatbot de Autoatendimento Nativo (Baileys)
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Configure este URL no evento <code className="font-mono">MESSAGES_UPSERT</code> da
-                Evolution API. Opções automáticas: <strong>1</strong> Renovar/PIX,{' '}
-                <strong>2</strong> Meus Dados, <strong>3</strong> Teste Grátis (30d),{' '}
-                <strong>0</strong> Falar com Atendente (pausa 4h).
+                Ativo automaticamente assim que seu WhatsApp estiver conectado — sem precisar de
+                webhook externo. Opções disponíveis para seus clientes: <strong>1</strong>{' '}
+                Renovar/PIX, <strong>2</strong> Meus Dados de Acesso, <strong>3</strong> Teste
+                Grátis (1 por número a cada 30 dias), <strong>0</strong> Falar com Atendente (pausa
+                o bot por 4h).
               </p>
             </div>
           </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row gap-2">
-          <input
-            type="text"
-            readOnly
-            value={webhookUrl}
-            aria-label="URL do Webhook Evolution API"
-            className="flex-1 px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-700"
-          />
-          <button
-            type="button"
-            onClick={() => void handleCopy(webhookUrl, 'URL do webhook copiada!')}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg shrink-0"
-          >
-            <Copy className="w-3.5 h-3.5" />
-            Copiar URL Webhook
-          </button>
         </div>
 
         {openAlerts.length > 0 && (
@@ -298,20 +670,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              URL da Evolution API (HTTPS)
-            </label>
-            <input
-              type="url"
-              value={apiUrl}
-              onChange={(e) => setApiUrl(e.target.value)}
-              placeholder="https://evolution.seudominio.com"
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Nome da Instância
+              Identificação da Sessão
             </label>
             <input
               type="text"
@@ -319,34 +678,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               value={instanceName}
               onChange={(e) => setInstanceName(e.target.value)}
               placeholder="atendimento-principal"
-              className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Chave de API (AES-256-GCM)
-            </label>
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder="Global API Key ou Token"
-              className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Token/Segredo do Webhook (opcional)
-            </label>
-            <input
-              type="password"
-              value={webhookSecret}
-              onChange={(e) => setWebhookSecret(e.target.value)}
-              placeholder="Valida header apikey / Authorization"
               className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
             />
           </div>
@@ -408,7 +739,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               className="w-4 h-4 rounded border-slate-300 text-blue-700"
             />
             <span className="text-sm text-slate-700">
-              Ativar integração Evolution API (envio de credenciais, cobranças, loja e chatbot)
+              Ativar envios e chatbot via WhatsApp Baileys (credenciais, cobranças, loja e menu)
             </span>
           </label>
 

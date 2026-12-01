@@ -353,7 +353,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                 Atividade Recente de Integração
               </h3>
               <p className="text-xs text-slate-400">
-                Últimas execuções registradas nos painéis, Pix e Evolution API
+                Últimas execuções registradas nos painéis, Pix e WhatsApp (Baileys)
               </p>
             </div>
             <button

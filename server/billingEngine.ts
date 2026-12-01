@@ -25,7 +25,7 @@ import {
   formatBillingMessage,
   formatBrl,
   formatRenewalReceiptMessage,
-  sendEvolutionWhatsappText,
+  sendWhatsappText,
 } from './whatsapp.ts';
 
 const BRT_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
@@ -284,7 +284,7 @@ export async function reconcilePaidPixAndRenew(params: {
           codesBlock,
         ].join('\n');
 
-        const delivery = await sendEvolutionWhatsappText({
+        const delivery = await sendWhatsappText({
           config: wpp,
           toWhatsapp: storeOrder.buyerWhatsapp,
           text: deliveryMsg,
@@ -428,7 +428,7 @@ export async function reconcilePaidPixAndRenew(params: {
           txid: charge.txid,
         });
 
-        const delivery = await sendEvolutionWhatsappText({
+        const delivery = await sendWhatsappText({
           config: wpp,
           toWhatsapp: customer.whatsapp,
           text: receiptText,
@@ -442,7 +442,7 @@ export async function reconcilePaidPixAndRenew(params: {
         addIntegrationLog({
           tenantId,
           action: 'RENEWAL_RECEIPT_WHATSAPP',
-          engine: 'EVOLUTION_API',
+          engine: 'WHATSAPP_BAILEYS',
           status: delivery.delivered ? 'SUCCESS' : 'SANDBOX',
           summary: delivery.delivered
             ? `Comprovante de renovação enviado via WhatsApp para ${customer.name} (${customer.whatsapp}).`
@@ -680,7 +680,7 @@ export async function runBillingCollectionSequence(options?: {
           stage,
         });
 
-        const delivery = await sendEvolutionWhatsappText({
+        const delivery = await sendWhatsappText({
           config: wpp,
           toWhatsapp: customer.whatsapp,
           text: msgText,
@@ -707,7 +707,7 @@ export async function runBillingCollectionSequence(options?: {
         addIntegrationLog({
           tenantId: tenant.id,
           action: 'COLLECTION_SEQUENCE_DISPATCH',
-          engine: `PIX_${gateway.provider}+EVOLUTION`,
+          engine: `PIX_${gateway.provider}+BAILEYS`,
           status: delivery.delivered ? 'SUCCESS' : 'SANDBOX',
           summary: `[${stage}] Fatura ${invoice.txid} (${formatBrl(amountCents)}) gerada para ${customer.name} via ${PIX_PROVIDER_META[gateway.provider]?.name || gateway.provider}.`,
           durationMs: 95,

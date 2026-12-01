@@ -36,8 +36,16 @@ import {
   buildPublicPayUrl,
   formatBillingMessage,
   formatBrl,
-  sendEvolutionWhatsappText,
+  sendWhatsappText,
 } from './whatsapp.ts';
+import {
+  connectBaileysSession,
+  disconnectBaileysSession,
+  getBaileysSessionStatus,
+  isBaileysConnected,
+  sendBaileysText,
+} from './baileysManager.ts';
+import { logChatbotInteraction, processWhatsappChatbotMessage } from './chatbot.ts';
 import {
   extrairNomePessoa,
   isValidBrWhatsapp,
@@ -61,7 +69,6 @@ import type {
   FinancialTransaction,
   GatewayConfig,
   IntegrationMode,
-  OperatorNotification,
   PixCharge,
   PixProvider,
   Plan,
@@ -805,10 +812,11 @@ export function createApiRouter(): express.Router {
   });
 
   // =========================================================================
-  // WHATSAPP EVOLUTION SELF-SERVICE CHATBOT WEBHOOK
+  // WHATSAPP SELF-SERVICE CHATBOT WEBHOOK (LEGACY / OPTIONAL FALLBACK)
   // =========================================================================
 
   router.post('/webhooks/evolution/:tenantId', async (req, res) => {
+    const startedAt = Date.now();
     const tenantId = String(req.params.tenantId || '').trim();
     const db = getDb();
     const tenant = db.tenants.find((t) => t.id === tenantId);
@@ -834,7 +842,7 @@ export function createApiRouter(): express.Router {
       ).trim();
 
       if (!timingSafeSecretEqual(configuredToken, providedToken)) {
-        res.status(401).json({ error: 'Token da instância Evolution API inválido.' });
+        res.status(401).json({ error: 'Token da instância WhatsApp inválido.' });
         return;
       }
     }
@@ -854,11 +862,6 @@ export function createApiRouter(): express.Router {
     }
 
     const remoteJid = String(keyObj.remoteJid || dataObj.remoteJid || body.sender || '').trim();
-    if (!remoteJid || remoteJid.includes('@g.us')) {
-      res.json({ received: true, ignored: true, reason: 'Remetente inválido ou mensagem de grupo.' });
-      return;
-    }
-
     const msgObj = (dataObj.message && typeof dataObj.message === 'object'
       ? dataObj.message
       : {}) as Record<string, unknown>;
@@ -869,245 +872,43 @@ export function createApiRouter(): express.Router {
       msgObj.conversation || extObj.text || dataObj.text || body.text || '',
     ).trim();
 
-    if (!incomingText) {
-      res.json({ received: true, ignored: true, reason: 'Mensagem sem conteúdo textual.' });
-      return;
-    }
-
-    const rawDigits = remoteJid.split('@')[0].replace(/\D/g, '');
-    const whatsappNormalized = normalizeBrWhatsapp(rawDigits);
-    if (!whatsappNormalized) {
-      res.json({ received: true, ignored: true, reason: 'Telefone não reconhecido.' });
-      return;
-    }
-
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-
-    let botSession = db.whatsappBotSessions.find(
-      (s) => s.tenantId === tenantId && s.whatsappNormalized === whatsappNormalized,
-    );
-    if (!botSession) {
-      botSession = {
-        id: newId('bot'),
-        tenantId,
-        whatsappNormalized,
-        pausedUntil: null,
-        lastTestCreatedAt: null,
-        lastInteractionAt: nowIso,
-      };
-      db.whatsappBotSessions.push(botSession);
-    }
-    botSession.lastInteractionAt = nowIso;
-
-    if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > nowMs) {
-      persistStore();
-      res.json({ received: true, action: 'BOT_PAUSED', pausedUntil: botSession.pausedUntil });
-      return;
-    }
-
-    const customer = db.customers.find(
-      (c) =>
-        c.tenantId === tenantId &&
-        isCustomerNotDeleted(c) &&
-        normalizeBrWhatsapp(c.whatsapp) === whatsappNormalized,
-    );
-
-    const command = incomingText.trim().split(/\s+/)[0];
     const host = req.get('host');
     const baseHostUrl = host ? `${req.protocol}://${host}` : undefined;
 
-    let replyText = '';
-    let actionTaken = 'MENU';
+    const result = await processWhatsappChatbotMessage({
+      tenantId,
+      remoteJid,
+      pushName: dataObj.pushName ? String(dataObj.pushName) : undefined,
+      incomingText,
+      baseHostUrl,
+    });
 
-    if (command === '0') {
-      actionTaken = 'HANDOFF_OPERATOR';
-      botSession.pausedUntil = new Date(nowMs + 4 * 60 * 60 * 1000).toISOString();
-
-      const alert: OperatorNotification = {
-        id: newId('alt'),
-        tenantId,
-        customerId: customer?.id || null,
-        customerName: customer?.name || String(dataObj.pushName || whatsappNormalized),
-        whatsappNormalized,
-        message: 'Cliente solicitou atendimento humano pelo chatbot WhatsApp (Opção 0).',
-        status: 'OPEN',
-        createdAt: nowIso,
-      };
-      db.supportAlerts.unshift(alert);
-      if (db.supportAlerts.length > 200) db.supportAlerts = db.supportAlerts.slice(0, 200);
-
-      replyText =
-        'Atendimento humano solicitado! As respostas automáticas foram pausadas por 4 horas e um operador já foi notificado para falar com você.';
-    } else if (command === '1') {
-      actionTaken = 'RENEW_PIX';
-      if (!customer) {
-        replyText =
-          'Não localizamos uma assinatura ativa para este número de WhatsApp. Digite 3 para gerar um Teste Grátis ou 0 para falar com um atendente.';
-      } else {
-        const gateway =
-          db.gateways.find((g) => g.tenantId === tenantId && g.active) ||
-          db.gateways.find((g) => g.tenantId === tenantId);
-
-        if (!gateway) {
-          replyText =
-            'No momento nenhum gateway PIX está disponível. Digite 0 para falar com um atendente.';
-        } else {
-          const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
-          const amountCents = customer.planPriceCents || plan?.priceCents || 3500;
-          const webhookUrl = baseHostUrl
-            ? `${baseHostUrl}/api/webhooks/pix/${tenantId}/${gateway.provider}`
-            : undefined;
-          const generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
-            gateway,
-            amountCents,
-            merchantName: tenant.name,
-            description: `${plan?.name || 'Renovação'} - ${customer.name}`,
-            customerName: customer.name,
-            customerEmail: customer.email || undefined,
-            customerCpfCnpj: customer.cpfCnpj || undefined,
-            webhookUrl,
-            txidPrefix: 'BOT',
-          });
-          const chargeToken = crypto.randomBytes(12).toString('hex');
-          const charge: PixCharge = {
-            id: newId('pix'),
-            tenantId,
-            gatewayId: gateway.id,
-            provider: gateway.provider,
-            customerId: customer.id,
-            description: `${plan?.name || 'Renovação'} - Autoatendimento`,
-            chargeToken,
-            txid: generated.txid,
-            amountCents,
-            brCode: generated.brCode,
-            qrCodeDataUrl: generated.qrCodeDataUrl,
-            status: 'PENDING',
-            sandbox: gateway.sandbox,
-            expiresAt: new Date(nowMs + 60 * 60 * 1000).toISOString(),
-            paidAt: null,
-            createdAt: nowIso,
-          };
-          db.pixCharges.unshift(charge);
-          upsertInvoiceForCharge({
-            tenantId,
-            customer,
-            planId: customer.planId,
-            charge,
-            stage: 'MANUAL',
-            whatsappSent: true,
-          });
-          const payUrl = buildPublicPayUrl(chargeToken, baseHostUrl);
-          replyText = [
-            `PIX gerado para ${customer.name} (${plan?.name || 'Assinatura'}) — Valor: ${formatBrl(amountCents)}`,
-            '',
-            `Link de pagamento: ${payUrl}`,
-            '',
-            `PIX Copia e Cola:`,
-            generated.brCode,
-          ].join('\n');
-        }
-      }
-    } else if (command === '2') {
-      actionTaken = 'ACCESS_DATA';
-      if (!customer) {
-        replyText =
-          'Não localizamos cadastro vinculado a este WhatsApp. Digite 3 para gerar um Teste Grátis ou 0 para falar com um atendente.';
-      } else {
-        const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
-        const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
-        const plainPass = decryptSecret(customer.passwordEnc);
-        const expiryPt = new Date(customer.expiresAt).toLocaleDateString('pt-BR', {
-          timeZone: 'America/Sao_Paulo',
-        });
-        replyText = [
-          `Seus Dados de Acesso (${customer.name}):`,
-          `Servidor: ${server?.name || 'Principal'}`,
-          `Usuário: ${customer.username}`,
-          `Senha: ${plainPass || '******'}`,
-          `Plano: ${plan?.name || 'Mensal'}`,
-          `Vencimento: ${expiryPt}`,
-        ].join('\n');
-      }
-    } else if (command === '3') {
-      actionTaken = 'FREE_TRIAL';
-      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
-      const lastTestTime = botSession.lastTestCreatedAt
-        ? new Date(botSession.lastTestCreatedAt).getTime()
-        : 0;
-
-      if (lastTestTime && nowMs - lastTestTime < thirtyDaysMs) {
-        actionTaken = 'FREE_TRIAL_BLOCKED';
-        replyText =
-          'Este número já utilizou um teste grátis nos últimos 30 dias. Digite 1 para renovar sua assinatura ou 0 para falar com um atendente.';
-      } else {
-        const defaultServer =
-          db.servers.find((s) => s.tenantId === tenantId && s.status === 'ONLINE') ||
-          db.servers.find((s) => s.tenantId === tenantId);
-        if (!defaultServer) {
-          replyText =
-            'Nenhum servidor disponível para teste no momento. Digite 0 para falar com um atendente.';
-        } else {
-          const adapter = getPanelAdapter(defaultServer);
-          const trialRes = await adapter.createQuickTest(defaultServer);
-          if (!trialRes.ok) {
-            replyText =
-              'Não foi possível gerar o teste agora. Digite 0 para falar com um atendente.';
-          } else {
-            botSession.lastTestCreatedAt = nowIso;
-            const testUser = trialRes.username || `teste_${crypto.randomBytes(3).toString('hex')}`;
-            const testPass = trialRes.password || crypto.randomBytes(4).toString('hex');
-            replyText = [
-              `Teste Grátis gerado com sucesso (4 horas):`,
-              `Servidor: ${defaultServer.name}`,
-              `Usuário: ${testUser}`,
-              `Senha: ${testPass}`,
-              `Endereço: ${defaultServer.url}`,
-            ].join('\n');
-          }
-        }
-      }
-    } else {
-      const greetingName = customer?.name || String(dataObj.pushName || 'Cliente');
-      replyText = [
-        `Olá ${greetingName}! Bem-vindo ao autoatendimento ${tenant.name}.`,
-        'Responda apenas com o número da opção desejada:',
-        '',
-        '1 — Renovar Assinatura / Gerar PIX',
-        '2 — Meus Dados de Acesso',
-        '3 — Gerar Teste Grátis',
-        '0 — Falar com Atendente',
-      ].join('\n');
+    if (result.ignored || !result.replyText || !result.whatsappNormalized) {
+      res.json({ received: true, ignored: true, reason: result.reason || 'Ignorado.' });
+      return;
     }
 
-    const delivery = await sendEvolutionWhatsappText({
+    const delivery = await sendWhatsappText({
       config: wpp,
-      toWhatsapp: whatsappNormalized,
-      text: replyText,
+      toWhatsapp: result.whatsappNormalized,
+      text: result.replyText,
     });
 
-    addIntegrationLog({
+    logChatbotInteraction({
       tenantId,
-      action: `WHATSAPP_BOT_${actionTaken}`,
-      engine: 'EVOLUTION_CHATBOT',
-      status: delivery.delivered ? 'SUCCESS' : 'SANDBOX',
-      summary: `Chatbot respondeu [${actionTaken}] para ${whatsappNormalized}${customer ? ` (${customer.name})` : ''}.`,
-      durationMs: Date.now() - nowMs,
-      sandbox: !delivery.delivered,
-      errorScreenshot: null,
-      metadata: {
-        whatsappNormalized,
-        actionTaken,
-        delivered: delivery.delivered,
-      },
+      engine: 'WHATSAPP_BAILEYS',
+      action: result.action || 'MENU',
+      whatsappNormalized: result.whatsappNormalized,
+      customerName: result.customerName ?? null,
+      delivered: delivery.delivered,
+      durationMs: Date.now() - startedAt,
     });
-    persistStore();
 
     res.json({
       received: true,
-      action: actionTaken,
+      action: result.action,
       delivered: delivery.delivered,
-      replyText,
+      replyText: result.replyText,
     });
   });
 
@@ -2851,7 +2652,7 @@ export function createApiRouter(): express.Router {
       stage: 'MANUAL',
     });
 
-    const delivery = await sendEvolutionWhatsappText({
+    const delivery = await sendWhatsappText({
       config: wpp,
       toWhatsapp: customer.whatsapp,
       text: messageText,
@@ -2870,7 +2671,7 @@ export function createApiRouter(): express.Router {
     const log = addIntegrationLog({
       tenantId,
       action: 'CHARGE_WHATSAPP',
-      engine: `PIX_${gateway.provider}+EVOLUTION`,
+      engine: `PIX_${gateway.provider}+BAILEYS`,
       status: deliveredViaLiveApi ? 'SUCCESS' : 'SANDBOX',
       summary: deliveredViaLiveApi
         ? `Cobrança Pix (${valorBrl}) enviada via WhatsApp para ${customer.name} (${customer.whatsapp}).`
@@ -2916,9 +2717,9 @@ export function createApiRouter(): express.Router {
     }
 
     const wpp = ensureTenantWhatsappConfig(tenantId);
-    if (!wpp.active) {
+    if (!wpp.active && !isBaileysConnected(tenantId)) {
       res.status(400).json({
-        error: 'Integração Evolution API está desativada. Ative-a nas configurações de WhatsApp.',
+        error: 'WhatsApp (Baileys) não conectado. Escaneie o QR Code na aba Conectar WhatsApp.',
       });
       return;
     }
@@ -2936,7 +2737,7 @@ export function createApiRouter(): express.Router {
       `Plano: ${plan?.name || 'Mensal'} (Vencimento: ${expiryPt})`,
     ].join('\n');
 
-    const delivery = await sendEvolutionWhatsappText({
+    const delivery = await sendWhatsappText({
       config: wpp,
       toWhatsapp: customer.whatsapp,
       text: messageText,
@@ -2946,11 +2747,11 @@ export function createApiRouter(): express.Router {
     const log = addIntegrationLog({
       tenantId,
       action: 'SEND_WHATSAPP',
-      engine: 'EVOLUTION_API',
+      engine: 'WHATSAPP_BAILEYS',
       status: deliveredViaLiveApi ? 'SUCCESS' : 'SANDBOX',
       summary: deliveredViaLiveApi
-        ? `Credenciais enviadas via Evolution API (${wpp.instanceName}) para ${customer.whatsapp}.`
-        : `Mensagem formatada e enfileirada via Evolution API (${wpp.instanceName}) para ${customer.name} (${customer.whatsapp}).`,
+        ? `Credenciais enviadas via WhatsApp (Baileys) para ${customer.whatsapp}.`
+        : `Mensagem preparada para ${customer.name} (${customer.whatsapp}) — ${delivery.reason}`,
       durationMs: Math.max(92, Date.now() - start),
       sandbox: !deliveredViaLiveApi,
       errorScreenshot: null,
@@ -2958,7 +2759,7 @@ export function createApiRouter(): express.Router {
     });
 
     res.json({
-      sent: true,
+      sent: deliveredViaLiveApi,
       recipient: customer.whatsapp,
       previewMessage: messageText,
       log,
@@ -3299,6 +3100,83 @@ export function createApiRouter(): express.Router {
     });
   });
 
+  // GET /api/whatsapp/baileys/status
+  router.get('/whatsapp/baileys/status', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    res.json({ session: getBaileysSessionStatus(tenantId) });
+  });
+
+  // POST /api/whatsapp/baileys/connect
+  router.post('/whatsapp/baileys/connect', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const pairingPhone = req.body?.pairingPhone ? String(req.body.pairingPhone) : undefined;
+    const forceNew = Boolean(req.body?.forceNew);
+
+    try {
+      const session = await connectBaileysSession(tenantId, { pairingPhone, forceNew });
+      res.json({ session });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Erro ao iniciar sessão WhatsApp (Baileys).',
+      });
+    }
+  });
+
+  // POST /api/whatsapp/baileys/disconnect
+  router.post('/whatsapp/baileys/disconnect', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const session = await disconnectBaileysSession(tenantId, true);
+    addIntegrationLog({
+      tenantId,
+      action: 'WHATSAPP_DISCONNECTED',
+      engine: 'WHATSAPP_BAILEYS',
+      status: 'SUCCESS',
+      summary: 'Sessão WhatsApp (Baileys) desconectada manualmente.',
+      durationMs: 25,
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: {},
+    });
+    res.json({ session });
+  });
+
+  // POST /api/whatsapp/baileys/test-send
+  router.post('/whatsapp/baileys/test-send', async (req: AuthenticatedRequest, res) => {
+    const start = Date.now();
+    const tenantId = req.auth!.tenantId;
+    const rawPhone = String(req.body?.phone || '').replace(/\D/g, '');
+    const normalizedPhone = normalizeBrWhatsapp(rawPhone) || rawPhone;
+    const text = String(req.body?.text || '').trim();
+
+    if (!normalizedPhone || normalizedPhone.length < 10) {
+      res.status(400).json({
+        error: 'Informe um número de WhatsApp válido com DDI e DDD (ex: 5511999998888).',
+      });
+      return;
+    }
+    if (!text) {
+      res.status(400).json({ error: 'Digite uma mensagem de teste para enviar.' });
+      return;
+    }
+
+    const result = await sendBaileysText(tenantId, normalizedPhone, text);
+    addIntegrationLog({
+      tenantId,
+      action: 'TEST_WHATSAPP',
+      engine: 'WHATSAPP_BAILEYS',
+      status: result.delivered ? 'SUCCESS' : 'ERROR',
+      summary: result.delivered
+        ? `Mensagem de teste enviada via Baileys para ${normalizedPhone}.`
+        : `Falha no envio de teste Baileys para ${normalizedPhone}: ${result.reason}`,
+      durationMs: Math.max(40, Date.now() - start),
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: { phone: normalizedPhone, delivered: result.delivered },
+    });
+
+    res.json(result);
+  });
+
   // GET /api/whatsapp/config
   router.get('/whatsapp/config', (req: AuthenticatedRequest, res) => {
     const tenantId = req.auth!.tenantId;
@@ -3320,6 +3198,7 @@ export function createApiRouter(): express.Router {
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
         reminderDaysBefore: config.reminderDaysBefore,
         updatedAt: config.updatedAt,
+        baileys: getBaileysSessionStatus(tenantId),
       },
     });
   });
@@ -3333,7 +3212,7 @@ export function createApiRouter(): express.Router {
     if (apiUrl) {
       const check = await validatePublicHttpsUrl(apiUrl);
       if (!check.valid || !check.normalizedUrl) {
-        res.status(400).json({ error: check.error || 'URL da Evolution API inválida.' });
+        res.status(400).json({ error: check.error || 'URL informada é inválida.' });
         return;
       }
       config.apiUrl = check.normalizedUrl.replace(/\/$/, '');
@@ -3373,9 +3252,9 @@ export function createApiRouter(): express.Router {
     addIntegrationLog({
       tenantId,
       action: 'UPDATE_WHATSAPP_CONFIG',
-      engine: 'EVOLUTION_API',
+      engine: 'WHATSAPP_BAILEYS',
       status: 'SUCCESS',
-      summary: `Configuração Evolution API atualizada (Instância: ${config.instanceName}, ${config.active ? 'Ativa' : 'Inativa'}).`,
+      summary: `Configurações e templates do WhatsApp (Baileys) atualizados (${config.active ? 'Ativo' : 'Inativo'}).`,
       durationMs: 22,
       sandbox: false,
       errorScreenshot: null,
@@ -3399,6 +3278,7 @@ export function createApiRouter(): express.Router {
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
         reminderDaysBefore: config.reminderDaysBefore,
         updatedAt: config.updatedAt,
+        baileys: getBaileysSessionStatus(tenantId),
       },
     });
   });

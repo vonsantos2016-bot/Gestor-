@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { createApiRouter } from './server/routes.ts';
 import { runBillingCollectionSequence } from './server/billingEngine.ts';
+import { restoreBaileysSessions } from './server/baileysManager.ts';
 import { initStore } from './server/store.ts';
 
 async function startServer() {
@@ -81,6 +82,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`PainelSync server listening on http://0.0.0.0:${PORT}`);
+    void restoreBaileysSessions();
   });
 }
 

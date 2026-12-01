@@ -1,6 +1,5 @@
-import { decryptSecret } from './crypto.ts';
+import { sendBaileysText } from './baileysManager.ts';
 import { DEFAULT_RENEWAL_RECEIPT_TEMPLATE } from './store.ts';
-import { validatePublicHttpsUrl } from './ssrf.ts';
 import type { InvoiceStage, WhatsappConfig } from './types.ts';
 
 export function formatBrl(amountCents: number): string {
@@ -96,51 +95,17 @@ export function formatRenewalReceiptMessage(params: {
     .replace(/\{\{txid\}\}/gi, params.txid);
 }
 
-export async function sendEvolutionWhatsappText(params: {
+export async function sendWhatsappText(params: {
   config: WhatsappConfig;
   toWhatsapp: string;
   text: string;
 }): Promise<{ delivered: boolean; reason: string }> {
   const { config, toWhatsapp, text } = params;
   if (!config.active) {
-    return { delivered: false, reason: 'Evolution API desativada.' };
+    return { delivered: false, reason: 'WhatsApp (Baileys) desativado.' };
   }
-  if (!config.apiUrl || !config.apiKeyEnc) {
-    return { delivered: false, reason: 'URL ou Chave da Evolution API não configurada.' };
-  }
-  if (config.apiUrl.includes('.exemplo.com')) {
-    return { delivered: false, reason: 'Modo demonstração (.exemplo.com).' };
-  }
-
-  const ssrf = await validatePublicHttpsUrl(config.apiUrl);
-  if (!ssrf.valid || !ssrf.normalizedUrl) {
-    return { delivered: false, reason: ssrf.error || 'URL da Evolution API inválida.' };
-  }
-
-  try {
-    const endpoint = `${ssrf.normalizedUrl.replace(/\/$/, '')}/message/sendText/${encodeURIComponent(config.instanceName)}`;
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(4500),
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: decryptSecret(config.apiKeyEnc),
-      },
-      body: JSON.stringify({
-        number: toWhatsapp,
-        text,
-      }),
-    });
-
-    if (!resp.ok) {
-      return { delivered: false, reason: `HTTP ${resp.status} da Evolution API.` };
-    }
-    return { delivered: true, reason: 'Enviado via Evolution API.' };
-  } catch (err) {
-    return {
-      delivered: false,
-      reason: err instanceof Error ? err.message : 'Erro de rede na Evolution API.',
-    };
-  }
+  return sendBaileysText(config.tenantId, toWhatsapp, text);
 }
+
+// Legacy alias kept so any external callers remain compatible
+export const sendEvolutionWhatsappText = sendWhatsappText;

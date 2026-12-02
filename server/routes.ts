@@ -1171,10 +1171,10 @@ export function createApiRouter(): express.Router {
       status: sandbox ? 'ONLINE' : 'UNVERIFIED',
       lastSyncAt: sandbox ? now : null,
       credentials: {
-        usernameEnc: encryptSecret(String(creds.username || '')),
-        passwordEnc: encryptSecret(String(creds.password || '')),
-        apiKeyEnc: encryptSecret(String(creds.apiKey || '')),
-        proxyEnc: encryptSecret(String(creds.proxy || '')),
+        usernameEnc: encryptSecret(String(creds.username || '').trim()),
+        passwordEnc: encryptSecret(String(creds.password || '').trim()),
+        apiKeyEnc: encryptSecret(String(creds.apiKey || '').trim().replace(/^bearer\s+/i, '').trim()),
+        proxyEnc: encryptSecret(String(creds.proxy || '').trim()),
       },
       customActions: req.body?.customActions || undefined,
       fieldMapping,
@@ -1251,15 +1251,17 @@ export function createApiRouter(): express.Router {
 
     const creds = req.body?.credentials;
     if (creds) {
-      if (creds.username !== undefined) server.credentials.usernameEnc = encryptSecret(String(creds.username));
+      if (creds.username !== undefined) server.credentials.usernameEnc = encryptSecret(String(creds.username).trim());
       if (creds.password && creds.password !== '••••••••') {
-        server.credentials.passwordEnc = encryptSecret(String(creds.password));
+        server.credentials.passwordEnc = encryptSecret(String(creds.password).trim());
       }
       if (creds.apiKey && creds.apiKey !== '••••••••') {
-        server.credentials.apiKeyEnc = encryptSecret(String(creds.apiKey));
+        server.credentials.apiKeyEnc = encryptSecret(
+          String(creds.apiKey).trim().replace(/^bearer\s+/i, '').trim(),
+        );
       }
       if (creds.proxy !== undefined && creds.proxy !== '••••••••') {
-        server.credentials.proxyEnc = encryptSecret(String(creds.proxy));
+        server.credentials.proxyEnc = encryptSecret(String(creds.proxy).trim());
       }
     }
 

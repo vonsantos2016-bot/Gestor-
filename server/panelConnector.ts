@@ -13,6 +13,12 @@ import * as cheerio from 'cheerio';
 import { CookieJar } from 'tough-cookie';
 import { decryptSecret } from './crypto.ts';
 import { extractCustomerName, extractPhoneFromText, normalizeBrWhatsapp } from './nameExtractor.ts';
+import {
+  extractTokenFromLoginResponse,
+  logExternalPanelHttpError,
+  normalizeTokenValue,
+  resolveCandidateEndpoint,
+} from './panelAuthHelpers.ts';
 import { persistStore } from './store.ts';
 import { validatePublicHttpsUrl } from './ssrf.ts';
 import type { ServerRecord } from './types.ts';
@@ -131,7 +137,7 @@ export class PanelConnectorService {
 
   private static async buildJarFromServer(server: ServerRecord, targetUrl: string): Promise<CookieJar> {
     const jar = new CookieJar();
-    if (server.sessionCookie) {
+    if (server.sessionCookie && !/^bearer\s+/i.test(server.sessionCookie.trim())) {
       const pairs = server.sessionCookie.split(';').map((s) => s.trim()).filter(Boolean);
       for (const pair of pairs) {
         try {
@@ -181,8 +187,8 @@ export class PanelConnectorService {
     init: RequestInit,
     jar: CookieJar,
     maxRedirects = 5,
-  ): Promise<{ response: Response; finalUrl: string; bodyText: string }> {
-    let currentUrl = initialUrl;
+  ): Promise<{ response: Response; finalUrl: string; bodyText: string; sentHeaders: Headers }> {
+    let currentUrl = String(initialUrl || '').trim();
     let currentMethod = (init.method || 'GET').toUpperCase();
     let currentBody = init.body;
 
@@ -217,7 +223,7 @@ export class PanelConnectorService {
         const location = response.headers.get('location');
         if (!location) {
           const bodyText = await response.text();
-          return { response, finalUrl: currentUrl, bodyText };
+          return { response, finalUrl: currentUrl, bodyText, sentHeaders: headers };
         }
         const nextUrl = new URL(location, currentUrl).toString();
         const nextSsrf = await validatePublicHttpsUrl(nextUrl);
@@ -234,10 +240,120 @@ export class PanelConnectorService {
       }
 
       const bodyText = await response.text();
-      return { response, finalUrl: currentUrl, bodyText };
+      return { response, finalUrl: currentUrl, bodyText, sentHeaders: headers };
     }
 
     throw new Error('Excesso de redirecionamentos ao contatar o painel externo.');
+  }
+
+  private static async tryJsonLogin(
+    server: ServerRecord,
+    baseUrl: string,
+    username: string,
+    password: string,
+    jar: CookieJar,
+  ): Promise<{ ok: boolean; sessionCookie?: string; message: string; httpStatus?: number; cloudflareBlocked?: boolean } | null> {
+    const customLogin = server.rpaConfig?.loginUrl?.trim()
+      ? resolveCandidateEndpoint(baseUrl, server.rpaConfig.loginUrl.trim())
+      : null;
+
+    const candidates = Array.from(
+      new Set(
+        [
+          customLogin,
+          `${baseUrl}/api/auth/login`,
+          `${baseUrl}/api/login`,
+          `${baseUrl}/auth/login`,
+          `${baseUrl}/login`,
+        ].filter((u): u is string => Boolean(u)),
+      ),
+    );
+
+    for (const loginUrl of candidates) {
+      try {
+        const step = await this.safeFetchWithJar(
+          loginUrl,
+          {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              email: username,
+              username,
+              user: username,
+              login: username,
+              password,
+              senha: password,
+            }),
+          },
+          jar,
+        );
+
+        if (isCloudflareChallenge(step.response.status, step.response.headers, step.bodyText)) {
+          server.status = 'OFFLINE';
+          persistStore();
+          return {
+            ok: false,
+            httpStatus: step.response.status,
+            cloudflareBlocked: true,
+            message: CLOUDFLARE_FRIENDLY_MESSAGE,
+          };
+        }
+
+        let json: unknown = null;
+        try {
+          json = JSON.parse(step.bodyText);
+        } catch {
+          json = null;
+        }
+
+        if (step.response.ok) {
+          const token = extractTokenFromLoginResponse(json, step.response.headers);
+          const cookies = (await jar.getCookieString(step.finalUrl)) || (await jar.getCookieString(baseUrl));
+          if (token || cookies) {
+            server.sessionCookie = token ? `Bearer ${token}` : cookies;
+            server.status = 'ONLINE';
+            server.lastSyncAt = new Date().toISOString();
+            server.updatedAt = server.lastSyncAt;
+            persistStore();
+            return {
+              ok: true,
+              sessionCookie: server.sessionCookie,
+              httpStatus: step.response.status,
+              message: token
+                ? 'Conexão autenticada via Token JWT com sucesso.'
+                : 'Conexão estabelecida com sucesso.',
+            };
+          }
+        } else if (step.response.status !== 404 && step.response.status !== 405) {
+          logExternalPanelHttpError({
+            scope: 'PanelConnectorService',
+            serverName: server.name,
+            method: 'POST',
+            url: step.finalUrl || loginUrl,
+            headers: step.sentHeaders,
+            status: step.response.status,
+            responseBody: step.bodyText,
+            note: 'Falha no login JSON do painel externo',
+          });
+          if (step.response.status === 401 || step.response.status === 403) {
+            server.status = 'OFFLINE';
+            persistStore();
+            return {
+              ok: false,
+              httpStatus: step.response.status,
+              message: 'Usuário ou senha incorretos.',
+            };
+          }
+        }
+      } catch {
+        // try next login endpoint
+      }
+    }
+
+    return null;
   }
 
   public static async login(
@@ -251,18 +367,39 @@ export class PanelConnectorService {
       return { ok: true, sessionCookie: mockCookie, message: 'Conexão simulada em modo Sandbox com sucesso.' };
     }
 
-    const startTarget = server.rpaConfig?.loginUrl || server.url;
+    const cleanServerUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const apiKey = normalizeTokenValue(decryptSecret(server.credentials.apiKeyEnc));
+    const username = decryptSecret(server.credentials.usernameEnc).trim();
+    const password = decryptSecret(server.credentials.passwordEnc).trim();
+
+    if (!cleanServerUrl) {
+      return { ok: false, message: 'URL do painel não informada.' };
+    }
+
+    if (apiKey && (!username || !password)) {
+      server.sessionCookie = `Bearer ${apiKey}`;
+      server.status = 'ONLINE';
+      server.lastSyncAt = new Date().toISOString();
+      server.updatedAt = server.lastSyncAt;
+      persistStore();
+      return {
+        ok: true,
+        sessionCookie: server.sessionCookie,
+        httpStatus: 200,
+        message: 'Token Bearer configurado com sucesso.',
+      };
+    }
+
+    const startTarget = server.rpaConfig?.loginUrl?.trim()
+      ? resolveCandidateEndpoint(cleanServerUrl, server.rpaConfig.loginUrl.trim())
+      : cleanServerUrl;
     const ssrf = await validatePublicHttpsUrl(startTarget);
     if (!ssrf.valid || !ssrf.normalizedUrl) {
       return { ok: false, message: ssrf.error || 'URL bloqueada pela proteção SSRF.' };
     }
-    const baseUrl = ssrf.normalizedUrl.replace(/\/$/, '');
-    const username = decryptSecret(server.credentials.usernameEnc);
-    const password = decryptSecret(server.credentials.passwordEnc);
+    const baseUrl = cleanServerUrl;
+    const loginEntryUrl = ssrf.normalizedUrl.replace(/\/$/, '');
 
-    if (!baseUrl) {
-      return { ok: false, message: 'URL do painel não informada.' };
-    }
     if (!username || !password) {
       return { ok: false, message: 'Usuário e senha são obrigatórios para conectar.' };
     }
@@ -270,7 +407,7 @@ export class PanelConnectorService {
     try {
       const jar = new CookieJar();
       const getStep = await this.safeFetchWithJar(
-        baseUrl,
+        loginEntryUrl,
         {
           method: 'GET',
           headers: {
@@ -293,6 +430,15 @@ export class PanelConnectorService {
 
       const $ = cheerio.load(getStep.bodyText);
       const form = $('form').first();
+      const hasPasswordFieldInForm =
+        form.length > 0 &&
+        form.find('input[type="password"], input[name*="pass" i], input[name*="senha" i]').length > 0;
+
+      if (!hasPasswordFieldInForm) {
+        const jsonLogin = await this.tryJsonLogin(server, baseUrl, username, password, jar);
+        if (jsonLogin) return jsonLogin;
+      }
+
       const rawAction = form.attr('action') || getStep.finalUrl;
       const resolvedLoginUrl = new URL(rawAction, getStep.finalUrl).toString();
       const postSsrf = await validatePublicHttpsUrl(resolvedLoginUrl);
@@ -356,6 +502,27 @@ export class PanelConnectorService {
         };
       }
 
+      let postJson: unknown = null;
+      try {
+        postJson = JSON.parse(postStep.bodyText);
+      } catch {
+        postJson = null;
+      }
+      const jsonToken = extractTokenFromLoginResponse(postJson, postStep.response.headers);
+      if (postStep.response.ok && jsonToken) {
+        server.sessionCookie = `Bearer ${jsonToken}`;
+        server.status = 'ONLINE';
+        server.lastSyncAt = new Date().toISOString();
+        server.updatedAt = server.lastSyncAt;
+        persistStore();
+        return {
+          ok: true,
+          sessionCookie: server.sessionCookie,
+          httpStatus: postStep.response.status,
+          message: 'Conexão autenticada via Token JWT com sucesso.',
+        };
+      }
+
       const $after = cheerio.load(postStep.bodyText);
       const hasPasswordRemaining = $after('input[type="password"]').length > 0;
       const lowerPost = postStep.bodyText.toLowerCase();
@@ -367,6 +534,20 @@ export class PanelConnectorService {
         lowerPost.includes('invalid credentials');
 
       if ((postStep.response.status === 401 || postStep.response.status === 403 || hasPasswordRemaining) && isStillOnLogin) {
+        logExternalPanelHttpError({
+          scope: 'PanelConnectorService',
+          serverName: server.name,
+          method: 'POST',
+          url: postStep.finalUrl || loginPostUrl,
+          headers: postStep.sentHeaders,
+          status: postStep.response.status,
+          responseBody: postStep.bodyText,
+          note: 'Falha ao autenticar formulário de login no painel externo',
+        });
+
+        const fallbackJson = await this.tryJsonLogin(server, baseUrl, username, password, jar);
+        if (fallbackJson) return fallbackJson;
+
         server.status = 'OFFLINE';
         persistStore();
         return { ok: false, httpStatus: postStep.response.status, message: 'Usuário ou senha incorretos.' };
@@ -376,7 +557,7 @@ export class PanelConnectorService {
       const baseCookies = await jar.getCookieString(baseUrl);
       const finalCookieStr = serializedCookies || baseCookies;
 
-      server.sessionCookie = finalCookieStr || `session_${Date.now()}`;
+      server.sessionCookie = finalCookieStr || (apiKey ? `Bearer ${apiKey}` : `session_${Date.now()}`);
       server.status = 'ONLINE';
       server.lastSyncAt = new Date().toISOString();
       server.updatedAt = server.lastSyncAt;
@@ -395,18 +576,49 @@ export class PanelConnectorService {
     }
   }
 
+  private static buildAuthOptions(server: ServerRecord, options: RequestInit): RequestInit {
+    const headers = new Headers(options.headers || {});
+    const apiKey = normalizeTokenValue(decryptSecret(server.credentials.apiKeyEnc));
+    const sessionBearer =
+      server.sessionCookie && /^bearer\s+/i.test(server.sessionCookie.trim())
+        ? normalizeTokenValue(server.sessionCookie)
+        : '';
+    const activeToken = sessionBearer || apiKey;
+
+    if (activeToken) {
+      if (!headers.has('Authorization')) {
+        headers.set('Authorization', `Bearer ${activeToken}`);
+      }
+      if (!headers.has('X-API-Key')) {
+        headers.set('X-API-Key', activeToken);
+      }
+      if (!headers.has('X-Panel-Key')) {
+        headers.set('X-Panel-Key', activeToken);
+      }
+      if (!headers.has('x-access-token')) {
+        headers.set('x-access-token', activeToken);
+      }
+    }
+
+    return {
+      ...options,
+      headers,
+    };
+  }
+
   public static async requestWithSession(
     server: ServerRecord,
     endpointUrl: string,
     options: RequestInit = {},
-  ): Promise<{ response: Response; finalUrl: string; bodyText: string }> {
-    const endpointSsrf = await validatePublicHttpsUrl(endpointUrl);
+  ): Promise<{ response: Response; finalUrl: string; bodyText: string; sentHeaders: Headers }> {
+    const endpointSsrf = await validatePublicHttpsUrl(String(endpointUrl || '').trim());
     if (!endpointSsrf.valid || !endpointSsrf.normalizedUrl) {
       throw new Error(`SSRF_BLOCKED: ${endpointSsrf.error || 'URL de destino bloqueada pela proteção SSRF.'}`);
     }
     const safeEndpointUrl = endpointSsrf.normalizedUrl;
 
-    if (!server.sessionCookie) {
+    const apiKey = normalizeTokenValue(decryptSecret(server.credentials.apiKeyEnc));
+    if (!server.sessionCookie && !apiKey) {
       const loginRes = await this.login(server);
       if (!loginRes.ok) {
         throw new Error(loginRes.message);
@@ -414,23 +626,64 @@ export class PanelConnectorService {
     }
 
     let jar = await this.buildJarFromServer(server, safeEndpointUrl);
-    let step = await this.safeFetchWithJar(safeEndpointUrl, options, jar);
+    let requestOptions = this.buildAuthOptions(server, options);
+    let step = await this.safeFetchWithJar(safeEndpointUrl, requestOptions, jar);
 
     if (isCloudflareChallenge(step.response.status, step.response.headers, step.bodyText)) {
       throw new Error('CLOUDFLARE_BLOCK');
     }
 
+    const method = (options.method || 'GET').toUpperCase();
+
     if (step.response.status === 401 || step.response.status === 403 || step.finalUrl.includes('/login')) {
-      server.sessionCookie = undefined;
-      const reLogin = await this.login(server);
-      if (reLogin.ok) {
-        jar = await this.buildJarFromServer(server, safeEndpointUrl);
-        step = await this.safeFetchWithJar(safeEndpointUrl, options, jar);
+      logExternalPanelHttpError({
+        scope: 'PanelConnectorService',
+        serverName: server.name,
+        method,
+        url: step.finalUrl || safeEndpointUrl,
+        headers: step.sentHeaders,
+        status: step.response.status,
+        responseBody: step.bodyText,
+        note: 'Erro 401/403 ou redirecionamento para login; tentando autenticar novamente',
+      });
+
+      const username = decryptSecret(server.credentials.usernameEnc).trim();
+      const password = decryptSecret(server.credentials.passwordEnc).trim();
+      if (username && password) {
+        server.sessionCookie = undefined;
+        const reLogin = await this.login(server);
+        if (reLogin.ok) {
+          jar = await this.buildJarFromServer(server, safeEndpointUrl);
+          requestOptions = this.buildAuthOptions(server, options);
+          step = await this.safeFetchWithJar(safeEndpointUrl, requestOptions, jar);
+          if (!step.response.ok) {
+            logExternalPanelHttpError({
+              scope: 'PanelConnectorService',
+              serverName: server.name,
+              method,
+              url: step.finalUrl || safeEndpointUrl,
+              headers: step.sentHeaders,
+              status: step.response.status,
+              responseBody: step.bodyText,
+              note: 'Resposta após reautenticação automática',
+            });
+          }
+        }
       }
+    } else if (!step.response.ok) {
+      logExternalPanelHttpError({
+        scope: 'PanelConnectorService',
+        serverName: server.name,
+        method,
+        url: step.finalUrl || safeEndpointUrl,
+        headers: step.sentHeaders,
+        status: step.response.status,
+        responseBody: step.bodyText,
+      });
     }
 
     const updatedCookies = await jar.getCookieString(safeEndpointUrl);
-    if (updatedCookies) {
+    if (updatedCookies && !/^bearer\s+/i.test(server.sessionCookie || '')) {
       server.sessionCookie = updatedCookies;
       persistStore();
     }
@@ -517,11 +770,12 @@ export class PanelConnectorService {
       };
     }
 
-    const baseUrl = server.url.replace(/\/$/, '');
-    const customPath = server.rpaConfig?.clientsPageUrl || server.customActions?.clients;
+    const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const customPath = (server.rpaConfig?.clientsPageUrl || server.customActions?.clients || '').trim();
     const candidates = [
       ...(customPath ? [customPath] : []),
       `${baseUrl}/api/clients`,
+      `${baseUrl}/api/customers`,
       `${baseUrl}/api/clientes`,
       `${baseUrl}/clients`,
       `${baseUrl}/clientes`,
@@ -530,7 +784,7 @@ export class PanelConnectorService {
     ];
 
     for (const candidate of candidates) {
-      const targetUrl = candidate.startsWith('http') ? candidate : `${baseUrl}${candidate.startsWith('/') ? candidate : `/${candidate}`}`;
+      const targetUrl = resolveCandidateEndpoint(baseUrl, candidate);
       try {
         const step = await this.requestWithSession(server, targetUrl, { method: 'GET' });
         if (!step.response.ok) continue;
@@ -635,8 +889,8 @@ export class PanelConnectorService {
       return { ok: true, statusText: 'Sandbox', plans: [], rawSample: {} };
     }
 
-    const baseUrl = server.url.replace(/\/$/, '');
-    const customPath = server.customActions?.plans;
+    const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const customPath = (server.customActions?.plans || '').trim();
     const candidates = [
       ...(customPath ? [customPath] : []),
       `${baseUrl}/api/plans`,
@@ -646,7 +900,7 @@ export class PanelConnectorService {
     ];
 
     for (const candidate of candidates) {
-      const targetUrl = candidate.startsWith('http') ? candidate : `${baseUrl}${candidate.startsWith('/') ? candidate : `/${candidate}`}`;
+      const targetUrl = resolveCandidateEndpoint(baseUrl, candidate);
       try {
         const step = await this.requestWithSession(server, targetUrl, { method: 'GET' });
         if (!step.response.ok) continue;
@@ -728,13 +982,11 @@ export class PanelConnectorService {
       };
     }
 
-    const baseUrl = server.url.replace(/\/$/, '');
-    const customAction = server.customActions?.renew;
+    const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const customAction = (server.customActions?.renew || '').trim();
     const idOrUser = encodeURIComponent(externalId || username);
     const candidateUrls = [
-      ...(customAction
-        ? [customAction.startsWith('http') ? customAction : `${baseUrl}${customAction.startsWith('/') ? customAction : `/${customAction}`}`]
-        : []),
+      ...(customAction ? [resolveCandidateEndpoint(baseUrl, customAction)] : []),
       `${baseUrl}/api/clients/${idOrUser}/renew`,
       `${baseUrl}/clients/${idOrUser}/renew`,
       `${baseUrl}/clientes/${idOrUser}/renovar`,
@@ -777,12 +1029,12 @@ export class PanelConnectorService {
       };
     }
 
-    const baseUrl = server.url.replace(/\/$/, '');
+    const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
     const idOrUser = encodeURIComponent(externalId || username);
     const actionSegment = unblock ? 'unblock' : 'block';
     const candidateUrls = [
       ...(server.customActions?.block && !unblock
-        ? [`${baseUrl}${server.customActions.block.startsWith('/') ? server.customActions.block : `/${server.customActions.block}`}`]
+        ? [resolveCandidateEndpoint(baseUrl, server.customActions.block)]
         : []),
       `${baseUrl}/api/clients/${idOrUser}/${actionSegment}`,
       `${baseUrl}/clients/${idOrUser}/${actionSegment}`,
@@ -824,7 +1076,7 @@ export class PanelConnectorService {
       return { ok: true, httpStatus: 200, message: `Cliente ${username} excluído (Sandbox).` };
     }
 
-    const baseUrl = server.url.replace(/\/$/, '');
+    const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
     const idOrUser = encodeURIComponent(externalId || username);
     const deleteUrl = `${baseUrl}/api/clients/${idOrUser}`;
 
@@ -856,9 +1108,9 @@ export class PanelConnectorService {
       };
     }
 
-    const baseUrl = server.url.replace(/\/$/, '');
+    const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
     const candidates = [
-      ...(server.customActions?.quickTest ? [`${baseUrl}${server.customActions.quickTest.startsWith('/') ? server.customActions.quickTest : `/${server.customActions.quickTest}`}`] : []),
+      ...(server.customActions?.quickTest ? [resolveCandidateEndpoint(baseUrl, server.customActions.quickTest)] : []),
       `${baseUrl}/api/quick-test`,
       `${baseUrl}/api/test`,
       `${baseUrl}/quick-test`,

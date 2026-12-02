@@ -6,6 +6,13 @@ import {
   normalizeBrWhatsapp,
 } from '../nameExtractor.ts';
 import { PanelConnectorService } from '../panelConnector.ts';
+import {
+  extractTokenFromLoginResponse,
+  logExternalPanelHttpError,
+  maskUrlForDiagnostic,
+  normalizeTokenValue,
+  resolveCandidateEndpoint,
+} from '../panelAuthHelpers.ts';
 import { probeServerUrl, validatePublicHttpsUrl } from '../ssrf.ts';
 import type { ServerJsonFieldMapping, ServerRecord } from '../types.ts';
 
@@ -124,6 +131,7 @@ export interface PanelAdapter extends IExternalPanelAdapter {
 
 const TRANSIENT_STATUSES = new Set([502, 503, 504]);
 const RETRY_DELAYS_MS = [2000, 4000, 8000];
+const panelJwtTokenCache = new Map<string, { token: string; expiresAtMs: number }>();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -510,13 +518,111 @@ async function fetchWithBackoff(url: string, init: RequestInit): Promise<Respons
   throw lastError instanceof Error ? lastError : new Error('Erro de rede após tentativas com backoff.');
 }
 
+async function authenticatePanelJwtToken(params: {
+  server: ServerRecord;
+  baseUrl: string;
+  username: string;
+  password: string;
+  forceRefresh?: boolean;
+}): Promise<string | null> {
+  const { server, baseUrl, username, password, forceRefresh } = params;
+  if (!username || !password) return null;
+
+  if (!forceRefresh) {
+    const cached = panelJwtTokenCache.get(server.id);
+    if (cached && cached.expiresAtMs > Date.now()) {
+      return cached.token;
+    }
+  } else {
+    panelJwtTokenCache.delete(server.id);
+  }
+
+  const customLoginUrl = server.rpaConfig?.loginUrl?.trim()
+    ? resolveCandidateEndpoint(baseUrl, server.rpaConfig.loginUrl.trim())
+    : null;
+
+  const loginUrls = Array.from(
+    new Set(
+      [
+        customLoginUrl,
+        `${baseUrl}/api/auth/login`,
+        `${baseUrl}/api/login`,
+        `${baseUrl}/auth/login`,
+        `${baseUrl}/login`,
+        `${baseUrl}/?action=login`,
+      ].filter((u): u is string => Boolean(u)),
+    ),
+  );
+
+  for (const candidateUrl of loginUrls) {
+    const check = await validatePublicHttpsUrl(candidateUrl);
+    if (!check.valid || !check.normalizedUrl) continue;
+
+    const headers: Record<string, string> = {
+      Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+      'Content-Type': 'application/json',
+      'User-Agent': 'PainelSync-Adapter/2.0',
+    };
+
+    try {
+      const response = await fetch(check.normalizedUrl, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(6500),
+        headers,
+        body: JSON.stringify({
+          email: username,
+          username,
+          user: username,
+          login: username,
+          password,
+          senha: password,
+        }),
+      });
+      const rawText = await response.text();
+      let json: unknown = null;
+      try {
+        json = JSON.parse(rawText);
+      } catch {
+        json = null;
+      }
+
+      if (response.ok) {
+        const token = extractTokenFromLoginResponse(json, response.headers);
+        if (token) {
+          panelJwtTokenCache.set(server.id, {
+            token,
+            expiresAtMs: Date.now() + 15 * 60 * 1000,
+          });
+          return token;
+        }
+      } else if (response.status !== 404 && response.status !== 405) {
+        logExternalPanelHttpError({
+          scope: 'PanelAdapter',
+          serverName: server.name,
+          method: 'POST',
+          url: check.normalizedUrl,
+          headers,
+          status: response.status,
+          responseBody: rawText,
+          note: 'Falha ao autenticar usuário/senha para obter JWT/Token',
+        });
+      }
+    } catch {
+      // try next candidate login endpoint
+    }
+  }
+
+  return null;
+}
+
 async function performManagerRequest(
   server: ServerRecord,
   actionCandidates: string[],
   extraParams: Record<string, string | number> = {},
   preferredMethod: 'POST' | 'GET' = 'POST',
 ): Promise<PanelCallResult> {
-  const ssrf = await validatePublicHttpsUrl(server.url);
+  const ssrf = await validatePublicHttpsUrl(String(server.url || '').trim());
   if (!ssrf.valid || !ssrf.normalizedUrl) {
     return {
       ok: false,
@@ -525,10 +631,23 @@ async function performManagerRequest(
     };
   }
 
-  const baseUrl = ssrf.normalizedUrl.replace(/\/$/, '');
-  const apiKey = decryptSecret(server.credentials.apiKeyEnc);
-  const username = decryptSecret(server.credentials.usernameEnc);
-  const password = decryptSecret(server.credentials.passwordEnc);
+  const baseUrl = ssrf.normalizedUrl.trim().replace(/\/$/, '');
+  const apiKey = normalizeTokenValue(decryptSecret(server.credentials.apiKeyEnc));
+  const username = decryptSecret(server.credentials.usernameEnc).trim();
+  const password = decryptSecret(server.credentials.passwordEnc).trim();
+
+  let activeToken = apiKey;
+  let jwtLoginAttempted = false;
+  if (!activeToken && username && password) {
+    jwtLoginAttempted = true;
+    const jwt = await authenticatePanelJwtToken({
+      server,
+      baseUrl,
+      username,
+      password,
+    });
+    if (jwt) activeToken = jwt;
+  }
 
   let lastResult: PanelCallResult = {
     ok: false,
@@ -546,7 +665,7 @@ async function performManagerRequest(
     let moveToNextAction = false;
 
     for (const method of methodsToTry) {
-      let urlObj: URL;
+      let baseTargetUrl: URL;
       if (isRestPath) {
         const replacedPath = action
           .replace(/\{id\}/gi, encodeURIComponent(String(extraParams.id ?? extraParams.client_id ?? '')))
@@ -568,54 +687,60 @@ async function performManagerRequest(
           moveToNextAction = true;
           break;
         }
-        urlObj = new URL(pathSsrf.normalizedUrl);
+        baseTargetUrl = new URL(pathSsrf.normalizedUrl);
       } else {
-        urlObj = new URL(baseUrl);
-        urlObj.searchParams.set('action', action);
+        baseTargetUrl = new URL(baseUrl);
+        baseTargetUrl.searchParams.set('action', action);
       }
 
-      if (apiKey) {
-        urlObj.searchParams.set('key', apiKey);
-      }
-      if (method === 'GET') {
-        if (username) urlObj.searchParams.set('username', username);
-        if (password) urlObj.searchParams.set('password', password);
-        for (const [k, v] of Object.entries(extraParams)) {
-          urlObj.searchParams.set(k, String(v));
+      const executeSingleRequest = async (tokenForCall: string) => {
+        const urlObj = new URL(baseTargetUrl.toString());
+        if (tokenForCall && !isRestPath) {
+          urlObj.searchParams.set('key', tokenForCall);
         }
-      }
+        if (method === 'GET') {
+          if (!isRestPath && username) urlObj.searchParams.set('username', username);
+          if (!isRestPath && password) urlObj.searchParams.set('password', password);
+          for (const [k, v] of Object.entries(extraParams)) {
+            urlObj.searchParams.set(k, String(v));
+          }
+        }
 
-      const headers: Record<string, string> = {
-        Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
-        'User-Agent': 'PainelSync-Adapter/2.0',
-      };
-      if (apiKey) {
-        headers.Authorization = `Bearer ${apiKey}`;
-        headers['X-API-Key'] = apiKey;
-        headers['X-Panel-Key'] = apiKey;
-      }
+        const headers: Record<string, string> = {
+          Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+          'User-Agent': 'PainelSync-Adapter/2.0',
+        };
+        if (tokenForCall) {
+          headers.Authorization = `Bearer ${tokenForCall}`;
+          headers['X-API-Key'] = tokenForCall;
+          headers['X-Panel-Key'] = tokenForCall;
+          headers['x-access-token'] = tokenForCall;
+        }
+        if (method === 'POST') {
+          headers['Content-Type'] = 'application/json';
+        }
 
-      const fetchInit: RequestInit = {
-        method,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(6500),
-        headers: method === 'POST' ? { ...headers, 'Content-Type': 'application/json' } : headers,
-      };
+        const fetchInit: RequestInit = {
+          method,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(6500),
+          headers,
+        };
 
-      if (method === 'POST') {
-        fetchInit.body = JSON.stringify({
-          action,
-          key: apiKey || undefined,
-          api_key: apiKey || undefined,
-          panel_key: apiKey || undefined,
-          username: username || undefined,
-          password: password || undefined,
-          ...extraParams,
-        });
-      }
+        if (method === 'POST') {
+          fetchInit.body = JSON.stringify({
+            ...(isRestPath ? {} : { action }),
+            key: tokenForCall || undefined,
+            api_key: tokenForCall || undefined,
+            panel_key: tokenForCall || undefined,
+            username: username || undefined,
+            password: password || undefined,
+            ...extraParams,
+          });
+        }
 
-      try {
-        const response = await fetchWithBackoff(urlObj.toString(), fetchInit);
+        const targetUrlStr = urlObj.toString();
+        const response = await fetchWithBackoff(targetUrlStr, fetchInit);
         const contentType = response.headers.get('content-type') || '';
         const rawText = await response.text();
         let json: unknown = null;
@@ -630,73 +755,147 @@ async function performManagerRequest(
             json = null;
           }
         }
+        return { response, targetUrlStr, headers, rawText, json };
+      };
 
-        const jsonObj =
-          json && typeof json === 'object' && !Array.isArray(json)
-            ? (json as Record<string, unknown>)
-            : null;
-        const explicitSuccess = jsonObj?.success;
-        const errCode = typeof jsonObj?.error === 'string' ? jsonObj.error : '';
-        const msg = extractMessageFromJson(json) || `HTTP ${response.status}`;
+      try {
+        let callRes = await executeSingleRequest(activeToken);
+
+        const parseMeta = (resObj: typeof callRes) => {
+          const jsonObj =
+            resObj.json && typeof resObj.json === 'object' && !Array.isArray(resObj.json)
+              ? (resObj.json as Record<string, unknown>)
+              : null;
+          const explicitSuccess = jsonObj?.success;
+          const errCode = typeof jsonObj?.error === 'string' ? jsonObj.error : '';
+          const msg = extractMessageFromJson(resObj.json) || `HTTP ${resObj.response.status}`;
+          return { jsonObj, explicitSuccess, errCode, msg };
+        };
+
+        let meta = parseMeta(callRes);
+
+        const isAuthFailure =
+          callRes.response.status === 401 ||
+          callRes.response.status === 403 ||
+          meta.errCode === 'missing_key' ||
+          meta.errCode === 'invalid_key';
+
+        if (isAuthFailure) {
+          logExternalPanelHttpError({
+            scope: 'PanelAdapter',
+            serverName: server.name,
+            method,
+            url: callRes.targetUrlStr,
+            headers: callRes.headers,
+            status: callRes.response.status,
+            responseBody: callRes.rawText,
+            note: 'Erro 401/403 ao autenticar no painel externo',
+          });
+
+          if (!jwtLoginAttempted && username && password) {
+            jwtLoginAttempted = true;
+            const freshToken = await authenticatePanelJwtToken({
+              server,
+              baseUrl,
+              username,
+              password,
+              forceRefresh: true,
+            });
+            if (freshToken) {
+              activeToken = freshToken;
+              callRes = await executeSingleRequest(activeToken);
+              meta = parseMeta(callRes);
+              if (
+                callRes.response.status === 401 ||
+                callRes.response.status === 403 ||
+                meta.errCode === 'missing_key' ||
+                meta.errCode === 'invalid_key'
+              ) {
+                logExternalPanelHttpError({
+                  scope: 'PanelAdapter',
+                  serverName: server.name,
+                  method,
+                  url: callRes.targetUrlStr,
+                  headers: callRes.headers,
+                  status: callRes.response.status,
+                  responseBody: callRes.rawText,
+                  note: 'Permaneceu 401/403 mesmo após login JWT com usuário/senha',
+                });
+              }
+            }
+          }
+        }
 
         if (
-          response.status === 401 ||
-          response.status === 403 ||
-          errCode === 'missing_key' ||
-          errCode === 'invalid_key'
+          callRes.response.status === 401 ||
+          callRes.response.status === 403 ||
+          meta.errCode === 'missing_key' ||
+          meta.errCode === 'invalid_key'
         ) {
           return {
             ok: false,
-            httpStatus: response.status,
+            httpStatus: callRes.response.status,
             actionUsed: action,
-            message: `Falha de autenticação no painel externo (${msg}). Verifique a API Key / Chave Pessoal e o usuário/senha.`,
-            raw: json ?? rawText.slice(0, 400),
+            message: `Falha de autenticação no painel externo (${meta.msg}). Verifique a API Key / Chave Pessoal e o usuário/senha.`,
+            raw: callRes.json ?? callRes.rawText.slice(0, 400),
           };
         }
 
-        if (response.status === 405) {
+        if (callRes.response.status === 405) {
           continue;
         }
 
+        if (!callRes.response.ok) {
+          logExternalPanelHttpError({
+            scope: 'PanelAdapter',
+            serverName: server.name,
+            method,
+            url: callRes.targetUrlStr,
+            headers: callRes.headers,
+            status: callRes.response.status,
+            responseBody: callRes.rawText,
+          });
+        }
+
         if (
-          (response.status === 400 || response.status === 404) &&
-          (errCode === 'invalid_action' ||
-            errCode === 'unknown_action' ||
-            errCode === 'action_not_found' ||
-            msg.toLowerCase().includes('desconhecida') ||
-            msg.toLowerCase().includes('unknown action'))
+          (callRes.response.status === 400 || callRes.response.status === 404) &&
+          (meta.errCode === 'invalid_action' ||
+            meta.errCode === 'unknown_action' ||
+            meta.errCode === 'action_not_found' ||
+            meta.msg.toLowerCase().includes('desconhecida') ||
+            meta.msg.toLowerCase().includes('unknown action'))
         ) {
           lastResult = {
             ok: false,
-            httpStatus: response.status,
+            httpStatus: callRes.response.status,
             actionUsed: action,
-            message: `${msg} (action=${action})`,
-            raw: json ?? rawText.slice(0, 400),
+            message: `${meta.msg} (action=${action})`,
+            raw: callRes.json ?? callRes.rawText.slice(0, 400),
           };
           moveToNextAction = true;
           break;
         }
 
-        if (response.ok && explicitSuccess !== false) {
-          const credits = extractCreditsFromJson(json);
-          const dataSub = jsonObj?.data as Record<string, unknown> | undefined;
+        if (callRes.response.ok && meta.explicitSuccess !== false) {
+          const credits = extractCreditsFromJson(callRes.json);
+          const dataSub = meta.jsonObj?.data as Record<string, unknown> | undefined;
           const testUser =
-            typeof jsonObj?.username === 'string'
-              ? jsonObj.username
+            typeof meta.jsonObj?.username === 'string'
+              ? meta.jsonObj.username
               : typeof dataSub?.username === 'string'
                 ? dataSub.username
                 : undefined;
           const testPass =
-            typeof jsonObj?.password === 'string'
-              ? jsonObj.password
+            typeof meta.jsonObj?.password === 'string'
+              ? meta.jsonObj.password
               : typeof dataSub?.password === 'string'
                 ? dataSub.password
                 : undefined;
           const rawExpiry =
-            jsonObj?.expiresAt ??
-            jsonObj?.expires_at ??
-            jsonObj?.exp_date ??
-            jsonObj?.vencimento ??
+            meta.jsonObj?.expiresAt ??
+            meta.jsonObj?.expires_at ??
+            meta.jsonObj?.exp_date ??
+            meta.jsonObj?.vencimento ??
             dataSub?.expiresAt ??
             dataSub?.expires_at ??
             dataSub?.exp_date ??
@@ -705,29 +904,35 @@ async function performManagerRequest(
 
           return {
             ok: true,
-            httpStatus: response.status,
+            httpStatus: callRes.response.status,
             actionUsed: action,
             creditsRemaining: credits,
             username: testUser,
             password: testPass,
             newExpiresAt,
             message:
-              msg !== `HTTP ${response.status}`
-                ? msg
-                : `Ação "${action}" executada (HTTP ${response.status}).`,
-            raw: json ?? rawText.slice(0, 400),
+              meta.msg !== `HTTP ${callRes.response.status}`
+                ? meta.msg
+                : `Ação "${action}" executada (HTTP ${callRes.response.status}).`,
+            raw: callRes.json ?? callRes.rawText.slice(0, 400),
           };
         }
 
         lastResult = {
           ok: false,
-          httpStatus: response.status,
+          httpStatus: callRes.response.status,
           actionUsed: action,
-          message: msg,
-          raw: json ?? rawText.slice(0, 400),
+          message: meta.msg,
+          raw: callRes.json ?? callRes.rawText.slice(0, 400),
         };
         break;
       } catch (err) {
+        console.error('[PanelAdapter][Network Exception]', {
+          server: server.name,
+          method,
+          url: maskUrlForDiagnostic(baseTargetUrl.toString()),
+          error: err instanceof Error ? err.message : String(err),
+        });
         lastResult = {
           ok: false,
           httpStatus: null,
@@ -768,6 +973,10 @@ class RestApiPanelAdapter implements PanelAdapter {
           'user_info',
           'status',
           'ping',
+          '/api/me',
+          '/api/profile',
+          '/api/balance',
+          '/api/dashboard/kpis',
         ],
         {},
         'GET',
@@ -896,6 +1105,8 @@ class RestApiPanelAdapter implements PanelAdapter {
         'plans',
         'packages',
         'bouquets',
+        '/api/plans',
+        '/api/packages',
       ],
       {},
       'GET',
@@ -929,6 +1140,8 @@ class RestApiPanelAdapter implements PanelAdapter {
           'customers',
           'users',
           'lines',
+          '/api/customers',
+          '/api/clients',
         ];
     const offset = (params.page - 1) * params.limit;
     const res = await performManagerRequest(
@@ -1326,12 +1539,12 @@ export function getExternalPanelAdapter(server: ServerRecord): IExternalPanelAda
 export async function resolveServerIntegrationMode(
   server: ServerRecord,
 ): Promise<ServerRecord['integrationMode']> {
-  const apiKey = decryptSecret(server.credentials.apiKeyEnc);
+  const apiKey = normalizeTokenValue(decryptSecret(server.credentials.apiKeyEnc));
   if (apiKey) return 'REST_API';
   if (server.integrationMode === 'CUSTOM_WEBHOOK') return 'CUSTOM_WEBHOOK';
 
   try {
-    const probe = await probeServerUrl(server.url);
+    const probe = await probeServerUrl(String(server.url || '').trim());
     if (probe.detectedMode === 'REST_API' && probe.confidence === 'HIGH') {
       server.integrationMode = 'REST_API';
       return 'REST_API';

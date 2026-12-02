@@ -60,6 +60,8 @@ export interface LightweightRpaDiagnosticInfo {
   clientsTargetUrl: string;
   configTargetUrl: string;
   visibleText: string;
+  clientsHtmlPreview?: string;
+  configHtmlPreview?: string;
   capturedTokenMasked?: string | null;
   cookiesObtained?: string[];
   csrfToken?: string | null;
@@ -565,6 +567,50 @@ function extractVisibleTextSummary(html: string): string {
     return $('body').text().replace(/\s+/g, ' ').trim().slice(0, 1000);
   } catch {
     return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1000);
+  }
+}
+
+export function extractTableAndScriptPreview(rawContent: string, maxChars = 3000): string {
+  if (!rawContent || typeof rawContent !== 'string') return '';
+  const trimmed = rawContent.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return trimmed.slice(0, maxChars);
+  }
+  try {
+    const $ = cheerio.load(trimmed);
+    const extracted: string[] = [];
+
+    // Extrair tabelas encontradas
+    $('table').each((i, el) => {
+      const html = $.html(el);
+      if (html) {
+        extracted.push(`<!-- [TABLE ${i + 1}] -->\n${html.trim()}`);
+      }
+    });
+
+    // Extrair scripts encontrados (arquivos externos e inline)
+    $('script').each((i, el) => {
+      const src = $(el).attr('src');
+      const inner = $(el).html()?.trim();
+      const type = $(el).attr('type') || '';
+      const id = $(el).attr('id') || '';
+      if (src) {
+        extracted.push(`<script src="${src}"${type ? ` type="${type}"` : ''}></script>`);
+      }
+      if (inner) {
+        extracted.push(
+          `<script${id ? ` id="${id}"` : ''}${type ? ` type="${type}"` : ''}>\n${inner}\n</script>`,
+        );
+      }
+    });
+
+    if (extracted.length > 0) {
+      return extracted.join('\n\n').slice(0, maxChars);
+    }
+
+    return trimmed.slice(0, maxChars);
+  } catch {
+    return trimmed.slice(0, maxChars);
   }
 }
 
@@ -1164,297 +1210,129 @@ async function executeLightweightHttpInspection(
   };
 
   // ========================================================================
-  // Passo B: Descoberta Automática das Rotas Internas da SPA via bundle JS
+  // Executar APENAS as 2 requisições pós-login (/iptv/clients e /store/config)
+  // Sem loop de testes em /api/*, /api.php ou /manager-api
   // ========================================================================
-  let spaHtml = authRes.lastHtml || '';
-  if (!spaHtml.includes('<script') && !spaHtml.includes('/assets/')) {
-    try {
-      const pageProbe = await fetchHttpWithSession(
-        clientsTargetUrl,
-        {
-          method: 'GET',
-          headers: { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' },
-        },
-        session,
-        3,
-        server,
-      );
-      if (
-        pageProbe.bodyText &&
-        (pageProbe.bodyText.includes('<script') || pageProbe.bodyText.includes('/assets/'))
-      ) {
-        spaHtml = pageProbe.bodyText;
-      } else {
-        const baseProbe = await fetchHttpWithSession(
-          baseUrl,
-          {
-            method: 'GET',
-            headers: { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' },
-          },
-          session,
-          3,
-          server,
-        );
-        if (
-          baseProbe.bodyText &&
-          (baseProbe.bodyText.includes('<script') || baseProbe.bodyText.includes('/assets/'))
-        ) {
-          spaHtml = baseProbe.bodyText;
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  const discoveredEndpointsFromJs: string[] = [];
-  const scriptUrls = extractScriptUrlsFromHtml(spaHtml, baseUrl);
-  for (const scriptUrl of scriptUrls.slice(0, 3)) {
-    try {
-      const checkSsrf = await validatePublicHttpsUrl(scriptUrl);
-      if (!checkSsrf.valid) continue;
-      const scriptOrigin = new URL(scriptUrl).origin;
-      const baseOrigin = new URL(baseUrl).origin;
-      if (scriptOrigin !== baseOrigin) continue;
-
-      const scriptStep = await fetchHttpWithSession(
-        scriptUrl,
-        { method: 'GET', headers: { Accept: '*/*' } },
-        session,
-        3,
-        server,
-      );
-      if (scriptStep.response.ok && scriptStep.bodyText) {
-        const endpoints = extractApiEndpointsFromJs(scriptStep.bodyText);
-        for (const ep of endpoints) {
-          if (!discoveredEndpointsFromJs.includes(ep)) {
-            discoveredEndpointsFromJs.push(ep);
-          }
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-  session.discoveredJsEndpoints = discoveredEndpointsFromJs;
+  const clientsRes = await probeEndpoint(clientsTargetUrl);
+  const configRes = await probeEndpoint(configTargetUrl);
 
   // ========================================================================
-  // Passo C: Consulta Autenticada de Planos e Configurações
+  // Extrair qualquer <table> ou <script> encontrado nessas duas respostas
+  // Preview limitado a até 3.000 caracteres
   // ========================================================================
-  let bestPlans: ParsedExternalPlan[] = [];
-  let plansRawSample: unknown = null;
-  let configHtml = '';
-
-  const jsPlanCandidates = discoveredEndpointsFromJs
-    .filter((ep) => /(package|plan|store|config|bouquet)/i.test(ep))
-    .map((ep) => resolveCandidateEndpoint(baseUrl, ep));
-
-  const planCandidateUrls = Array.from(
-    new Set([
-      `${baseUrl}/manager-api?action=packages`,
-      `${baseUrl}/manager-api?action=config`,
-      `${baseUrl}/manager-api?action=plans`,
-      ...jsPlanCandidates,
-      ...deriveInternalRouteApiCandidates(baseUrl, configPath),
-      ...(server.customActions?.plans
-        ? [resolveCandidateEndpoint(baseUrl, server.customActions.plans)]
-        : []),
-      `${baseUrl}/api/store/config`,
-      `${baseUrl}/api/packages`,
-      `${baseUrl}/api/plans`,
-      `${baseUrl}/api/bouquets`,
-      `${baseUrl}/api.php?action=packages`,
-    ]),
-  );
-
-  for (const url of planCandidateUrls) {
-    const res = await probeEndpoint(url);
-    if (!res || !res.status || res.status < 200 || res.status >= 300) continue;
-    if (res.json !== null) {
-      const parsedPlans = parsePlans(res.json);
-      if (parsedPlans.length > 0) {
-        bestPlans = parsedPlans;
-        plansRawSample = {
-          endpoint: maskUrlForDiagnostic(res.url),
-          httpStatus: res.status,
-          payload: scrubPayloadForDiagnostic(res.json),
-        };
-        break;
-      }
-      if (!plansRawSample && res.url.includes(configPath)) {
-        plansRawSample = {
-          endpoint: maskUrlForDiagnostic(res.url),
-          httpStatus: res.status,
-          payload: scrubPayloadForDiagnostic(res.json),
-        };
-      }
-    } else if (res.bodyText) {
-      if (!configHtml) configHtml = res.bodyText;
-      const htmlPlans = parseHtmlPlans(res.bodyText);
-      if (htmlPlans.length > 0) {
-        bestPlans = htmlPlans;
-        plansRawSample = {
-          endpoint: maskUrlForDiagnostic(res.url),
-          source: 'HTML_TABLE',
-          plansSample: htmlPlans.slice(0, 5),
-        };
-        break;
-      }
-    }
-  }
+  const clientsHtmlPreview = extractTableAndScriptPreview(clientsRes?.bodyText || '');
+  const configHtmlPreview = extractTableAndScriptPreview(configRes?.bodyText || '');
 
   // ========================================================================
-  // Passo C: Consulta Autenticada de Clientes (Linhas)
+  // Parse de Clientes a partir da resposta de clientsTargetUrl
   // ========================================================================
   let bestCustomers: ParsedExternalCustomer[] = [];
   let bestDetectedFields: string[] = [];
-  let clientsRawSample: unknown = null;
-  let currentUrl = clientsTargetUrl;
-  let lastClientsStatus: number | null = authRes.httpStatus;
-  let lastClientsBody = authRes.lastHtml || '';
+  let currentUrl = clientsRes?.url || clientsTargetUrl;
+  let lastClientsStatus: number | null = clientsRes?.status ?? authRes.httpStatus;
+  let lastClientsBody = clientsRes?.bodyText || '';
 
-  const jsClientCandidates = discoveredEndpointsFromJs
-    .filter((ep) => /(client|iptv|line|user)/i.test(ep))
-    .map((ep) => resolveCandidateEndpoint(baseUrl, ep));
-
-  const clientCandidateUrls = Array.from(
-    new Set([
-      `${baseUrl}/manager-api?action=lines`,
-      `${baseUrl}/manager-api?action=clients`,
-      ...jsClientCandidates,
-      ...deriveInternalRouteApiCandidates(baseUrl, clientsPath),
-      ...(server.rpaConfig?.clientsPageUrl
-        ? [resolveCandidateEndpoint(baseUrl, server.rpaConfig.clientsPageUrl)]
-        : []),
-      ...(server.customActions?.clients
-        ? [resolveCandidateEndpoint(baseUrl, server.customActions.clients)]
-        : []),
-      `${baseUrl}/api/iptv/clients`,
-      `${baseUrl}/api/clients`,
-      `${baseUrl}/api/v1/iptv/clients`,
-      `${baseUrl}/api/lines`,
-      `${baseUrl}/api/users`,
-      `${baseUrl}/api/customers`,
-      `${baseUrl}/api.php?action=lines`,
-      `${baseUrl}/api.php?action=users`,
-    ]),
-  );
-
-  for (const url of clientCandidateUrls) {
-    const res = await probeEndpoint(url);
-    if (!res) continue;
-    currentUrl = res.url;
-    lastClientsStatus = res.status;
-    if (res.bodyText) lastClientsBody = res.bodyText;
-    if (!res.status || res.status < 200 || res.status >= 300) continue;
-
-    if (res.json !== null) {
-      const parsed = parseCustomersWithMapping(res.json, server.fieldMapping);
-      if (parsed.customers.length > 0) {
-        bestCustomers = parsed.customers;
-        bestDetectedFields = parsed.detectedFields;
-        clientsRawSample = {
-          endpoint: maskUrlForDiagnostic(res.url),
-          httpStatus: res.status,
-          payload: scrubPayloadForDiagnostic(res.json),
-        };
-        break;
-      }
-      if (!clientsRawSample) {
-        clientsRawSample = {
-          endpoint: maskUrlForDiagnostic(res.url),
-          httpStatus: res.status,
-          payload: scrubPayloadForDiagnostic(res.json),
-        };
-      }
-    } else if (res.bodyText) {
-      const htmlParsed = parseHtmlCustomers(res.bodyText);
+  if (clientsRes) {
+    if (clientsRes.json !== null) {
+      const parsed = parseCustomersWithMapping(clientsRes.json, server.fieldMapping);
+      bestCustomers = parsed.customers;
+      bestDetectedFields = parsed.detectedFields;
+    } else if (clientsRes.bodyText) {
+      const htmlParsed = parseHtmlCustomers(clientsRes.bodyText);
       if (htmlParsed.customers.length > 0) {
         bestCustomers = htmlParsed.customers;
         bestDetectedFields = htmlParsed.detectedFields;
-        clientsRawSample = {
-          endpoint: maskUrlForDiagnostic(res.url),
-          source: 'HTML_TABLE',
-          rowsSample: htmlParsed.customers.slice(0, 5),
-        };
-        break;
+      } else {
+        for (const embedded of extractEmbeddedSpaJson(clientsRes.bodyText)) {
+          const parsed = parseCustomersWithMapping(embedded, server.fieldMapping);
+          if (parsed.customers.length > 0) {
+            bestCustomers = parsed.customers;
+            bestDetectedFields = parsed.detectedFields;
+            break;
+          }
+        }
       }
     }
   }
 
   // ========================================================================
-  // Passo C: Consulta Autenticada de Créditos e Saldo
+  // Parse de Planos a partir da resposta de configTargetUrl
+  // ========================================================================
+  let bestPlans: ParsedExternalPlan[] = [];
+  let configHtml = configRes?.bodyText || '';
+
+  if (configRes) {
+    if (configRes.json !== null) {
+      bestPlans = parsePlans(configRes.json);
+    } else if (configRes.bodyText) {
+      const htmlPlans = parseHtmlPlans(configRes.bodyText);
+      if (htmlPlans.length > 0) {
+        bestPlans = htmlPlans;
+      } else {
+        for (const embedded of extractEmbeddedSpaJson(configRes.bodyText)) {
+          const plans = parsePlans(embedded);
+          if (plans.length > 0) {
+            bestPlans = plans;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // ========================================================================
+  // Leitura de Créditos / Saldo dos dados capturados
   // ========================================================================
   let creditInfo = extractExactCreditsFromPayloads(capturedJsonPayloads, htmlSnapshots);
-  if (creditInfo.credits === undefined) {
-    const jsProfileCandidates = discoveredEndpointsFromJs
-      .filter((ep) => /(user_info|profile|me|credit|balance|saldo|dashboard|kpis)/i.test(ep))
-      .map((ep) => resolveCandidateEndpoint(baseUrl, ep));
-
-    const profileCandidates = Array.from(
-      new Set(
-        [
-          `${baseUrl}/manager-api?action=user_info`,
-          `${baseUrl}/manager-api?action=me`,
-          ...jsProfileCandidates,
-          server.customActions?.info
-            ? resolveCandidateEndpoint(baseUrl, server.customActions.info)
-            : null,
-          `${baseUrl}/api/user`,
-          `${baseUrl}/api/me`,
-          `${baseUrl}/api/profile`,
-          `${baseUrl}/api/auth/me`,
-          `${baseUrl}/api/user_info`,
-          `${baseUrl}/api/dashboard`,
-          `${baseUrl}/api/dashboard/kpis`,
-          `${baseUrl}/api.php?action=user_info`,
-        ].filter((u): u is string => Boolean(u)),
-      ),
+  if (creditInfo.credits === undefined && (clientsRes?.bodyText || configRes?.bodyText)) {
+    const fallbackCredits = extractExactCreditsFromPayloads(
+      [],
+      [clientsRes?.bodyText || '', configRes?.bodyText || ''],
     );
-    for (const url of profileCandidates) {
-      if (probedUrlSet.has(maskUrlForDiagnostic(url))) continue;
-      const res = await probeEndpoint(url);
-      if (res && res.status && res.status >= 200 && res.status < 300) {
-        creditInfo = extractExactCreditsFromPayloads(capturedJsonPayloads, htmlSnapshots);
-        if (creditInfo.credits !== undefined) break;
+    if (fallbackCredits.credits !== undefined) {
+      creditInfo.credits = fallbackCredits.credits;
+      creditInfo.source = fallbackCredits.source;
+    }
+  }
+
+  // Extrair endpoints encontrados nos scripts (apenas leitura nos previews, sem chamadas)
+  const discoveredEndpointsFromJs: string[] = [];
+  for (const snippet of [clientsHtmlPreview, configHtmlPreview, authRes.lastHtml || '']) {
+    for (const ep of extractApiEndpointsFromJs(snippet)) {
+      if (!discoveredEndpointsFromJs.includes(ep)) {
+        discoveredEndpointsFromJs.push(ep);
       }
     }
   }
+  session.discoveredJsEndpoints = discoveredEndpointsFromJs;
 
   const visibleText = extractVisibleTextSummary(lastClientsBody || configHtml);
   const interceptedApiUrls = Array.from(probedUrlSet);
   const cookiesObtained = await getCookiesSummaryForDiagnostic(session.jar, baseUrl);
 
-  // ========================================================================
-  // Passo D: Diagnóstico Transparente
-  // ========================================================================
-  if (!clientsRawSample) {
-    clientsRawSample = {
-      endpoint: currentUrl,
-      targetUrl: clientsTargetUrl,
-      httpStatus: lastClientsStatus,
-      visibleTextPreview: visibleText.slice(0, 500),
-      extractedJsEndpoints: discoveredEndpointsFromJs.filter((ep) =>
-        /(client|iptv|line|user)/i.test(ep),
-      ),
-      testedEndpointsSummary: testedEndpointsSummary.filter((s) =>
-        /(client|iptv|line|user)/i.test(s.url),
-      ),
-      interceptedApiUrls,
-    };
-  }
-  if (!plansRawSample) {
-    plansRawSample = {
-      endpoint: configTargetUrl,
-      extractedJsEndpoints: discoveredEndpointsFromJs.filter((ep) =>
-        /(package|plan|store|config|bouquet)/i.test(ep),
-      ),
-      testedEndpointsSummary: testedEndpointsSummary.filter((s) =>
-        /(package|plan|store|config|bouquet)/i.test(s.url),
-      ),
-      interceptedApiUrls,
-    };
-  }
+  const clientsRawSample = {
+    endpoint: maskUrlForDiagnostic(currentUrl),
+    targetUrl: clientsTargetUrl,
+    httpStatus: lastClientsStatus,
+    clientsHtmlPreview,
+    payload: clientsRes?.json ? scrubPayloadForDiagnostic(clientsRes.json) : undefined,
+    customersFound: bestCustomers.length,
+    sample: bestCustomers.slice(0, 5),
+    testedEndpointsSummary: testedEndpointsSummary.filter((s) => s.url === clientsTargetUrl),
+    interceptedApiUrls,
+  };
+
+  const plansRawSample = {
+    endpoint: maskUrlForDiagnostic(configRes?.url || configTargetUrl),
+    targetUrl: configTargetUrl,
+    httpStatus: configRes?.status ?? null,
+    configHtmlPreview,
+    payload: configRes?.json ? scrubPayloadForDiagnostic(configRes.json) : undefined,
+    plansFound: bestPlans.length,
+    sample: bestPlans.slice(0, 5),
+    testedEndpointsSummary: testedEndpointsSummary.filter((s) => s.url === configTargetUrl),
+    interceptedApiUrls,
+  };
 
   const serializedCookies =
     (await session.jar.getCookieString(currentUrl)) || (await session.jar.getCookieString(baseUrl));
@@ -1492,6 +1370,8 @@ async function executeLightweightHttpInspection(
       clientsTargetUrl,
       configTargetUrl,
       visibleText,
+      clientsHtmlPreview,
+      configHtmlPreview,
       capturedTokenMasked: maskSecretForDiagnostic(session.bearerToken) || null,
       cookiesObtained,
       csrfToken: session.csrfToken ? maskSecretForDiagnostic(session.csrfToken) : null,

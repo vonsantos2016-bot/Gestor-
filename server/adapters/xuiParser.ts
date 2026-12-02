@@ -300,7 +300,7 @@ export function extractCreditsFromHtml(html: string): number | undefined {
     for (let i = 0; i < headerNodes.length; i += 1) {
       const text = $(headerNodes[i]).text().replace(/\s+/g, ' ').trim();
       const afterLabel = text.match(
-        /^(?:cr[eé]ditos?|credits?|saldo|balance)\s*[:\-]?\s*(?:R\$\s*)?([0-9]+(?:[.,][0-9]+)?)$/i,
+        /^(?:cr[eé]ditos?|credits?|saldo|balance)\s*[:\-]?\s*(?:R\$\s*)?([0-9]+(?:[.,][0-9]+)?)(?:\s*(?:cr[eé]ditos?|credits?))?$/i,
       );
       if (afterLabel) {
         const parsed = parseNumericCredit(afterLabel[1]);
@@ -845,7 +845,7 @@ export function parseHtmlPlans(html: string): ParsedExternalPlan[] {
     if (!looksLikePackageTable && headerCells.length > 0) return;
 
     const colId = headerCells.findIndex((h) => /^id$|package.?id|bouquet.?id/i.test(h));
-    const colName = headerCells.findIndex((h) => /name|nome|package|bouquet|t[ií]tulo/i.test(h));
+    const colName = headerCells.findIndex((h) => /name|nome|package|pacote|plano|plan|bouquet|t[ií]tulo/i.test(h));
     const colPrice = headerCells.findIndex((h) => /credit|cr[eé]dit|price|pre[cç]o|valor/i.test(h));
     const colDays = headerCells.findIndex((h) => /dur|day|dia/i.test(h));
 

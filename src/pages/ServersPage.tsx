@@ -424,6 +424,32 @@ export function ServersPage({ onNotify }: ServersPageProps) {
                       />
                     </div>
                   )}
+                  {typeof infoObj?.clientsHtmlPreview === 'string' && infoObj.clientsHtmlPreview && (
+                    <div className="p-3 bg-slate-900 border border-slate-800 rounded-lg">
+                      <p className="text-[11px] font-semibold text-emerald-400 mb-1 flex items-center justify-between">
+                        <span>Preview HTML/Scripts (/iptv/clients):</span>
+                        <span className="text-[10px] text-slate-400 font-normal">
+                          {infoObj.clientsHtmlPreview.length} caracteres
+                        </span>
+                      </p>
+                      <pre className="p-2 bg-slate-950 text-slate-200 rounded font-mono text-[11px] overflow-x-auto max-h-60 overflow-y-auto whitespace-pre-wrap">
+                        {infoObj.clientsHtmlPreview}
+                      </pre>
+                    </div>
+                  )}
+                  {typeof infoObj?.configHtmlPreview === 'string' && infoObj.configHtmlPreview && (
+                    <div className="p-3 bg-slate-900 border border-slate-800 rounded-lg">
+                      <p className="text-[11px] font-semibold text-amber-400 mb-1 flex items-center justify-between">
+                        <span>Preview HTML/Scripts (/store/config):</span>
+                        <span className="text-[10px] text-slate-400 font-normal">
+                          {infoObj.configHtmlPreview.length} caracteres
+                        </span>
+                      </p>
+                      <pre className="p-2 bg-slate-950 text-slate-200 rounded font-mono text-[11px] overflow-x-auto max-h-60 overflow-y-auto whitespace-pre-wrap">
+                        {infoObj.configHtmlPreview}
+                      </pre>
+                    </div>
+                  )}
                   <pre className="p-3 bg-slate-900 text-slate-100 rounded-lg overflow-x-auto max-h-96 overflow-y-auto font-mono text-[11px]">
                     {JSON.stringify(displaySamples, null, 2)}
                   </pre>

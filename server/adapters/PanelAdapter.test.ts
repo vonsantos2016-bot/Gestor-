@@ -370,18 +370,19 @@ test('HTTP Leve RPA: autentica com Set-Cookie + Bearer, consulta rotas dinâmica
       );
     }
 
-    if (url.endsWith('/api/p2p/config')) {
+    if (url.endsWith('/p2p/config') || url.endsWith('/api/p2p/config')) {
       assert.equal(headers.get('authorization'), 'Bearer jwt_leve_123');
       assert.ok((headers.get('cookie') || '').includes('sid=sess_http_leve_99'));
       return new Response(
         JSON.stringify({
+          profile: { username: 'admin_p2p', credits: 512.75 },
           packages: [{ id: 8, package_name: 'P2P Mensal', price: 30, duration_days: 30 }],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
 
-    if (url.endsWith('/api/p2p/clients')) {
+    if (url.endsWith('/p2p/clients') || url.endsWith('/api/p2p/clients')) {
       return new Response(
         JSON.stringify({
           clients: [
@@ -392,7 +393,10 @@ test('HTTP Leve RPA: autentica com Set-Cookie + Bearer, consulta rotas dinâmica
       );
     }
 
-    if (url.endsWith('/api/p2p/clients/88/renew') && init?.method === 'POST') {
+    if (
+      (url.endsWith('/p2p/clients/88/renew') || url.endsWith('/api/p2p/clients/88/renew')) &&
+      init?.method === 'POST'
+    ) {
       assert.equal(headers.get('authorization'), 'Bearer jwt_leve_123');
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
@@ -441,8 +445,10 @@ test('HTTP Leve RPA: autentica com Set-Cookie + Bearer, consulta rotas dinâmica
     assert.equal(inspection.plans[0].name, 'P2P Mensal');
     assert.equal(inspection.customers.length, 1);
     assert.equal(inspection.customers[0].username, 'cliente_leve');
-    assert.ok(inspection.infoDiagnostic.interceptedApiUrls.some((u) => u.includes('/api/p2p/clients')));
-    assert.ok(inspection.infoDiagnostic.interceptedApiUrls.some((u) => u.includes('/api/p2p/config')));
+    assert.ok(inspection.infoDiagnostic.interceptedApiUrls.some((u) => u.includes('p2p/clients')));
+    assert.ok(inspection.infoDiagnostic.interceptedApiUrls.some((u) => u.includes('p2p/config')));
+    assert.ok(inspection.infoDiagnostic.clientsHtmlPreview !== undefined);
+    assert.ok(inspection.infoDiagnostic.configHtmlPreview !== undefined);
 
     const renewRes = await renewCustomerViaHttp(server, {
       externalId: '88',
@@ -450,7 +456,7 @@ test('HTTP Leve RPA: autentica com Set-Cookie + Bearer, consulta rotas dinâmica
       days: 30,
     });
     assert.equal(renewRes.ok, true);
-    assert.ok(seenCalls.some((c) => c.url.endsWith('/api/p2p/clients/88/renew')));
+    assert.ok(seenCalls.some((c) => c.url.includes('/p2p/clients/88/renew')));
   } finally {
     clearRpaSessionCache('srv_http_rpa_1');
     globalThis.fetch = originalFetch;
@@ -532,10 +538,7 @@ test('Passo C & D: Envia CSRF + X-Requested-With e expõe diagnóstico transpare
     if (
       url.startsWith('https://93.184.216.34') &&
       !url.includes('/api/') &&
-      (url === 'https://93.184.216.34' ||
-        url === 'https://93.184.216.34/' ||
-        url.endsWith('/iptv/clients') ||
-        url.endsWith('/store/config')) &&
+      (url === 'https://93.184.216.34' || url === 'https://93.184.216.34/') &&
       (init?.method === 'GET' || !init?.method)
     ) {
       return new Response(
@@ -572,35 +575,43 @@ test('Passo C & D: Envia CSRF + X-Requested-With e expõe diagnóstico transpare
       );
     }
 
-    // JS script bundle download
-    if (url.endsWith('/assets/index-app.js')) {
-      return new Response(
-        `const ep1 = "/api/iptv/clients"; const ep2 = "/api/store/config";`,
-        { status: 200, headers: { 'Content-Type': 'application/javascript' } },
-      );
-    }
-
-    if (url.endsWith('/api/store/config')) {
+    if (url.endsWith('/iptv/clients') || url.endsWith('/api/iptv/clients')) {
       assert.equal(headers.get('authorization'), 'Bearer jwt_full_session_tok_99');
       assert.equal(headers.get('x-requested-with'), 'XMLHttpRequest');
       return new Response(
-        JSON.stringify({
-          packages: [{ id: 101, name: 'Plano Ouro Full', price: 35, duration_days: 30 }],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
+        `<!doctype html>
+         <html>
+           <head>
+             <script src="/assets/index-app.js"></script>
+             <script>const ep1 = "/api/iptv/clients"; const ep2 = "/api/store/config";</script>
+           </head>
+           <body>
+             <nav><div class="user-info">Saldo: 245.5 Créditos</div></nav>
+             <table class="table">
+               <thead><tr><th>ID</th><th>Usuário</th><th>Vencimento</th></tr></thead>
+               <tbody><tr><td>999</td><td>cliente_spa_vip</td><td>2026-12-31</td></tr></tbody>
+             </table>
+           </body>
+         </html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
       );
     }
 
-    if (url.endsWith('/api/iptv/clients')) {
+    if (url.endsWith('/store/config') || url.endsWith('/api/store/config')) {
       assert.equal(headers.get('authorization'), 'Bearer jwt_full_session_tok_99');
       assert.equal(headers.get('x-requested-with'), 'XMLHttpRequest');
       return new Response(
-        JSON.stringify({
-          clients: [
-            { id: 999, username: 'cliente_spa_vip', exp_date: 1798761600, enabled: 1, package_id: 101 },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
+        `<!doctype html>
+         <html>
+           <head><script src="/assets/config-app.js"></script></head>
+           <body>
+             <table class="table">
+               <thead><tr><th>Plano</th><th>Preço</th><th>Dias</th></tr></thead>
+               <tbody><tr><td>Plano Ouro Full</td><td>R$ 35,00</td><td>30 dias</td></tr></tbody>
+             </table>
+           </body>
+         </html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
       );
     }
 
@@ -655,10 +666,17 @@ test('Passo C & D: Envia CSRF + X-Requested-With e expõe diagnóstico transpare
     assert.equal(result.plans.length, 1);
     assert.equal(result.customers.length, 1);
 
-    // Passo D: Diagnóstico Transparente
+    // Passo D: Diagnóstico Transparente com HTML/scripts preview
     assert.ok(result.infoDiagnostic.capturedTokenMasked);
     assert.ok(result.infoDiagnostic.capturedTokenMasked.includes('***'));
     assert.ok(result.infoDiagnostic.cookiesObtained?.length ?? 0 > 0);
+    assert.ok(result.infoDiagnostic.clientsHtmlPreview);
+    assert.ok(result.infoDiagnostic.clientsHtmlPreview.includes('<table'));
+    assert.ok(result.infoDiagnostic.clientsHtmlPreview.includes('<script'));
+    assert.ok(result.infoDiagnostic.configHtmlPreview);
+    assert.ok(result.infoDiagnostic.configHtmlPreview.includes('<table'));
+    assert.ok(result.infoDiagnostic.clientsHtmlPreview.length <= 3000);
+    assert.ok(result.infoDiagnostic.configHtmlPreview.length <= 3000);
     assert.ok(result.infoDiagnostic.extractedJsEndpoints?.includes('/api/iptv/clients'));
     assert.ok(result.infoDiagnostic.extractedJsEndpoints?.includes('/api/store/config'));
     assert.ok((result.infoDiagnostic.testedEndpointsSummary?.length ?? 0) > 0);
@@ -672,6 +690,139 @@ test('Passo C & D: Envia CSRF + X-Requested-With e expõe diagnóstico transpare
     assert.ok(renew.message.includes('/manager-api'));
   } finally {
     clearRpaSessionCache('srv_spa_test_1');
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('HTTP_LIGHTWEIGHT_RPA: executa apenas /iptv/clients e /store/config pós-login e extrai <table>/<script> nos previews <= 3000 chars sem chamar /api/* ou /manager-api', async () => {
+  const originalFetch = globalThis.fetch;
+  const requestsMade: Array<{ url: string; method: string }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = init?.method || 'GET';
+    requestsMade.push({ url, method });
+
+    if (url === 'https://acessopainel2.com' || url === 'https://acessopainel2.com/') {
+      return new Response(
+        `<!doctype html><html><head><meta name="csrf-token" content="tok_123" /></head><body>Login</body></html>`,
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html',
+            'Set-Cookie': 'PHPSESSID=phpsess_test_999; Path=/',
+          },
+        },
+      );
+    }
+
+    if (url.endsWith('/api/login') || url.endsWith('/login')) {
+      return new Response(
+        JSON.stringify({ token: 'jwt_acesso_painel_2' }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Set-Cookie': 'PHPSESSID=phpsess_test_999; Path=/',
+          },
+        },
+      );
+    }
+
+    if (url === 'https://acessopainel2.com/iptv/clients') {
+      return new Response(
+        `<!doctype html>
+         <html>
+           <head>
+             <script src="/assets/app.js"></script>
+           </head>
+           <body>
+             <div class="header-credits">Saldo: 14 Créditos</div>
+             <table class="table-clients" id="clientsTable">
+               <thead><tr><th>ID</th><th>Cliente</th><th>Expira</th></tr></thead>
+               <tbody><tr><td>1</td><td>joaosilva</td><td>2027-01-01</td></tr></tbody>
+             </table>
+             <script>console.log("Clients loaded");</script>
+           </body>
+         </html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    if (url === 'https://acessopainel2.com/store/config') {
+      return new Response(
+        `<!doctype html>
+         <html>
+           <head>
+             <script src="/assets/config.js"></script>
+           </head>
+           <body>
+             <table class="table-packages" id="pkgTable">
+               <thead><tr><th>Pacote</th><th>Preço</th></tr></thead>
+               <tbody><tr><td>Completo HD</td><td>R$ 35,00</td></tr></tbody>
+             </table>
+             <script>console.log("Config loaded");</script>
+           </body>
+         </html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const server: ServerRecord = {
+      id: 'srv_acessopainel2',
+      tenantId: 'tnt_acesso',
+      name: 'AcessoPainel2',
+      type: 'XUI_ONE',
+      url: 'https://acessopainel2.com',
+      integrationMode: 'WEB_SESSION',
+      sandbox: false,
+      creditsTotal: 100,
+      creditsRemaining: 0,
+      status: 'UNVERIFIED',
+      lastSyncAt: null,
+      credentials: {
+        usernameEnc: encryptSecret('reseller_user'),
+        passwordEnc: encryptSecret('reseller_pass'),
+        apiKeyEnc: '',
+        proxyEnc: '',
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    clearRpaSessionCache(server.id);
+    const result = await inspectPanelWithHttp(server, { forceRefresh: true });
+
+    assert.equal(result.ok, true);
+
+    // Verifica que NENHUMA requisição de lista de testes em /api/*, /api.php ou /manager-api foi feita
+    const postLoginUrls = requestsMade.filter((r) => !r.url.endsWith('/api/login') && !r.url.endsWith('/login') && r.url !== 'https://acessopainel2.com' && r.url !== 'https://acessopainel2.com/');
+    assert.equal(postLoginUrls.length, 2);
+    assert.equal(postLoginUrls[0].url, 'https://acessopainel2.com/iptv/clients');
+    assert.equal(postLoginUrls[1].url, 'https://acessopainel2.com/store/config');
+
+    // Verifica extração de <table> e <script> nos previews
+    assert.ok(result.infoDiagnostic.clientsHtmlPreview);
+    assert.ok(result.infoDiagnostic.clientsHtmlPreview.includes('<table'));
+    assert.ok(result.infoDiagnostic.clientsHtmlPreview.includes('<script'));
+    assert.ok(result.infoDiagnostic.clientsHtmlPreview.length <= 3000);
+
+    assert.ok(result.infoDiagnostic.configHtmlPreview);
+    assert.ok(result.infoDiagnostic.configHtmlPreview.includes('<table'));
+    assert.ok(result.infoDiagnostic.configHtmlPreview.includes('<script'));
+    assert.ok(result.infoDiagnostic.configHtmlPreview.length <= 3000);
+
+    assert.equal(result.customers.length, 1);
+    assert.equal(result.customers[0].username, 'joaosilva');
+    assert.equal(result.plans.length, 1);
+    assert.equal(result.plans[0].name, 'Completo HD');
+    assert.equal(result.creditsRemaining, 14);
+  } finally {
+    clearRpaSessionCache('srv_acessopainel2');
     globalThis.fetch = originalFetch;
   }
 });

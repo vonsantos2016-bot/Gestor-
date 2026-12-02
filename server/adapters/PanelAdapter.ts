@@ -22,10 +22,22 @@ import {
   normalizeTokenValue,
   resolveCandidateEndpoint,
 } from '../panelAuthHelpers.ts';
+import {
+  clearStealthRpaCache,
+  inspectPanelWithStealthBrowser,
+  renewCustomerViaStealthBrowser,
+} from './rpaBrowser.ts';
 import { probeServerUrl, validatePublicHttpsUrl } from '../ssrf.ts';
 import type { ServerRecord } from '../types.ts';
 
-export { extractArrayFromJson, extractCreditsFromJson, getByDotPath, parseCustomersWithMapping, parsePlans };
+export {
+  clearStealthRpaCache,
+  extractArrayFromJson,
+  extractCreditsFromJson,
+  getByDotPath,
+  parseCustomersWithMapping,
+  parsePlans,
+};
 
 export interface PanelCallResult {
   ok: boolean;
@@ -1131,7 +1143,29 @@ class WebSessionPanelAdapter implements PanelAdapter {
     this.mode = mode;
   }
 
+  private shouldUseStealthBrowser(server: ServerRecord): boolean {
+    return (
+      !server.sandbox &&
+      this.mode === 'WEB_SESSION' &&
+      process.env.DISABLE_PUPPETEER_RPA !== 'true'
+    );
+  }
+
   async testarConexao(server: ServerRecord): Promise<PanelTestConnectionResult> {
+    if (this.shouldUseStealthBrowser(server)) {
+      const rpa = await inspectPanelWithStealthBrowser(server);
+      return {
+        ok: rpa.ok,
+        httpStatus: rpa.httpStatus,
+        actionUsed: rpa.actionUsed,
+        recordsFound: rpa.ok ? rpa.customers.length : null,
+        detectedFields: rpa.detectedFields,
+        creditsRemaining: rpa.creditsRemaining,
+        message: rpa.message,
+        raw: rpa.infoDiagnostic,
+      };
+    }
+
     const connRes = await PanelConnectorService.testConnection(server);
     let recordsFound: number | null = connRes.recordsFound ?? null;
     let detectedFields = connRes.detectedFields || [];
@@ -1171,6 +1205,21 @@ class WebSessionPanelAdapter implements PanelAdapter {
   }
 
   async listarClientesCompletos(server: ServerRecord): Promise<ExternalClientsFullResult> {
+    if (this.shouldUseStealthBrowser(server)) {
+      const rpa = await inspectPanelWithStealthBrowser(server);
+      return {
+        ok: rpa.customers.length > 0 || rpa.ok,
+        statusText:
+          rpa.customers.length > 0
+            ? `OK (Stealth RPA · ${rpa.customers.length} clientes)`
+            : rpa.message,
+        customers: rpa.customers,
+        batchesProcessed: rpa.customers.length > 0 ? 1 : 0,
+        creditsRemaining: rpa.creditsRemaining,
+        rawSample: rpa.clientsRawSample ?? rpa.infoDiagnostic,
+      };
+    }
+
     const res = await PanelConnectorService.listClientsViaSession(server);
     return {
       ok: res.ok,
@@ -1183,6 +1232,19 @@ class WebSessionPanelAdapter implements PanelAdapter {
   }
 
   async fetchPlans(server: ServerRecord): Promise<PlansFetchResult> {
+    if (this.shouldUseStealthBrowser(server)) {
+      const rpa = await inspectPanelWithStealthBrowser(server);
+      return {
+        ok: rpa.plans.length > 0 || rpa.ok,
+        statusText:
+          rpa.plans.length > 0
+            ? `OK (Stealth RPA · ${rpa.plans.length} planos)`
+            : `0 planos (${rpa.infoDiagnostic.configTargetUrl})`,
+        plans: rpa.plans,
+        rawSample: rpa.plansRawSample ?? rpa.infoDiagnostic,
+      };
+    }
+
     const res = await PanelConnectorService.listPlansViaSession(server);
     return {
       ok: res.ok,
@@ -1205,6 +1267,25 @@ class WebSessionPanelAdapter implements PanelAdapter {
         rawSample: null,
       };
     }
+
+    if (this.shouldUseStealthBrowser(server)) {
+      const rpa = await inspectPanelWithStealthBrowser(server);
+      return {
+        ok: rpa.customers.length > 0 || rpa.ok,
+        statusText:
+          rpa.customers.length > 0
+            ? `OK (Stealth RPA · ${rpa.customers.length} clientes)`
+            : rpa.message,
+        actionUsed: rpa.actionUsed,
+        customers: rpa.customers,
+        totalPages: 1,
+        totalCount: rpa.customers.length,
+        creditsRemaining: rpa.creditsRemaining,
+        detectedFields: rpa.detectedFields,
+        rawSample: rpa.clientsRawSample ?? rpa.infoDiagnostic,
+      };
+    }
+
     const res = await PanelConnectorService.listClientsViaSession(server);
     return {
       ok: res.ok,
@@ -1236,7 +1317,16 @@ class WebSessionPanelAdapter implements PanelAdapter {
     server: ServerRecord,
     params: { externalId?: string | null; username: string; days: number },
   ): Promise<PanelCallResult> {
-    return PanelConnectorService.renewCustomer(server, params.username, params.days, params.externalId);
+    const httpRes = await PanelConnectorService.renewCustomer(
+      server,
+      params.username,
+      params.days,
+      params.externalId,
+    );
+    if (httpRes.ok || !this.shouldUseStealthBrowser(server)) {
+      return httpRes;
+    }
+    return renewCustomerViaStealthBrowser(server, params);
   }
 
   async blockCustomer(

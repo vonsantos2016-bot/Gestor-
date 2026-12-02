@@ -388,9 +388,48 @@ export function ServersPage({ onNotify }: ServersPageProps) {
             <summary className="cursor-pointer font-medium text-blue-700 hover:underline">
               Ver resposta bruta da API externa (diagnóstico)
             </summary>
-            <pre className="mt-2 p-3 bg-slate-900 text-slate-100 rounded-lg overflow-x-auto max-h-96 overflow-y-auto font-mono text-[11px]">
-              {JSON.stringify(syncReport.diagnostics.rawSamples, null, 2)}
-            </pre>
+            {(() => {
+              const rawSamples = syncReport.diagnostics.rawSamples as Record<string, unknown>;
+              const infoObj =
+                rawSamples?.info && typeof rawSamples.info === 'object' && !Array.isArray(rawSamples.info)
+                  ? (rawSamples.info as Record<string, unknown>)
+                  : null;
+              const screenshotUrl =
+                typeof infoObj?.screenshotDataUrl === 'string' &&
+                infoObj.screenshotDataUrl.startsWith('data:image/')
+                  ? infoObj.screenshotDataUrl
+                  : null;
+              const displaySamples = screenshotUrl && infoObj
+                ? {
+                    ...rawSamples,
+                    info: {
+                      ...infoObj,
+                      screenshotDataUrl: `[Imagem capturada (${screenshotUrl.length} bytes) — exibida acima]`,
+                    },
+                  }
+                : rawSamples;
+
+              return (
+                <div className="mt-2 space-y-2">
+                  {screenshotUrl && (
+                    <div className="p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                      <p className="text-[11px] font-medium text-slate-600 mb-1.5">
+                        Captura visual do navegador RPA (após tentar acessar{' '}
+                        <span className="font-mono">{String(infoObj?.currentUrl || '')}</span>):
+                      </p>
+                      <img
+                        src={screenshotUrl}
+                        alt="Captura visual do navegador RPA"
+                        className="rounded border border-slate-200 max-h-80 w-auto object-contain bg-white"
+                      />
+                    </div>
+                  )}
+                  <pre className="p-3 bg-slate-900 text-slate-100 rounded-lg overflow-x-auto max-h-96 overflow-y-auto font-mono text-[11px]">
+                    {JSON.stringify(displaySamples, null, 2)}
+                  </pre>
+                </div>
+              );
+            })()}
           </details>
         </div>
       )}

@@ -24,6 +24,7 @@ import {
 } from './strategies/PaymentGatewayStrategy.ts';
 import { probeServerUrl, validatePublicHttpsUrl } from './ssrf.ts';
 import {
+  clearStealthRpaCache,
   getExternalPanelAdapter,
   getPanelAdapter,
   resolveServerIntegrationMode,
@@ -1348,6 +1349,7 @@ export function createApiRouter(): express.Router {
     }
 
     server.updatedAt = new Date().toISOString();
+    clearStealthRpaCache(server.id);
     persistStore();
 
     res.json({ item: sanitizeServer(server) });
@@ -1430,6 +1432,7 @@ export function createApiRouter(): express.Router {
     }
 
     try {
+      clearStealthRpaCache(server.id);
       if (!decryptSecret(server.credentials.apiKeyEnc)) {
         await resolveServerIntegrationMode(server);
       }
@@ -1607,6 +1610,7 @@ export function createApiRouter(): express.Router {
       return;
     }
 
+    clearStealthRpaCache(server.id);
     const { job, alreadyRunning } = startAsyncServerSync(tenantId, server, req.auth?.email);
     res.status(alreadyRunning ? 200 : 202).json({ job, alreadyRunning });
   });
@@ -1647,6 +1651,7 @@ export function createApiRouter(): express.Router {
       return;
     }
 
+    clearStealthRpaCache(server.id);
     const completed = await runServerSyncJob(job, req.auth?.email);
     res.json({
       ok: completed.status === 'COMPLETED',

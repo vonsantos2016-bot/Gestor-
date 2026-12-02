@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import puppeteer from 'puppeteer';
 import {
   extractCreditsFromJson,
   getByDotPath,
@@ -7,6 +8,14 @@ import {
   parseCustomersWithMapping,
   parsePlans,
 } from './PanelAdapter.ts';
+import {
+  applyStealthToPage,
+  buildStealthLaunchOptions,
+  extractExactCreditsFromPayloads,
+  RPA_BROWSER_ARGS,
+  RPA_STEALTH_USER_AGENT,
+  RPA_VIEWPORT,
+} from './rpaBrowser.ts';
 import { extractCreditsFromHtml, parseHtmlCustomers, parseHtmlPlans } from './xuiParser.ts';
 import { encryptSecret } from '../crypto.ts';
 import type { ServerRecord } from '../types.ts';
@@ -275,6 +284,98 @@ test('XUI_ONE RestApiPanelAdapter: ignora HTML decoy em endpoint errado, sincron
     assert.ok(clientsRes.rawSample);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('Leitura Exata de Saldo: ignora números aleatórios (ex: 7) no corpo/tabelas e lê apenas perfil JSON ou cabeçalho', () => {
+  const noisyHtml = `
+    <html>
+      <body>
+        <main>
+          <div class="alert">Teste válido por 7 dias</div>
+          <p>Plano promocional: 7 créditos mensais</p>
+          <table><tr><td>7 créditos</td></tr></table>
+        </main>
+      </body>
+    </html>
+  `;
+  assert.equal(extractCreditsFromHtml(noisyHtml), undefined);
+
+  const headerAndNoiseHtml = `
+    <html>
+      <body>
+        <header>
+          <span class="user-credits">Saldo: 142.50</span>
+        </header>
+        <main><p>Plano: 7 créditos</p></main>
+      </body>
+    </html>
+  `;
+  assert.equal(extractCreditsFromHtml(headerAndNoiseHtml), 142.5);
+
+  // List-only JSON with 7 items must not be misread as balance; profile JSON wins
+  const exact = extractExactCreditsFromPayloads(
+    [
+      {
+        url: 'https://acessopainel2.com/api/clients',
+        maskedUrl: 'https://acessopainel2.com/api/clients',
+        status: 200,
+        data: { clients: [{ id: 1, credits: 7 }], total: 7 },
+      },
+      {
+        url: 'https://acessopainel2.com/api/me',
+        maskedUrl: 'https://acessopainel2.com/api/me',
+        status: 200,
+        data: { profile: { username: 'revenda', credits: 389.25 } },
+      },
+    ],
+    [noisyHtml],
+  );
+  assert.equal(exact.credits, 389.25);
+  assert.equal(exact.source, 'json:https://acessopainel2.com/api/me');
+});
+
+test('RPA Stealth Browser: inicia com flags Linux anti-detecção, UA Windows Chrome 131, viewport 1366x768 e oculta navigator.webdriver', async () => {
+  const launchOpts = buildStealthLaunchOptions();
+  for (const flag of RPA_BROWSER_ARGS) {
+    assert.ok(launchOpts.args?.includes(flag), `Flag obrigatória ausente: ${flag}`);
+  }
+  assert.deepEqual(launchOpts.args, [
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage',
+    '--disable-blink-features=AutomationControlled',
+  ]);
+  assert.equal(
+    RPA_STEALTH_USER_AGENT,
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  );
+  assert.deepEqual(RPA_VIEWPORT, { width: 1366, height: 768 });
+
+  const browser = await puppeteer.launch(launchOpts);
+  try {
+    const page = await browser.newPage();
+    await applyStealthToPage(page);
+    await page.goto(
+      'data:text/html,<html><body><header><span class="badge-credits">250</span></header><main>Painel Ok</main></body></html>',
+      { waitUntil: 'domcontentloaded' },
+    );
+
+    const envCheck = await page.evaluate(() => ({
+      webdriver: navigator.webdriver,
+      userAgent: navigator.userAgent,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      text: document.body.innerText.slice(0, 1000),
+    }));
+
+    assert.equal(envCheck.webdriver, undefined);
+    assert.equal(envCheck.userAgent, RPA_STEALTH_USER_AGENT);
+    assert.equal(envCheck.width, 1366);
+    assert.equal(envCheck.height, 768);
+    assert.ok(envCheck.text.includes('Painel Ok'));
+  } finally {
+    await browser.close();
   }
 });
 

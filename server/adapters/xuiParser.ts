@@ -130,32 +130,48 @@ function parseNumericCredit(val: unknown): number | undefined {
 }
 
 export function extractCreditsFromJson(data: unknown): number | undefined {
-  if (!data || typeof data !== 'object') return undefined;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
   const obj = data as Record<string, unknown>;
-  const dataObj =
-    obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
-      ? (obj.data as Record<string, unknown>)
+  const asObj = (val: unknown): Record<string, unknown> | undefined =>
+    val && typeof val === 'object' && !Array.isArray(val)
+      ? (val as Record<string, unknown>)
       : undefined;
-  const userObj =
-    obj.user && typeof obj.user === 'object' && !Array.isArray(obj.user)
-      ? (obj.user as Record<string, unknown>)
-      : undefined;
-  const resellerObj =
-    obj.reseller && typeof obj.reseller === 'object' && !Array.isArray(obj.reseller)
-      ? (obj.reseller as Record<string, unknown>)
-      : undefined;
-  const userInfoObj =
-    obj.user_info && typeof obj.user_info === 'object' && !Array.isArray(obj.user_info)
-      ? (obj.user_info as Record<string, unknown>)
-      : undefined;
-  const resultObj =
-    obj.result && typeof obj.result === 'object' && !Array.isArray(obj.result)
-      ? (obj.result as Record<string, unknown>)
-      : undefined;
-  const dataUserInfo =
-    dataObj?.user_info && typeof dataObj.user_info === 'object' && !Array.isArray(dataObj.user_info)
-      ? (dataObj.user_info as Record<string, unknown>)
-      : undefined;
+
+  const dataObj = asObj(obj.data);
+  const userObj = asObj(obj.user);
+  const resellerObj = asObj(obj.reseller);
+  const userInfoObj = asObj(obj.user_info);
+  const profileObj = asObj(obj.profile) || asObj(dataObj?.profile);
+  const accountObj = asObj(obj.account) || asObj(dataObj?.account);
+  const meObj = asObj(obj.me) || asObj(dataObj?.me);
+  const dashboardObj = asObj(obj.dashboard) || asObj(dataObj?.dashboard);
+  const resultObj = asObj(obj.result);
+  const dataUserInfo = asObj(dataObj?.user_info);
+  const configObj = asObj(obj.config) || asObj(obj.store);
+
+  const hasProfileScope = Boolean(
+    userInfoObj ||
+      dataUserInfo ||
+      userObj ||
+      resellerObj ||
+      profileObj ||
+      accountObj ||
+      meObj ||
+      dashboardObj,
+  );
+  const looksLikeListOnlyPayload =
+    !hasProfileScope &&
+    (Array.isArray(obj.lines) ||
+      Array.isArray(obj.users) ||
+      Array.isArray(obj.clients) ||
+      Array.isArray(obj.customers) ||
+      Array.isArray(obj.packages) ||
+      Array.isArray(obj.plans) ||
+      Array.isArray(obj.bouquets));
+
+  if (looksLikeListOnlyPayload) {
+    return undefined;
+  }
 
   const candidates = [
     obj.credits_decimal,
@@ -180,6 +196,18 @@ export function extractCreditsFromJson(data: unknown): number | undefined {
     dataUserInfo?.credits,
     dataUserInfo?.credit,
     dataUserInfo?.balance,
+    profileObj?.credits,
+    profileObj?.balance,
+    profileObj?.saldo,
+    accountObj?.credits,
+    accountObj?.balance,
+    accountObj?.saldo,
+    meObj?.credits,
+    meObj?.balance,
+    meObj?.saldo,
+    dashboardObj?.credits,
+    dashboardObj?.balance,
+    dashboardObj?.saldo,
     userObj?.balance,
     userObj?.credits,
     userObj?.credit,
@@ -187,6 +215,8 @@ export function extractCreditsFromJson(data: unknown): number | undefined {
     resellerObj?.credits,
     resellerObj?.credit,
     resellerObj?.balance,
+    configObj?.credits,
+    configObj?.balance,
     resultObj?.credits,
     resultObj?.credit,
     resultObj?.balance,
@@ -209,7 +239,9 @@ export function extractCreditsFromHtml(html: string): number | undefined {
 
   const attrSelectors = ['[data-credits]', '[data-balance]', '[data-credit]'];
   for (const sel of attrSelectors) {
-    const el = $(sel).first();
+    const el = $(sel)
+      .filter((_, node) => $(node).closest('table, tbody, tr, .plan, .package').length === 0)
+      .first();
     if (el.length > 0) {
       const attrVal = el.attr('data-credits') || el.attr('data-balance') || el.attr('data-credit');
       const parsed = parseNumericCredit(attrVal);
@@ -218,20 +250,26 @@ export function extractCreditsFromHtml(html: string): number | undefined {
   }
 
   const badgeSelectors = [
-    '.credits',
-    '#credits',
-    '.credit-balance',
+    '.badge-credits',
     '.user-credits',
     '.reseller-credits',
-    '.badge-credits',
-    '.saldo',
+    '.credit-balance',
+    '.header-credits',
+    '.navbar-credits',
+    '#user-credits',
+    '#credits',
+    '.credits',
     '#saldo',
-    '.balance',
+    '.saldo',
     '#balance',
+    '.balance',
   ];
   for (const sel of badgeSelectors) {
-    const text = $(sel).first().text().trim();
-    if (text) {
+    const el = $(sel)
+      .filter((_, node) => $(node).closest('table, tbody, tr, .plan, .package').length === 0)
+      .first();
+    const text = el.text().replace(/\s+/g, ' ').trim();
+    if (text && text.length <= 60) {
       const m = text.match(/([0-9]+(?:[.,][0-9]+)?)/);
       if (m) {
         const parsed = parseNumericCredit(m[1]);
@@ -240,45 +278,39 @@ export function extractCreditsFromHtml(html: string): number | undefined {
     }
   }
 
-  // Check cards, nav items, or badges mentioning credits/saldo
-  const keywordElements = $('a, span, div, p, li, strong, b, td, th, h1, h2, h3, h4, h5')
-    .filter((_, el) => {
-      const ownText = $(el).text().replace(/\s+/g, ' ').trim();
-      return (
-        ownText.length > 0 &&
-        ownText.length <= 80 &&
-        /(cr[eé]ditos?|credits?|saldo|balance)/i.test(ownText) &&
-        /\d/.test(ownText)
+  // Only inspect explicit header / navbar / topbar / user-panel elements (never random body text or tables)
+  const headerContainers = $(
+    'header, nav, .navbar, .topbar, .main-header, .app-header, [role="banner"], .user-panel, .user-menu',
+  );
+  if (headerContainers.length > 0) {
+    const headerNodes = headerContainers
+      .find('a, span, div, p, li, strong, b, button, small')
+      .filter((_, el) => {
+        if ($(el).closest('table, tbody, tr').length > 0) return false;
+        const ownText = $(el).text().replace(/\s+/g, ' ').trim();
+        return (
+          ownText.length > 0 &&
+          ownText.length <= 50 &&
+          /(cr[eé]ditos?|credits?|saldo|balance)/i.test(ownText) &&
+          /\d/.test(ownText)
+        );
+      })
+      .slice(0, 12);
+
+    for (let i = 0; i < headerNodes.length; i += 1) {
+      const text = $(headerNodes[i]).text().replace(/\s+/g, ' ').trim();
+      const afterLabel = text.match(
+        /^(?:cr[eé]ditos?|credits?|saldo|balance)\s*[:\-]?\s*(?:R\$\s*)?([0-9]+(?:[.,][0-9]+)?)$/i,
       );
-    })
-    .slice(0, 12);
-
-  for (let i = 0; i < keywordElements.length; i += 1) {
-    const text = $(keywordElements[i]).text().replace(/\s+/g, ' ').trim();
-    const afterLabel = text.match(/(?:cr[eé]ditos?|credits?|saldo|balance)\s*[:\-]?\s*([0-9]+(?:[.,][0-9]+)?)/i);
-    if (afterLabel) {
-      const parsed = parseNumericCredit(afterLabel[1]);
-      if (parsed !== undefined) return parsed;
-    }
-    const beforeLabel = text.match(/([0-9]+(?:[.,][0-9]+)?)\s*(?:cr[eé]ditos?|credits?)/i);
-    if (beforeLabel) {
-      const parsed = parseNumericCredit(beforeLabel[1]);
-      if (parsed !== undefined) return parsed;
-    }
-  }
-
-  // Strip script/style/svg and search plain visible text
-  $('script, style, svg, noscript').remove();
-  const plainText = $('body').text().replace(/\s+/g, ' ').trim();
-  const patterns = [
-    /(?:cr[eé]ditos?|credits?|saldo|balance)\s*[:\-]?\s*([0-9]+(?:[.,][0-9]+)?)/i,
-    /([0-9]+(?:[.,][0-9]+)?)\s*(?:cr[eé]ditos?|credits?)/i,
-  ];
-  for (const regex of patterns) {
-    const match = plainText.match(regex);
-    if (match) {
-      const parsed = parseNumericCredit(match[1]);
-      if (parsed !== undefined) return parsed;
+      if (afterLabel) {
+        const parsed = parseNumericCredit(afterLabel[1]);
+        if (parsed !== undefined) return parsed;
+      }
+      const beforeLabel = text.match(/^([0-9]+(?:[.,][0-9]+)?)\s*(?:cr[eé]ditos?|credits?)$/i);
+      if (beforeLabel) {
+        const parsed = parseNumericCredit(beforeLabel[1]);
+        if (parsed !== undefined) return parsed;
+      }
     }
   }
 

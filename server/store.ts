@@ -240,6 +240,7 @@ export async function initStore(): Promise<{ mode: 'postgres' | 'json' }> {
       connectionString: databaseUrl,
       ssl: isLocalHost ? false : { rejectUnauthorized: false },
       max: 5,
+      connectionTimeoutMillis: 5000,
     });
 
     await pgPool.query(`
@@ -262,7 +263,7 @@ export async function initStore(): Promise<{ mode: 'postgres' | 'json' }> {
       await flushToPostgres();
     }
 
-    console.log('PainelSync storage connected to Supabase/PostgreSQL.');
+    console.log('PainelSync storage connected to PostgreSQL successfully.');
     return { mode: 'postgres' };
   } catch (err) {
     console.error(

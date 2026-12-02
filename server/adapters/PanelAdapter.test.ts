@@ -11,6 +11,7 @@ import {
 } from './PanelAdapter.ts';
 import {
   extractApiKeyFromContent,
+  extractDataTableConfigFromHtml,
   extractExactCreditsFromPayloads,
   extractApiEndpointsFromJs,
   extractHpToken,
@@ -20,8 +21,10 @@ import {
   isLoginHtml,
   renewCustomerViaHttp,
 } from './rpaHttp.ts';
-import { extractCreditsFromHtml, parseHtmlCustomers, parseHtmlPlans } from './xuiParser.ts';
+import { extractCreditsFromHtml, parseBrDateTimeToIso, parseHtmlCustomers, parseHtmlPlans, scrubRawMetadata } from './xuiParser.ts';
 import { encryptSecret } from '../crypto.ts';
+import { getDb, persistStore } from '../store.ts';
+import { createSyncJob, runServerSyncJob } from '../syncWorker.ts';
 import type { ServerRecord } from '../types.ts';
 
 test('getByDotPath resolve caminhos aninhados e bloqueia chaves de protótipo', () => {
@@ -1068,6 +1071,411 @@ test('HTTP_LIGHTWEIGHT_RPA: retorna erro amigável quando /sys/api.php responde 
     clearRpaSessionCache('srv_sysapi_err');
     globalThis.fetch = originalFetch;
   }
+});
+
+test('DataTables XHR + Paginação (70 registros) + HTML Strip + UTC-3 Brasília + /sys/api.php renew', async () => {
+  const originalFetch = globalThis.fetch;
+  const csrfHex = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+  const hpTok = '1796213330.cd9b3f94760562bda974fff23aa49da79d9a0d735c1b204ee1b81ed5f44e46a2';
+  const dataTableUrlsSeen: string[] = [];
+
+  const allRows = Array.from({ length: 70 }, (_, idx) => ({
+    id: 12338000 + idx,
+    display_username:
+      idx === 0
+        ? '<i class="fad fa-clock text-warning" data-original-title="Sou um Teste"></i> 314838759'
+        : `user_${String(idx + 1).padStart(3, '0')}`,
+    password: `pwd_${idx}`,
+    charged_value: idx === 0 ? 'R$ 35,00' : '-',
+    created_at: '29/11/2026 20:06',
+    exp_date: '30/12/2026 08:10',
+    reseller_name: 'vonsantos2016',
+    max_connections: idx === 0 ? 2 : 1,
+    reseller_notes:
+      idx === 0
+        ? '<span data-toggle="tooltip" data-original-title="Edivan Silva 11988887777">Edivan Sil...</span>'
+        : `<span data-toggle="tooltip" data-original-title="Cliente ${idx + 1}">Cliente ${idx + 1}</span>`,
+    status:
+      idx === 1
+        ? '<span class="badge badge-danger">Bloqueado</span>'
+        : idx === 2
+          ? '<span class="badge badge-warning">Expirado</span>'
+          : '<span class="badge badge-success">Ativo</span>',
+    action: '<div class="actions text-center"></div>',
+  }));
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url === 'https://acessopainel2.com' || url === 'https://acessopainel2.com/') {
+      return new Response(
+        `<html><body><form id="form-1"><input type="password"/></form><script>var hp_token="${hpTok}"; $.ajax({url:"/sys/api.php",data:{action:"login"}});</script></body></html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html', 'Set-Cookie': 'PHPSESSID=guest_dt; Path=/' } },
+      );
+    }
+
+    if (url === 'https://acessopainel2.com/sys/api.php' && init?.method === 'POST') {
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Set-Cookie': 'PHPSESSID=auth_dt_session; Path=/' },
+      });
+    }
+
+    if (url === 'https://acessopainel2.com/iptv/clients') {
+      return new Response(
+        `<!doctype html>
+         <html>
+           <body>
+             <header><nav><span class="credits">Créditos: 2.93</span></nav></header>
+             <table id="table">
+               <thead>
+                 <tr>
+                   <th>ID</th><th>Usuário</th><th>Senha</th><th>Valor</th><th>Criado</th>
+                   <th>Vencimento</th><th>Revendedor</th><th>Conexões</th><th>Obs</th><th>Status</th><th>Ações</th>
+                 </tr>
+               </thead>
+               <tbody></tbody>
+             </table>
+             <script>
+               window._csrf_token = "${csrfHex}";
+               $(document).ready(function() {
+                 $('#table').DataTable({
+                   serverSide: true,
+                   pageLength: 50,
+                   order: [[0, "desc"]],
+                   ajax: "/sys/api.php?action=get_clients&reseller=68177",
+                   columns: [
+                     { data: "id" },
+                     { data: "display_username" },
+                     { data: "password" },
+                     { data: "charged_value" },
+                     { data: "created_at" },
+                     { data: "exp_date" },
+                     { data: "reseller_name" },
+                     { data: "max_connections" },
+                     { data: "reseller_notes" },
+                     { data: "status" },
+                     { data: "action", searchable: false, orderable: false }
+                   ]
+                 });
+               });
+             </script>
+           </body>
+         </html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    if (url.startsWith('https://acessopainel2.com/sys/api.php?action=get_clients')) {
+      dataTableUrlsSeen.push(url);
+      const u = new URL(url);
+      assert.equal(u.searchParams.get('reseller'), '68177');
+      assert.equal(u.searchParams.get('_csrf_token'), csrfHex);
+      assert.equal(u.searchParams.get('columns[0][data]'), 'id');
+      assert.equal(u.searchParams.get('columns[1][data]'), 'display_username');
+      assert.equal(u.searchParams.get('columns[10][searchable]'), 'false');
+
+      const start = Number(u.searchParams.get('start') || '0');
+      const length = Number(u.searchParams.get('length') || '50');
+      const draw = Number(u.searchParams.get('draw') || '1');
+      const slice = allRows.slice(start, start + length);
+      return new Response(
+        JSON.stringify({
+          data: slice,
+          recordsTotal: 70,
+          recordsFiltered: 70,
+          draw,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url.startsWith('https://acessopainel2.com/sys/api.php?action=renew_client_plus')) {
+      const u = new URL(url);
+      assert.equal(u.searchParams.get('client_id'), '12338000');
+      assert.equal(u.searchParams.get('months'), '1');
+      assert.equal(u.searchParams.get('_csrf_token'), csrfHex);
+      return new Response(JSON.stringify({ result: 'success' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url === 'https://acessopainel2.com/store/config') {
+      return new Response('<html><body><table><thead><tr><th>Pacote</th></tr></thead><tbody></tbody></table></body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    }
+
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const server: ServerRecord = {
+      id: 'srv_dt_test',
+      tenantId: 'tnt_dt',
+      name: 'Painel DataTables',
+      type: 'XUI_ONE',
+      url: 'https://acessopainel2.com',
+      integrationMode: 'WEB_SESSION',
+      sandbox: false,
+      creditsTotal: 0,
+      creditsRemaining: 0,
+      status: 'UNVERIFIED',
+      lastSyncAt: null,
+      credentials: {
+        usernameEnc: encryptSecret('vonsantos2016'),
+        passwordEnc: encryptSecret('segredo'),
+        apiKeyEnc: '',
+        proxyEnc: '',
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    clearRpaSessionCache(server.id);
+    const result = await inspectPanelWithHttp(server, { forceRefresh: true });
+
+    assert.equal(result.ok, true);
+    assert.equal(dataTableUrlsSeen.length, 2);
+    assert.equal(result.pagesConsulted, 2);
+    assert.equal(result.totalRecordsReported, 70);
+    assert.equal(result.customers.length, 70);
+    assert.equal(result.creditsRemaining, 2.93);
+    assert.equal(result.technicalLog.authStatus, 'AUTHENTICATED');
+    assert.equal(result.technicalLog.connectionStatus, 'CONNECTED');
+    assert.equal(result.technicalLog.recordsReceived, 70);
+    assert.equal(result.technicalLog.pagesConsulted, 2);
+
+    // Verifica limpeza HTML e campos obrigatórios do primeiro registro
+    const c0 = result.customers[0];
+    assert.equal(c0.externalId, '12338000');
+    assert.equal(c0.username, '314838759');
+    assert.equal(c0.name, 'Edivan Silva');
+    assert.equal(c0.whatsapp, '5511988887777');
+    assert.equal(c0.chargedValueCents, 3500);
+    assert.equal(c0.resellerName, 'vonsantos2016');
+    assert.equal(c0.maxConnections, 2);
+    assert.equal(c0.createdAtExternal, '2026-11-29T23:06:00.000Z');
+    assert.equal(c0.expiresAt, '2026-12-30T11:10:00.000Z');
+    assert.equal(c0.rawMetadata.password, '[REDACTED]');
+
+    // Verifica parsing de status HTML badge
+    assert.equal(result.customers[1].status, 'BLOCKED');
+    assert.equal(result.customers[2].status, 'EXPIRED');
+    assert.equal(parseBrDateTimeToIso('30/12/2026 08:10'), '2026-12-30T11:10:00.000Z');
+
+    // Verifica renovação via /sys/api.php?action=renew_client_plus
+    const renewRes = await renewCustomerViaHttp(server, {
+      externalId: '12338000',
+      username: '314838759',
+      days: 30,
+    });
+    assert.equal(renewRes.ok, true);
+    assert.ok(renewRes.message.includes('/sys/api.php'));
+  } finally {
+    clearRpaSessionCache('srv_dt_test');
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Diferencia tabela <tbody> vazia (erro de extração) vs lista vazia confirmada (recordsTotal=0) e preserva clientes em falhas', async () => {
+  const originalFetch = globalThis.fetch;
+  let scenario: 'EMPTY_TBODY' | 'CONFIRMED_EMPTY' | 'RATE_LIMIT_429' = 'EMPTY_TBODY';
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url === 'https://acessopainel2.com' || url === 'https://acessopainel2.com/') {
+      return new Response('<html><body><form id="form-1"><input type="password"/></form><script>var u="/sys/api.php";</script></body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html', 'Set-Cookie': 'PHPSESSID=s1; Path=/' },
+      });
+    }
+    if (url === 'https://acessopainel2.com/sys/api.php' && init?.method === 'POST') {
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Set-Cookie': 'PHPSESSID=s2; Path=/' },
+      });
+    }
+    if (url === 'https://acessopainel2.com/iptv/clients') {
+      if (scenario === 'EMPTY_TBODY') {
+        return new Response(
+          '<html><body><table id="table"><thead><tr><th>ID</th></tr></thead><tbody></tbody></table></body></html>',
+          { status: 200, headers: { 'Content-Type': 'text/html' } },
+        );
+      }
+      return new Response(
+        `<html><body><table id="table"><tbody></tbody></table><script>window._csrf_token="csrf_1234567890"; $("#table").DataTable({ajax:"/sys/api.php?action=get_clients&reseller=1"});</script></body></html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+    if (url.startsWith('https://acessopainel2.com/sys/api.php?action=get_clients')) {
+      if (scenario === 'RATE_LIMIT_429') {
+        return new Response('Too Many Requests', { status: 429, headers: { 'Content-Type': 'text/plain' } });
+      }
+      return new Response(JSON.stringify({ data: [], recordsTotal: 0, recordsFiltered: 0, draw: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('<html><body></body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } });
+  }) as typeof fetch;
+
+  const db = getDb();
+  const testServer: ServerRecord = {
+    id: 'srv_sync_safety_test',
+    tenantId: 'tnt_safety_test',
+    name: 'Safety Server',
+    type: 'XUI_ONE',
+    url: 'https://acessopainel2.com',
+    integrationMode: 'WEB_SESSION',
+    sandbox: false,
+    creditsTotal: 10,
+    creditsRemaining: 5,
+    status: 'ONLINE',
+    lastSyncAt: '2026-01-01T00:00:00.000Z',
+    credentials: {
+      usernameEnc: encryptSecret('usr'),
+      passwordEnc: encryptSecret('pwd'),
+      apiKeyEnc: '',
+      proxyEnc: '',
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  db.servers.push(testServer);
+  db.customers.push({
+    id: 'cus_preserved_1',
+    tenantId: 'tnt_safety_test',
+    serverId: 'srv_sync_safety_test',
+    planId: 'pln_preserved_1',
+    externalId: '9001',
+    name: 'Cliente Preservado',
+    whatsapp: '5511999998888',
+    email: '',
+    username: 'preservado_01',
+    passwordEnc: encryptSecret('123'),
+    status: 'ACTIVE',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    notes: 'Manter sempre',
+    deletedAt: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+
+  try {
+    // 1. <tbody> vazio sem DataTables deve FALHAR (não confundir HTTP 200 com sucesso)
+    scenario = 'EMPTY_TBODY';
+    clearRpaSessionCache(testServer.id);
+    const emptyTbodyRes = await inspectPanelWithHttp(testServer, { forceRefresh: true });
+    assert.equal(emptyTbodyRes.ok, false);
+    assert.equal(emptyTbodyRes.isConfirmedEmptyList, false);
+    assert.ok(emptyTbodyRes.message.includes('tbody'));
+
+    // Job de sync com falha NÃO apaga clientes existentes
+    clearRpaSessionCache(testServer.id);
+    const { job: failJob } = createSyncJob('tnt_safety_test', testServer);
+    const finishedFailJob = await runServerSyncJob(failJob, 'tester@example.com');
+    assert.equal(finishedFailJob.status, 'FAILED');
+    assert.equal(
+      db.customers.filter((c) => c.serverId === testServer.id && !c.deletedAt).length,
+      1,
+    );
+
+    // 2. HTTP 429 rate limit detectado corretamente
+    scenario = 'RATE_LIMIT_429';
+    clearRpaSessionCache(testServer.id);
+    const rateRes = await inspectPanelWithHttp(testServer, { forceRefresh: true });
+    assert.equal(rateRes.ok, false);
+    assert.equal(rateRes.technicalLog.connectionStatus, 'RATE_LIMITED');
+
+    // 3. Lista realmente vazia (recordsTotal=0) deve retornar ok: true + isConfirmedEmptyList: true
+    scenario = 'CONFIRMED_EMPTY';
+    clearRpaSessionCache(testServer.id);
+    const confirmedRes = await inspectPanelWithHttp(testServer, { forceRefresh: true });
+    assert.equal(confirmedRes.ok, true);
+    assert.equal(confirmedRes.isConfirmedEmptyList, true);
+    assert.equal(confirmedRes.customers.length, 0);
+  } finally {
+    db.servers = db.servers.filter((s) => s.id !== 'srv_sync_safety_test');
+    db.customers = db.customers.filter((c) => c.serverId !== 'srv_sync_safety_test');
+    db.plans = db.plans.filter((p) => p.serverId !== 'srv_sync_safety_test');
+    db.logs = db.logs.filter((l) => l.tenantId !== 'tnt_safety_test');
+    persistStore();
+    clearRpaSessionCache('srv_sync_safety_test');
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('extractDataTableConfigFromHtml ignora funções JS dentro de columns e extrai ajax/columns/order', () => {
+  const html = `
+    <script>
+      $('#table').DataTable({
+        ajax: { url: "/sys/api.php?action=get_clients&reseller=999", type: "GET" },
+        order: [[0, "desc"]],
+        columns: [
+          { data: "id" },
+          { data: "display_username", render: function(val) { return "<span>" + val + "</span>"; } },
+          { data: null, searchable: false, orderable: false }
+        ]
+      });
+    </script>
+  `;
+  const cfg = extractDataTableConfigFromHtml(html, 'https://acessopainel2.com/iptv/clients');
+  assert.ok(cfg);
+  assert.equal(cfg.ajaxUrl, 'https://acessopainel2.com/sys/api.php?action=get_clients&reseller=999');
+  assert.equal(cfg.columns.length, 3);
+  assert.equal(cfg.columns[1].data, 'display_username');
+  assert.equal(cfg.columns[2].data, '');
+  assert.equal(cfg.columns[2].searchable, false);
+});
+
+test('extractDataTableConfigFromHtml ignora Select2 get_resellers_simple anterior e scrubRawMetadata mascara data-pass', () => {
+  const html = `
+    <script>
+      $('#reseller').select2({
+        ajax: {
+          url: '/sys/api.php?action=get_resellers_simple',
+          dataType: 'json',
+          delay: 250
+        }
+      });
+
+      $('#table').DataTable({
+        // Comentário dentro do bloco DataTable
+        ajax: "/sys/api.php?action=get_clients&reseller=68177",
+        order: [[0, "desc"]],
+        pageLength: 50,
+        createdRow: function(row, data) {
+          var m = String(data.exp_date || '').match(/^(\\d{2})\\/(\\d{2})\\/(\\d{4}) (\\d{2}):(\\d{2})$/);
+          if (m) { /* comentario */ }
+        },
+        columns: [
+          { data: "id" },
+          { data: "display_username" },
+          { data: "exp_date" },
+          { data: "action", searchable: false, orderable: false }
+        ]
+      });
+    </script>
+  `;
+  const cfg = extractDataTableConfigFromHtml(html, 'https://acessopainel2.com/iptv/clients');
+  assert.ok(cfg);
+  assert.equal(cfg.ajaxUrl, 'https://acessopainel2.com/sys/api.php?action=get_clients&reseller=68177');
+  assert.equal(cfg.columns.length, 4);
+  assert.equal(cfg.columns[1].data, 'display_username');
+
+  const scrubbed = scrubRawMetadata({
+    id: 123,
+    password: 'secret_pw_123',
+    action: '<a href="#" data-user="usr1" data-pass="secret_pw_123">Link</a>',
+  });
+  assert.equal(scrubbed.password, '[REDACTED]');
+  assert.ok(typeof scrubbed.action === 'string');
+  assert.ok(!scrubbed.action.includes('secret_pw_123'));
+  assert.ok(scrubbed.action.includes('data-pass="[REDACTED]"'));
 });
 
 

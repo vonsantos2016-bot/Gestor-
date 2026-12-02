@@ -19,6 +19,10 @@ export interface ParsedExternalCustomer {
   planExternalId?: string;
   planName?: string;
   notes: string;
+  chargedValueCents?: number | null;
+  createdAtExternal?: string;
+  resellerName?: string;
+  maxConnections?: number;
   rawMetadata: Record<string, unknown>;
 }
 
@@ -30,6 +34,13 @@ export interface ParsedExternalPlan {
 }
 
 const FORBIDDEN_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeInlineSecrets(val: string): string {
+  return val
+    .replace(/\bdata-(?:pass|password|token|secret)\s*=\s*"[^"]*"/gi, 'data-pass="[REDACTED]"')
+    .replace(/\bdata-(?:pass|password|token|secret)\s*=\s*'[^']*'/gi, "data-pass='[REDACTED]'")
+    .replace(/([?&](?:password|pass|api_key|token|secret)=)[^&\s"']+/gi, '$1[REDACTED]');
+}
 
 export function scrubRawMetadata(row: Record<string, unknown>): Record<string, unknown> {
   const scrubbed: Record<string, unknown> = {};
@@ -45,6 +56,8 @@ export function scrubRawMetadata(row: Record<string, unknown>): Record<string, u
       lk === 'key'
     ) {
       scrubbed[k] = v ? '[REDACTED]' : null;
+    } else if (typeof v === 'string') {
+      scrubbed[k] = sanitizeInlineSecrets(v);
     } else if (v !== undefined) {
       scrubbed[k] = v;
     }
@@ -56,7 +69,8 @@ export function scrubPayloadForDiagnostic(payload: unknown, depth = 0): unknown 
   if (payload === null || payload === undefined) return payload;
   if (depth > 5) return '[TRUNCATED]';
   if (typeof payload === 'string') {
-    return payload.length > 4000 ? `${payload.slice(0, 4000)}...` : payload;
+    const cleaned = sanitizeInlineSecrets(payload);
+    return cleaned.length > 4000 ? `${cleaned.slice(0, 4000)}...` : cleaned;
   }
   if (typeof payload !== 'object') return payload;
   if (Array.isArray(payload)) {
@@ -417,6 +431,102 @@ export function extractArrayFromJson(
   return [];
 }
 
+export function stripHtmlText(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  const str = String(raw).trim();
+  if (!str) return '';
+  if (!str.includes('<') && !str.includes('&')) {
+    return str.replace(/\s+/g, ' ').trim();
+  }
+  try {
+    const $ = cheerio.load(str);
+    return $.root().text().replace(/\s+/g, ' ').trim();
+  } catch {
+    return str.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+}
+
+export function stripHtmlNotes(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  const str = String(raw).trim();
+  if (!str) return '';
+  if (!str.includes('<') && !str.includes('&')) {
+    return str.replace(/\s+/g, ' ').trim();
+  }
+  try {
+    const $ = cheerio.load(str);
+    const visibleText = $.root().text().replace(/\s+/g, ' ').trim();
+    const tooltipEl = $('[data-original-title], [title]').first();
+    const tooltipTitle = (
+      tooltipEl.attr('data-original-title') ||
+      tooltipEl.attr('title') ||
+      ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (tooltipTitle && (!visibleText || visibleText.endsWith('...') || tooltipTitle.length > visibleText.length)) {
+      return tooltipTitle;
+    }
+    return visibleText;
+  } catch {
+    return str.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+}
+
+export function parseBrDateTimeToIso(raw: unknown): string | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    const ms = raw > 1e12 ? raw : raw * 1000;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = stripHtmlText(raw);
+    if (/^\d{9,13}$/.test(trimmed)) {
+      const num = Number.parseInt(trimmed, 10);
+      if (num > 0) {
+        const ms = trimmed.length >= 13 ? num : num * 1000;
+        const d = new Date(ms);
+        if (!Number.isNaN(d.getTime())) return d.toISOString();
+      }
+    }
+    const brMatch = trimmed.match(
+      /^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$/,
+    );
+    if (brMatch) {
+      const day = Number.parseInt(brMatch[1], 10);
+      const month = Number.parseInt(brMatch[2], 10);
+      const year = Number.parseInt(brMatch[3], 10);
+      if (brMatch[4] !== undefined && brMatch[5] !== undefined) {
+        const hour = Number.parseInt(brMatch[4], 10);
+        const minute = Number.parseInt(brMatch[5], 10);
+        const second = brMatch[6] !== undefined ? Number.parseInt(brMatch[6], 10) : 0;
+        // Painéis BR (ex: acessopainel2.com) retornam dd/mm/aaaa hh:mm em horário de Brasília (UTC-3)
+        const d = new Date(Date.UTC(year, month - 1, day, hour + 3, minute, second));
+        if (!Number.isNaN(d.getTime())) return d.toISOString();
+      } else {
+        const d = new Date(`${brMatch[3]}-${brMatch[2]}-${brMatch[1]}T23:59:59Z`);
+        if (!Number.isNaN(d.getTime())) return d.toISOString();
+      }
+    }
+    const d = new Date(trimmed);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  return undefined;
+}
+
+export function parseMonetaryCents(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw > 0 ? Math.round(raw * 100) : null;
+  }
+  const text = stripHtmlText(raw);
+  if (!text || text === '-' || text === '—') return null;
+  const parsed = parseNumericCredit(text);
+  if (parsed !== undefined && parsed > 0) {
+    return Math.round(parsed * 100);
+  }
+  return null;
+}
+
 export function parseFlexibleExpiry(raw: unknown): string {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     if (raw <= 0) {
@@ -428,26 +538,17 @@ export function parseFlexibleExpiry(raw: unknown): string {
     if (!Number.isNaN(d.getTime())) return d.toISOString();
   }
   if (typeof raw === 'string' && raw.trim()) {
-    const trimmed = raw.trim();
-    if (trimmed === '0' || trimmed.toLowerCase() === 'unlimited' || trimmed.toLowerCase() === 'ilimitado') {
+    const trimmed = stripHtmlText(raw);
+    if (
+      !trimmed ||
+      trimmed === '0' ||
+      trimmed.toLowerCase() === 'unlimited' ||
+      trimmed.toLowerCase() === 'ilimitado'
+    ) {
       return new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
     }
-    if (/^\d{9,13}$/.test(trimmed)) {
-      const num = Number.parseInt(trimmed, 10);
-      if (num <= 0) {
-        return new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
-      }
-      const ms = trimmed.length >= 13 ? num : num * 1000;
-      const d = new Date(ms);
-      if (!Number.isNaN(d.getTime())) return d.toISOString();
-    }
-    const brMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
-    if (brMatch) {
-      const d = new Date(`${brMatch[3]}-${brMatch[2]}-${brMatch[1]}T23:59:59Z`);
-      if (!Number.isNaN(d.getTime())) return d.toISOString();
-    }
-    const d = new Date(trimmed);
-    if (!Number.isNaN(d.getTime())) return d.toISOString();
+    const parsed = parseBrDateTimeToIso(trimmed);
+    if (parsed) return parsed;
   }
   return new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 }
@@ -530,53 +631,63 @@ export function parseCustomersWithMapping(
       : [];
 
   for (const row of rows) {
-    const externalIdStr = pickMappedString(row, mapping?.idField, [
-      row.id,
-      row.client_id,
-      row.user_id,
-      row.line_id,
-      row.external_id,
-    ]);
+    const externalIdStr = stripHtmlText(
+      pickMappedString(row, mapping?.idField, [
+        row.id,
+        row.client_id,
+        row.user_id,
+        row.line_id,
+        row.external_id,
+      ]),
+    );
     const externalId = externalIdStr || null;
 
-    const username = pickMappedString(row, mapping?.usernameField, [
+    const rawUsername = pickMappedString(row, mapping?.usernameField, [
+      row.display_username,
       row.username,
       row.user,
       row.usuario,
       row.login,
       row.line_user,
     ]);
+    const isTrialRow = /sou um teste|trial/i.test(rawUsername);
+    const username = stripHtmlText(rawUsername);
 
-    const rawNameSource = pickMappedString(row, mapping?.nameField, [
-      row.name,
-      row.nome,
-      row.full_name,
-      row.cliente,
-      row.member_name,
-      row.reseller_notes,
-      row.admin_notes,
-      row.notes,
-      row.observacao,
-    ]);
+    const rawNameSource = stripHtmlNotes(
+      pickMappedString(row, mapping?.nameField, [
+        row.name,
+        row.nome,
+        row.full_name,
+        row.cliente,
+        row.member_name,
+        row.reseller_notes,
+        row.admin_notes,
+        row.notes,
+        row.observacao,
+      ]),
+    );
 
     if (!rawNameSource && !username && !externalId) continue;
 
     // 3-Stage NER / Heuristic Name Extraction Pipeline
     const extracted = extractCustomerName(rawNameSource, { username, externalId });
 
-    const password = String(row.password || row.senha || row.pass || '').trim();
-    const rawPhoneField = pickMappedString(row, mapping?.whatsappField, [
-      row.whatsapp,
-      row.telefone,
-      row.phone,
-      row.celular,
-    ]);
+    const password = stripHtmlText(row.password || row.senha || row.pass || '');
+    const cleanNotes = stripHtmlNotes(
+      row.reseller_notes || row.admin_notes || row.notes || row.observacao || row.obs || '',
+    );
+    const rawPhoneField = stripHtmlText(
+      pickMappedString(row, mapping?.whatsappField, [
+        row.whatsapp,
+        row.telefone,
+        row.phone,
+        row.celular,
+      ]),
+    );
     const whatsapp =
       normalizeBrWhatsapp(rawPhoneField) ||
-      extractPhoneFromText(
-        `${rawNameSource} ${String(row.reseller_notes || row.admin_notes || row.notes || row.observacao || '')}`,
-      );
-    const email = String(row.email || '').trim().toLowerCase();
+      extractPhoneFromText(`${rawNameSource} ${cleanNotes}`);
+    const email = stripHtmlText(row.email || '').toLowerCase();
     const expiresAt = parseFlexibleExpiry(
       pickMappedRaw(row, mapping?.expiresAtField, [
         row.expiresAt,
@@ -594,21 +705,27 @@ export function parseCustomersWithMapping(
       ]),
     );
 
-    const statusRaw = pickMappedString(row, mapping?.statusField, [
-      row.status,
-      row.situacao,
-      row.enabled,
-      row.admin_enabled,
-    ]).toLowerCase();
+    const statusRaw = stripHtmlText(
+      pickMappedString(row, mapping?.statusField, [
+        row.status,
+        row.situacao,
+        row.enabled,
+        row.admin_enabled,
+      ]),
+    ).toLowerCase();
     const isBlocked =
       statusRaw === 'blocked' ||
       statusRaw === 'bloqueado' ||
+      statusRaw === 'bloqueada' ||
       statusRaw === 'suspenso' ||
       statusRaw === 'suspended' ||
       statusRaw === 'disabled' ||
+      statusRaw === 'desativado' ||
+      statusRaw === 'desativada' ||
       statusRaw === 'ban' ||
       statusRaw === 'banned' ||
       statusRaw === 'inactive' ||
+      statusRaw === 'inativo' ||
       statusRaw === '0' ||
       statusRaw === 'false' ||
       row.enabled === 0 ||
@@ -621,8 +738,42 @@ export function parseCustomersWithMapping(
     const expMs = new Date(expiresAt).getTime();
     let status: ParsedExternalCustomer['status'] = 'ACTIVE';
     if (isBlocked) status = 'BLOCKED';
-    else if (statusRaw === 'expired' || statusRaw === 'expirado' || expMs <= Date.now()) status = 'EXPIRED';
-    else if (expMs - Date.now() <= 5 * 24 * 60 * 60 * 1000) status = 'EXPIRING';
+    else if (
+      statusRaw === 'expired' ||
+      statusRaw === 'expirado' ||
+      statusRaw === 'expirada' ||
+      statusRaw === 'vencido' ||
+      statusRaw === 'vencida' ||
+      expMs <= Date.now()
+    ) {
+      status = 'EXPIRED';
+    } else if (expMs - Date.now() <= 5 * 24 * 60 * 60 * 1000) {
+      status = 'EXPIRING';
+    }
+
+    const chargedValueCents = parseMonetaryCents(
+      row.charged_value ?? row.value ?? row.valor ?? row.price ?? row.plan_price,
+    );
+    const createdAtExternal = parseBrDateTimeToIso(
+      row.created_at ?? row.createdAt ?? row.data_cadastro ?? row.registered_at,
+    );
+    const resellerName = stripHtmlText(
+      row.reseller_name ?? row.reseller ?? row.revendedor ?? row.owner_name ?? '',
+    ) || undefined;
+    const rawConnections = Number.parseInt(
+      stripHtmlText(row.max_connections ?? row.connections ?? row.conexoes ?? row.screens ?? row.telas ?? ''),
+      10,
+    );
+    const maxConnections =
+      Number.isFinite(rawConnections) && rawConnections > 0 ? rawConnections : undefined;
+
+    const scrubbedMeta = scrubRawMetadata(row);
+    if (isTrialRow) scrubbedMeta.isTrial = true;
+    if (resellerName) scrubbedMeta.reseller_name = resellerName;
+    if (maxConnections !== undefined) scrubbedMeta.max_connections = maxConnections;
+    if (createdAtExternal) scrubbedMeta.createdAtExternal = createdAtExternal;
+    if (chargedValueCents !== null) scrubbedMeta.chargedValueCents = chargedValueCents;
+    if (cleanNotes) scrubbedMeta.cleanNotes = cleanNotes;
 
     out.push({
       externalId,
@@ -637,12 +788,14 @@ export function parseCustomersWithMapping(
       planExternalId: extractBouquetPlanId(row),
       planName:
         row.package_name || row.plan_name || row.plano || row.bouquet_name
-          ? String(row.package_name || row.plan_name || row.plano || row.bouquet_name).trim()
+          ? stripHtmlText(row.package_name || row.plan_name || row.plano || row.bouquet_name)
           : undefined,
-      notes: String(
-        row.reseller_notes || row.admin_notes || row.notes || row.observacao || row.obs || 'Sincronizado via API externa',
-      ).trim(),
-      rawMetadata: scrubRawMetadata(row),
+      notes: cleanNotes || 'Sincronizado via API externa',
+      chargedValueCents,
+      createdAtExternal,
+      resellerName,
+      maxConnections,
+      rawMetadata: scrubbedMeta,
     });
   }
   return { customers: out, detectedFields };

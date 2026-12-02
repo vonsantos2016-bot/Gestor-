@@ -881,7 +881,7 @@
       "creditsTotal": 500,
       "creditsRemaining": 500,
       "status": "ONLINE",
-      "lastSyncAt": "2026-11-29T19:12:20.524Z",
+      "lastSyncAt": "2026-12-02T13:14:31.121Z",
       "credentials": {
         "usernameEnc": "rNgGUZSgo5Ql3vGw:/NXiwGNihgaz5jvhMbebxw==:p6wXvevaNmBpoHUA9w==",
         "passwordEnc": "Gl4465UQmkwn1NAq:WjuTsSe1BJ4wc+Mo3+R1ZQ==:O0tJoO39uOE=",
@@ -890,7 +890,7 @@
       },
       "customActions": {},
       "createdAt": "2026-11-29T18:31:26.620Z",
-      "updatedAt": "2026-11-29T19:12:20.524Z"
+      "updatedAt": "2026-12-02T13:14:31.121Z"
     },
     {
       "id": "srv_7188e29e4258fa49",
@@ -901,9 +901,9 @@
       "integrationMode": "REST_API",
       "sandbox": false,
       "creditsTotal": 500,
-      "creditsRemaining": 7,
+      "creditsRemaining": 2,
       "status": "ONLINE",
-      "lastSyncAt": "2026-11-29T19:12:21.504Z",
+      "lastSyncAt": "2026-12-02T13:14:31.913Z",
       "credentials": {
         "usernameEnc": "",
         "passwordEnc": "",
@@ -912,7 +912,7 @@
       },
       "customActions": {},
       "createdAt": "2026-11-29T18:39:54.758Z",
-      "updatedAt": "2026-11-29T19:12:21.504Z"
+      "updatedAt": "2026-12-02T13:14:31.913Z"
     },
     {
       "id": "srv_f3c2d84bf7166151",
@@ -1942,6 +1942,28 @@
       },
       "createdAt": "2026-12-02T03:19:04.497Z",
       "updatedAt": "2026-12-02T03:19:04.497Z"
+    },
+    {
+      "id": "srv_5c2d7c67bcd0c368",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "name": "acessopainel2.com",
+      "type": "CUSTOM",
+      "url": "https://acessopainel2.com",
+      "integrationMode": "WEB_SESSION",
+      "sandbox": false,
+      "creditsTotal": 500,
+      "creditsRemaining": 2.93,
+      "status": "ONLINE",
+      "lastSyncAt": "2026-12-02T13:16:11.300Z",
+      "credentials": {
+        "usernameEnc": "xMbIvGEJRChTB1vB:MHXMWIfuZFNu1tOfMPUwpA==:tOgFdIOIhzjDarWZnA==",
+        "passwordEnc": "OjtCxYJVH3DcFC7H:RH+L32bc0LfYjq6wHgGDqg==:jwYyIhyaTvI=",
+        "apiKeyEnc": "",
+        "proxyEnc": ""
+      },
+      "createdAt": "2026-12-02T13:15:50.007Z",
+      "updatedAt": "2026-12-02T13:16:11.300Z",
+      "sessionCookie": "PHPSESSID=08eb92461f1e6c2e55707afd8ceac44f; keep_logged=1"
     }
   ],
   "plans": [
@@ -15004,7 +15026,9 @@
       "active": true,
       "billingMessageTemplate": "Olá {{nome}}, seu acesso ({{usuario}}) no plano {{plano}} vence em {{vencimento}}. Pague via Pix para renovar automaticamente por +{{dias}} dias.",
       "reminderDaysBefore": 3,
-      "updatedAt": "2026-11-28T18:26:16.929Z"
+      "updatedAt": "2026-11-28T18:26:16.929Z",
+      "renewalReceiptTemplate": "Pagamento confirmado! Olá {{nome}}, seu acesso ({{usuario}}) no plano {{plano}} foi renovado até {{vencimento}} (+{{dias}} dias).",
+      "autoCollectionEnabled": true
     },
     {
       "id": "wpp_e464ac1c41ab8c0f",
@@ -17076,6 +17100,147 @@
   ],
   "quotes": [],
   "logs": [
+    {
+      "id": "log_7b7d61e3c4250e5c",
+      "createdAt": "2026-12-02T13:16:11.315Z",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "action": "SYNC_SERVER_DATA",
+      "engine": "WEB_SESSION",
+      "status": "SUCCESS",
+      "summary": "Sincronização em 1 lote(s): 0 novos, 0 atualizados (0 pendentes de revisão). Saldo: 2.93 créditos.",
+      "durationMs": 1634,
+      "sandbox": false,
+      "errorScreenshot": null,
+      "metadata": {
+        "serverId": "srv_5c2d7c67bcd0c368",
+        "batchesProcessed": 1,
+        "customersProcessed": 0,
+        "pendingReviewCount": 0,
+        "operator": "vonsantos2016@gmail.com"
+      }
+    },
+    {
+      "id": "log_2540bbd260a6cc3f",
+      "createdAt": "2026-12-02T13:15:55.188Z",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "action": "TEST_CONNECTION",
+      "engine": "WEB_SESSION",
+      "status": "SUCCESS",
+      "summary": "Conexão OK com \"acessopainel2.com\" (HTTP 200) · 0 registro(s) encontrado(s). Saldo: 2.93 créditos.",
+      "durationMs": 1573,
+      "sandbox": false,
+      "errorScreenshot": null,
+      "metadata": {
+        "serverId": "srv_5c2d7c67bcd0c368",
+        "httpStatus": 200,
+        "creditsRemaining": 2.93,
+        "recordsFound": 0
+      }
+    },
+    {
+      "id": "log_6b46474a3c084074",
+      "createdAt": "2026-12-02T13:15:51.956Z",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "action": "TEST_CONNECTION",
+      "engine": "WEB_SESSION",
+      "status": "SUCCESS",
+      "summary": "Conexão OK com \"acessopainel2.com\" (HTTP 200) · 0 registro(s) encontrado(s). Saldo: 2.93 créditos.",
+      "durationMs": 1297,
+      "sandbox": false,
+      "errorScreenshot": null,
+      "metadata": {
+        "serverId": "srv_5c2d7c67bcd0c368",
+        "httpStatus": 200,
+        "creditsRemaining": 2.93,
+        "recordsFound": 0
+      }
+    },
+    {
+      "id": "log_38e0d83b53d7508f",
+      "createdAt": "2026-12-02T13:15:50.330Z",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "action": "CREATE_SERVER",
+      "engine": "WEB_SESSION",
+      "status": "SUCCESS",
+      "summary": "Servidor \"acessopainel2.com\" cadastrado com credenciais criptografadas (AES-256-GCM).",
+      "durationMs": 18,
+      "sandbox": false,
+      "errorScreenshot": null,
+      "metadata": {
+        "serverId": "srv_5c2d7c67bcd0c368",
+        "type": "CUSTOM"
+      }
+    },
+    {
+      "id": "log_4a5e3a6fa36ad080",
+      "createdAt": "2026-12-02T13:14:31.928Z",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "action": "TEST_CONNECTION",
+      "engine": "REST_API",
+      "status": "SUCCESS",
+      "summary": "Conexão OK com \"P2\" (HTTP 200) · 70 registro(s) encontrado(s). Saldo: 2 créditos.",
+      "durationMs": 719,
+      "sandbox": false,
+      "errorScreenshot": null,
+      "metadata": {
+        "serverId": "srv_7188e29e4258fa49",
+        "httpStatus": 200,
+        "creditsRemaining": 2,
+        "recordsFound": 70
+      }
+    },
+    {
+      "id": "log_2ee5d737f74b4e4d",
+      "createdAt": "2026-12-02T13:14:31.137Z",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "action": "TEST_CONNECTION",
+      "engine": "WEB_SESSION",
+      "status": "SANDBOX",
+      "summary": "Teste em Sandbox concluído para \"Hshdhdhh\" · 0 registro(s) encontrado(s). Saldo: 500 créditos.",
+      "durationMs": 45,
+      "sandbox": true,
+      "errorScreenshot": null,
+      "metadata": {
+        "serverId": "srv_c73d7e9cf3da4d9e",
+        "creditsRemaining": 500,
+        "recordsFound": 0
+      }
+    },
+    {
+      "id": "log_8811d778442b198c",
+      "createdAt": "2026-12-02T13:11:57.825Z",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "action": "TEST_CONNECTION",
+      "engine": "REST_API",
+      "status": "SUCCESS",
+      "summary": "Conexão OK com \"P2\" (HTTP 200) · 70 registro(s) encontrado(s). Saldo: 2 créditos.",
+      "durationMs": 806,
+      "sandbox": false,
+      "errorScreenshot": null,
+      "metadata": {
+        "serverId": "srv_7188e29e4258fa49",
+        "httpStatus": 200,
+        "creditsRemaining": 2,
+        "recordsFound": 70
+      }
+    },
+    {
+      "id": "log_93cb3b9247e89003",
+      "createdAt": "2026-12-02T13:11:56.917Z",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "action": "TEST_CONNECTION",
+      "engine": "WEB_SESSION",
+      "status": "SANDBOX",
+      "summary": "Teste em Sandbox concluído para \"Hshdhdhh\" · 0 registro(s) encontrado(s). Saldo: 500 créditos.",
+      "durationMs": 45,
+      "sandbox": true,
+      "errorScreenshot": null,
+      "metadata": {
+        "serverId": "srv_c73d7e9cf3da4d9e",
+        "creditsRemaining": 500,
+        "recordsFound": 0
+      }
+    },
     {
       "id": "log_ae266bb86189108b",
       "createdAt": "2026-12-02T03:19:04.481Z",

@@ -1,5 +1,5 @@
 import { enqueuePanelOperation, getPanelAdapter } from './adapters/PanelAdapter.ts';
-import type { ExternalParsedCustomer, ExternalParsedPlan } from './adapters/PanelAdapter.ts';
+import type { CustomersBatchResult, ExternalParsedCustomer, ExternalParsedPlan } from './adapters/PanelAdapter.ts';
 import { encryptSecret } from './crypto.ts';
 import { addIntegrationLog, getDb, newId, persistStore } from './store.ts';
 import type { ServerRecord, SyncJobProgress } from './types.ts';
@@ -101,14 +101,21 @@ function applyUpsertBatch(
     if (!matchedPlan) continue;
     if (extCus.pendingReview) pendingReviewCount += 1;
 
-    // Match first by unique externalId within tenant+server, fallback to username
-    const existingCustomer = db.customers.find(
-      (c) =>
-        c.tenantId === tenantId &&
-        c.serverId === server.id &&
-        ((extCus.externalId && c.externalId && c.externalId === extCus.externalId) ||
-          c.username.toLowerCase() === extCus.username.toLowerCase()),
-    );
+    const existingCustomer =
+      (extCus.externalId
+        ? db.customers.find(
+            (c) =>
+              c.tenantId === tenantId &&
+              c.serverId === server.id &&
+              c.externalId === extCus.externalId,
+          )
+        : undefined) ||
+      db.customers.find(
+        (c) =>
+          c.tenantId === tenantId &&
+          c.serverId === server.id &&
+          c.username.toLowerCase() === extCus.username.toLowerCase(),
+      );
 
     if (existingCustomer) {
       // Do not resurrect intentionally soft-deleted customers unless re-enabled explicitly
@@ -118,8 +125,22 @@ function applyUpsertBatch(
         existingCustomer.name = extCus.name;
         existingCustomer.pendingReview = extCus.pendingReview;
       }
-      if (extCus.externalId && !existingCustomer.externalId) {
+      if (extCus.externalId) {
         existingCustomer.externalId = extCus.externalId;
+      }
+      if (extCus.username) {
+        existingCustomer.username = extCus.username;
+      }
+      if ((extCus.planExternalId || extCus.planName) && matchedPlan) {
+        existingCustomer.planId = matchedPlan.id;
+      }
+      if (typeof extCus.chargedValueCents === 'number' && extCus.chargedValueCents > 0) {
+        existingCustomer.planPriceCents = extCus.chargedValueCents;
+      }
+      if (extCus.notes && extCus.notes !== 'Sincronizado via API externa') {
+        existingCustomer.notes = extCus.notes;
+      } else if (!existingCustomer.notes && extCus.notes) {
+        existingCustomer.notes = extCus.notes;
       }
       existingCustomer.status = extCus.status;
       existingCustomer.expiresAt = extCus.expiresAt;
@@ -142,6 +163,7 @@ function applyUpsertBatch(
         pendingReview: extCus.pendingReview,
         syncError: false,
         whatsapp: extCus.whatsapp,
+        planPriceCents: extCus.chargedValueCents ?? null,
         email: extCus.email,
         username: extCus.username,
         passwordEnc: encryptSecret(extCus.password || ''),
@@ -212,6 +234,9 @@ export async function runServerSyncJob(
     let firstClientsSample: unknown = null;
     let actionHint: string | undefined;
     let anyBatchOk = false;
+    let confirmedEmptyList = false;
+    let totalPagesConsulted = 0;
+    let batchTechnicalLog: CustomersBatchResult['technicalLog'] | undefined;
 
     for (let page = 1; page <= MAX_BATCH_PAGES; page += 1) {
       if (page > 1) {
@@ -229,12 +254,17 @@ export async function runServerSyncJob(
         firstClientsStatus = batch.statusText;
         firstClientsSample = batch.rawSample;
         actionHint = batch.actionUsed;
+        confirmedEmptyList = Boolean(batch.isConfirmedEmptyList);
+        if (batch.technicalLog) {
+          batchTechnicalLog = batch.technicalLog;
+        }
         preserveDecimalCredits(server, batch.creditsRemaining);
       }
 
       if (!batch.ok) break;
       anyBatchOk = true;
-      job.batchesProcessed = page;
+      totalPagesConsulted = batch.pagesConsulted ?? page;
+      job.batchesProcessed = totalPagesConsulted;
 
       if (batch.customers.length === 0) break;
 
@@ -259,22 +289,31 @@ export async function runServerSyncJob(
     }
 
     const nowIso = new Date().toISOString();
-    const upsertStats = applyUpsertBatch(
-      job.tenantId,
-      server,
-      plansRes.plans,
-      allCustomers,
-      nowIso,
-    );
+    const existingServerCustomerCount = db.customers.filter(
+      (c) => c.tenantId === job.tenantId && c.serverId === server.id && !c.deletedAt,
+    ).length;
+
+    // Se a extração falhou, NÃO aplicar upsert vazio e PRESERVAR clientes existentes
+    const upsertStats = anyBatchOk
+      ? applyUpsertBatch(
+          job.tenantId,
+          server,
+          plansRes.plans,
+          allCustomers,
+          nowIso,
+        )
+      : { importedPlans: 0, importedCustomers: 0, updatedCustomers: 0, pendingReviewCount: 0 };
 
     // Prune orphaned plans/customers from previously deleted servers in this tenant
     const validServerIds = new Set(db.servers.filter((s) => s.tenantId === job.tenantId).map((s) => s.id));
     db.plans = db.plans.filter((p) => p.tenantId !== job.tenantId || validServerIds.has(p.serverId));
     db.customers = db.customers.filter((c) => c.tenantId !== job.tenantId || validServerIds.has(c.serverId));
 
-    const overallOk = infoRes.ok || anyBatchOk || plansRes.ok;
+    const overallOk = anyBatchOk;
     server.status = overallOk ? 'ONLINE' : 'OFFLINE';
-    server.lastSyncAt = nowIso;
+    if (overallOk) {
+      server.lastSyncAt = nowIso;
+    }
     server.updatedAt = nowIso;
     persistStore();
 
@@ -283,15 +322,20 @@ export async function runServerSyncJob(
     job.updatedCustomers = upsertStats.updatedCustomers;
     job.pendingReviewCount = upsertStats.pendingReviewCount;
     job.status = overallOk ? 'COMPLETED' : 'FAILED';
+    if (!overallOk) {
+      job.error = firstClientsStatus;
+    }
     job.summary = overallOk
-      ? `Sincronização em ${job.batchesProcessed || 1} lote(s): ${upsertStats.importedCustomers} novos, ${upsertStats.updatedCustomers} atualizados (${upsertStats.pendingReviewCount} pendentes de revisão). Saldo: ${server.creditsRemaining} créditos.`
-      : `Nenhum endpoint de listagem respondeu em "${server.name}". Verifique o diagnóstico.`;
+      ? allCustomers.length === 0 && confirmedEmptyList
+        ? `Sincronização concluída (${totalPagesConsulted || 1} página): painel confirmou 0 clientes cadastrados. Saldo: ${server.creditsRemaining} créditos.`
+        : `Sincronização em ${totalPagesConsulted || 1} página(s): ${allCustomers.length} encontrados, ${upsertStats.importedCustomers} novos, ${upsertStats.updatedCustomers} atualizados (${upsertStats.pendingReviewCount} pendentes). Saldo: ${server.creditsRemaining} créditos.`
+      : `Falha na extração de clientes em "${server.name}" (${firstClientsStatus}). ${existingServerCustomerCount} cliente(s) existente(s) preservado(s).`;
     job.diagnostics = {
       infoStatus: infoRes.ok
         ? `OK (${infoRes.actionUsed || 'info'})`
         : `${infoRes.httpStatus ?? 'ERR'}: ${infoRes.message}`,
       clientsStatus: anyBatchOk
-        ? `${firstClientsStatus} · ${allCustomers.length} registros (${job.batchesProcessed} lotes)`
+        ? `${firstClientsStatus} · ${allCustomers.length} registros (${totalPagesConsulted || 1} páginas)`
         : firstClientsStatus,
       plansStatus: plansRes.statusText,
       rawSamples: {
@@ -315,7 +359,16 @@ export async function runServerSyncJob(
         serverId: server.id,
         batchesProcessed: job.batchesProcessed,
         customersProcessed: job.customersProcessed,
+        importedCustomers: job.importedCustomers,
+        updatedCustomers: job.updatedCustomers,
         pendingReviewCount: job.pendingReviewCount,
+        authStatus: batchTechnicalLog?.authStatus ?? null,
+        connectionStatus: batchTechnicalLog?.connectionStatus ?? null,
+        endpointUsed: batchTechnicalLog?.endpointUsed ?? null,
+        httpStatus: batchTechnicalLog?.httpStatus ?? infoRes.httpStatus ?? null,
+        responseTimeMs: batchTechnicalLog?.responseTimeMs ?? Date.now() - start,
+        pagesConsulted: batchTechnicalLog?.pagesConsulted ?? totalPagesConsulted,
+        failureReason: batchTechnicalLog?.failureReason ?? (overallOk ? null : firstClientsStatus),
         operator: actorEmail || null,
       },
     });

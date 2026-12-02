@@ -23,6 +23,7 @@ import {
   resolveCandidateEndpoint,
 } from '../panelAuthHelpers.ts';
 import {
+  blockCustomerViaHttp,
   clearRpaSessionCache,
   clearStealthRpaCache,
   enqueuePanelOperation,
@@ -30,6 +31,7 @@ import {
   inspectPanelWithHttp,
   renewCustomerViaHttp,
 } from './rpaHttp.ts';
+import type { RpaTechnicalLog } from './rpaHttp.ts';
 import { probeServerUrl, validatePublicHttpsUrl } from '../ssrf.ts';
 import type { ServerRecord } from '../types.ts';
 
@@ -70,6 +72,7 @@ export interface ExternalClientsFullResult {
   customers: ExternalParsedCustomer[];
   batchesProcessed: number;
   creditsRemaining?: number;
+  technicalLog?: RpaTechnicalLog;
   rawSample: unknown;
 }
 
@@ -93,6 +96,10 @@ export interface ExternalParsedCustomer {
   planExternalId?: string;
   planName?: string;
   notes: string;
+  chargedValueCents?: number | null;
+  createdAtExternal?: string;
+  resellerName?: string;
+  maxConnections?: number;
   rawMetadata: Record<string, unknown>;
 }
 
@@ -103,8 +110,11 @@ export interface CustomersBatchResult {
   customers: ExternalParsedCustomer[];
   totalPages?: number;
   totalCount?: number;
+  pagesConsulted?: number;
+  isConfirmedEmptyList?: boolean;
   creditsRemaining?: number;
   detectedFields?: string[];
+  technicalLog?: RpaTechnicalLog;
   rawSample: unknown;
 }
 
@@ -1028,7 +1038,13 @@ class RestApiPanelAdapter implements PanelAdapter {
         0,
     );
     const totalCountRaw = Number(
-      rawObj?.total ?? rawObj?.count ?? paginationObj?.total ?? paginationObj?.count ?? 0,
+      rawObj?.recordsFiltered ??
+        rawObj?.recordsTotal ??
+        rawObj?.total ??
+        rawObj?.count ??
+        paginationObj?.total ??
+        paginationObj?.count ??
+        0,
     );
 
     return {
@@ -1182,7 +1198,7 @@ class WebSessionPanelAdapter implements PanelAdapter {
         ok: rpa.ok,
         httpStatus: rpa.httpStatus,
         actionUsed: rpa.actionUsed,
-        recordsFound: rpa.ok ? rpa.customers.length : null,
+        recordsFound: rpa.ok ? (rpa.totalRecordsReported ?? rpa.customers.length) : null,
         detectedFields: rpa.detectedFields,
         creditsRemaining: rpa.creditsRemaining,
         message: rpa.message,
@@ -1232,14 +1248,16 @@ class WebSessionPanelAdapter implements PanelAdapter {
     if (this.shouldUseLightweightHttpRpa(server)) {
       const rpa = await inspectPanelWithHttp(server);
       return {
-        ok: rpa.customers.length > 0 || rpa.ok,
-        statusText:
-          rpa.customers.length > 0
-            ? `OK (HTTP RPA Leve · ${rpa.customers.length} clientes)`
-            : rpa.message,
+        ok: rpa.ok,
+        statusText: rpa.ok
+          ? rpa.customers.length > 0
+            ? `OK (HTTP RPA Leve · ${rpa.customers.length} clientes em ${rpa.pagesConsulted} página(s))`
+            : `OK (Lista vazia confirmada · ${rpa.pagesConsulted} página)`
+          : rpa.message,
         customers: rpa.customers,
-        batchesProcessed: rpa.customers.length > 0 ? 1 : 0,
+        batchesProcessed: rpa.pagesConsulted || (rpa.ok ? 1 : 0),
         creditsRemaining: rpa.creditsRemaining,
+        technicalLog: rpa.technicalLog,
         rawSample: rpa.clientsRawSample ?? rpa.infoDiagnostic,
       };
     }
@@ -1295,17 +1313,21 @@ class WebSessionPanelAdapter implements PanelAdapter {
     if (this.shouldUseLightweightHttpRpa(server)) {
       const rpa = await inspectPanelWithHttp(server);
       return {
-        ok: rpa.customers.length > 0 || rpa.ok,
-        statusText:
-          rpa.customers.length > 0
-            ? `OK (HTTP RPA Leve · ${rpa.customers.length} clientes)`
-            : rpa.message,
+        ok: rpa.ok,
+        statusText: rpa.ok
+          ? rpa.customers.length > 0
+            ? `OK (HTTP RPA Leve · ${rpa.customers.length} clientes em ${rpa.pagesConsulted} página(s))`
+            : `OK (Lista vazia confirmada · ${rpa.pagesConsulted} página)`
+          : rpa.message,
         actionUsed: rpa.actionUsed,
         customers: rpa.customers,
         totalPages: 1,
-        totalCount: rpa.customers.length,
+        totalCount: rpa.totalRecordsReported ?? rpa.customers.length,
+        pagesConsulted: rpa.pagesConsulted,
+        isConfirmedEmptyList: rpa.isConfirmedEmptyList,
         creditsRemaining: rpa.creditsRemaining,
         detectedFields: rpa.detectedFields,
+        technicalLog: rpa.technicalLog,
         rawSample: rpa.clientsRawSample ?? rpa.infoDiagnostic,
       };
     }
@@ -1361,6 +1383,12 @@ class WebSessionPanelAdapter implements PanelAdapter {
     server: ServerRecord,
     params: { externalId?: string | null; username: string; unblock: boolean },
   ): Promise<PanelCallResult> {
+    if (this.shouldUseLightweightHttpRpa(server)) {
+      const httpRes = await blockCustomerViaHttp(server, params);
+      if (httpRes.ok) {
+        return httpRes;
+      }
+    }
     return PanelConnectorService.blockCustomer(server, params.username, params.unblock, params.externalId);
   }
 

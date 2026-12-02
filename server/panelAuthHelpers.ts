@@ -143,3 +143,11 @@ export function resolveCandidateEndpoint(baseUrl: string, candidate: string): st
   }
   return `${cleanBase}${cleanCandidate.startsWith('/') ? cleanCandidate : `/${cleanCandidate}`}`;
 }
+
+export function normalizeOptionalRoutePath(raw?: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `/${trimmed.replace(/^\/+/, '')}`;
+}

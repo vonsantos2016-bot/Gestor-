@@ -11,6 +11,7 @@ import {
   extractTokenFromLoginResponse,
   maskHeadersForDiagnostic,
   maskUrlForDiagnostic,
+  normalizeOptionalRoutePath,
   normalizeTokenValue,
 } from './panelAuthHelpers.ts';
 import { getPanelAdapter } from './adapters/PanelAdapter.ts';
@@ -367,6 +368,168 @@ test('PanelConnectorService: requestWithSession logs masked 401, authenticates v
   } finally {
     globalThis.fetch = originalFetch;
     console.error = originalConsoleError;
+  }
+});
+
+test('panelAuthHelpers & PanelConnectorService: normaliza clientsPath/configPath e usa rotas dinâmicas na sincronização e renovação', async () => {
+  assert.equal(normalizeOptionalRoutePath('p2p/clients'), '/p2p/clients');
+  assert.equal(normalizeOptionalRoutePath('  ///p2p/clients  '), '/p2p/clients');
+  assert.equal(normalizeOptionalRoutePath(''), undefined);
+  assert.equal(normalizeOptionalRoutePath(undefined), undefined);
+
+  const originalFetch = globalThis.fetch;
+  const calledUrls: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+    calledUrls.push(`${method} ${url}`);
+
+    if (url.endsWith('/p2p/clients') && method === 'GET') {
+      return new Response(
+        JSON.stringify([
+          {
+            id: '777',
+            username: 'cliente_p2p',
+            name: 'Cliente P2P',
+            expiresAt: '2027-05-01T00:00:00Z',
+            package_id: 'pkg_p2p_30',
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url.endsWith('/p2p/config') && method === 'GET') {
+      return new Response(
+        JSON.stringify({
+          config: {
+            plans: [{ id: 'pkg_p2p_30', name: 'P2P Mensal', durationDays: 30, price: 30 }],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url.endsWith('/p2p/clients/777/renew') && method === 'POST') {
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      assert.equal(body.externalId, '777');
+      assert.equal(body.days, 30);
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const server: ServerRecord = {
+      id: 'srv_dynamic_routes',
+      tenantId: 'tnt_dyn',
+      name: 'Painel P2P Dinâmico',
+      type: 'CUSTOM',
+      url: 'https://93.184.216.34',
+      clientsPath: 'p2p/clients',
+      configPath: 'p2p/config',
+      integrationMode: 'WEB_SESSION',
+      sandbox: false,
+      creditsTotal: 200,
+      creditsRemaining: 100,
+      status: 'ONLINE',
+      lastSyncAt: null,
+      sessionCookie: 'Bearer dynamic_token_ok',
+      credentials: {
+        usernameEnc: encryptSecret('admin'),
+        passwordEnc: encryptSecret('123456'),
+        apiKeyEnc: '',
+        proxyEnc: '',
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const clientsRes = await PanelConnectorService.listClientsViaSession(server);
+    assert.equal(clientsRes.ok, true);
+    assert.equal(clientsRes.customers.length, 1);
+    assert.equal(clientsRes.customers[0].externalId, '777');
+
+    const plansRes = await PanelConnectorService.listPlansViaSession(server);
+    assert.equal(plansRes.ok, true);
+    assert.equal(plansRes.plans.length, 1);
+    assert.equal(plansRes.plans[0].name, 'P2P Mensal');
+
+    const renewRes = await PanelConnectorService.renewCustomer(server, 'cliente_p2p', 30);
+    assert.equal(renewRes.ok, true);
+    assert.ok(calledUrls.includes('GET https://93.184.216.34/p2p/clients'));
+    assert.ok(calledUrls.includes('GET https://93.184.216.34/p2p/config'));
+    assert.ok(calledUrls.includes('POST https://93.184.216.34/p2p/clients/777/renew'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('PanelConnectorService: utiliza padrões /iptv/clients e /store/config quando rotas não são informadas', async () => {
+  const originalFetch = globalThis.fetch;
+  const calledUrls: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+    calledUrls.push(`${method} ${url}`);
+
+    if (url.endsWith('/iptv/clients') && method === 'GET') {
+      return new Response(
+        JSON.stringify([{ id: '90', username: 'padrao_user', expiresAt: '2027-06-01T00:00:00Z' }]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.endsWith('/store/config') && method === 'GET') {
+      return new Response(
+        JSON.stringify({ plans: [{ id: '1', name: 'IPTV Padrão', durationDays: 30, price: 35 }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const server: ServerRecord = {
+      id: 'srv_default_routes',
+      tenantId: 'tnt_def',
+      name: 'Painel Padrão',
+      type: 'CUSTOM',
+      url: 'https://93.184.216.34',
+      integrationMode: 'WEB_SESSION',
+      sandbox: false,
+      creditsTotal: 100,
+      creditsRemaining: 50,
+      status: 'ONLINE',
+      lastSyncAt: null,
+      sessionCookie: 'Bearer default_token_ok',
+      credentials: {
+        usernameEnc: encryptSecret('admin'),
+        passwordEnc: encryptSecret('123456'),
+        apiKeyEnc: '',
+        proxyEnc: '',
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const clientsRes = await PanelConnectorService.listClientsViaSession(server);
+    assert.equal(clientsRes.ok, true);
+    assert.equal(clientsRes.customers[0].username, 'padrao_user');
+
+    const plansRes = await PanelConnectorService.listPlansViaSession(server);
+    assert.equal(plansRes.ok, true);
+    assert.equal(plansRes.plans[0].name, 'IPTV Padrão');
+
+    assert.ok(calledUrls.includes('GET https://93.184.216.34/iptv/clients'));
+    assert.ok(calledUrls.includes('GET https://93.184.216.34/store/config'));
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 

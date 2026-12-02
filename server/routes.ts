@@ -17,6 +17,7 @@ import {
 } from './crypto.ts';
 import type { AccessTokenPayload } from './crypto.ts';
 import { PIX_PROVIDER_META } from './pix.ts';
+import { normalizeOptionalRoutePath } from './panelAuthHelpers.ts';
 import {
   getPaymentGatewayStrategy,
   normalizeCpfCnpj,
@@ -171,6 +172,8 @@ function sanitizeServer(server: ServerRecord) {
     name: server.name,
     type: server.type,
     url: server.url,
+    clientsPath: normalizeOptionalRoutePath(server.clientsPath) || '',
+    configPath: normalizeOptionalRoutePath(server.configPath) || '',
     integrationMode: server.integrationMode,
     sandbox: server.sandbox,
     creditsTotal: server.creditsTotal,
@@ -1129,8 +1132,25 @@ export function createApiRouter(): express.Router {
     }
 
     const creds = req.body?.credentials || {};
+    const clientsPath = normalizeOptionalRoutePath(req.body?.clientsPath);
+    const configPath = normalizeOptionalRoutePath(req.body?.configPath);
     const fieldMapping = sanitizeFieldMapping(req.body?.fieldMapping);
     const rpaConfig = sanitizeRpaConfig(req.body?.rpaConfig);
+
+    if (clientsPath && /^https?:\/\//i.test(clientsPath)) {
+      const clientsSsrf = await validatePublicHttpsUrl(clientsPath);
+      if (!clientsSsrf.valid) {
+        res.status(400).json({ error: `Rota de Clientes inválida: ${clientsSsrf.error}` });
+        return;
+      }
+    }
+    if (configPath && /^https?:\/\//i.test(configPath)) {
+      const configSsrf = await validatePublicHttpsUrl(configPath);
+      if (!configSsrf.valid) {
+        res.status(400).json({ error: `Rota de Planos/Config inválida: ${configSsrf.error}` });
+        return;
+      }
+    }
 
     if (rpaConfig?.loginUrl) {
       const loginSsrf = await validatePublicHttpsUrl(rpaConfig.loginUrl);
@@ -1164,6 +1184,8 @@ export function createApiRouter(): express.Router {
       name,
       type: VALID_SERVER_TYPES.has(typeRaw) ? typeRaw : 'CUSTOM',
       url: ssrfCheck.normalizedUrl.replace(/\/$/, ''),
+      clientsPath,
+      configPath,
       integrationMode: resolvedMode,
       sandbox,
       creditsTotal,
@@ -1226,6 +1248,28 @@ export function createApiRouter(): express.Router {
     }
 
     if (req.body?.name !== undefined) server.name = String(req.body.name).trim() || server.name;
+    if (req.body?.clientsPath !== undefined) {
+      const normalizedClientsPath = normalizeOptionalRoutePath(req.body.clientsPath);
+      if (normalizedClientsPath && /^https?:\/\//i.test(normalizedClientsPath)) {
+        const clientsSsrf = await validatePublicHttpsUrl(normalizedClientsPath);
+        if (!clientsSsrf.valid) {
+          res.status(400).json({ error: `Rota de Clientes inválida: ${clientsSsrf.error}` });
+          return;
+        }
+      }
+      server.clientsPath = normalizedClientsPath;
+    }
+    if (req.body?.configPath !== undefined) {
+      const normalizedConfigPath = normalizeOptionalRoutePath(req.body.configPath);
+      if (normalizedConfigPath && /^https?:\/\//i.test(normalizedConfigPath)) {
+        const configSsrf = await validatePublicHttpsUrl(normalizedConfigPath);
+        if (!configSsrf.valid) {
+          res.status(400).json({ error: `Rota de Planos/Config inválida: ${configSsrf.error}` });
+          return;
+        }
+      }
+      server.configPath = normalizedConfigPath;
+    }
     if (req.body?.type && VALID_SERVER_TYPES.has(String(req.body.type).toUpperCase() as ServerType)) {
       server.type = String(req.body.type).toUpperCase() as ServerType;
     }

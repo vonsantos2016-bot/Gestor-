@@ -12,10 +12,19 @@ import crypto from 'node:crypto';
 import * as cheerio from 'cheerio';
 import { CookieJar } from 'tough-cookie';
 import { decryptSecret } from './crypto.ts';
-import { extractCustomerName, extractPhoneFromText, normalizeBrWhatsapp } from './nameExtractor.ts';
+import {
+  extractCreditsFromHtml,
+  extractCreditsFromJson,
+  parseCustomersWithMapping,
+  parseHtmlCustomers as parseHtmlCustomersUnified,
+  parseHtmlPlans,
+  parsePlans,
+  scrubPayloadForDiagnostic,
+} from './adapters/xuiParser.ts';
 import {
   extractTokenFromLoginResponse,
   logExternalPanelHttpError,
+  normalizeOptionalRoutePath,
   normalizeTokenValue,
   resolveCandidateEndpoint,
 } from './panelAuthHelpers.ts';
@@ -26,6 +35,7 @@ import type { ServerRecord } from './types.ts';
 export interface PanelCallResult {
   ok: boolean;
   httpStatus: number | null;
+  actionUsed?: string;
   message: string;
   username?: string;
   password?: string;
@@ -80,27 +90,6 @@ export function isCloudflareChallenge(status: number, headers: Headers, body: st
     return true;
   }
   return false;
-}
-
-function parseFlexibleDateIso(raw: string): string {
-  const trimmed = (raw || '').trim();
-  if (!trimmed) {
-    return new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-  }
-  if (/^\d{10,13}$/.test(trimmed)) {
-    const n = Number.parseInt(trimmed, 10);
-    const ms = trimmed.length >= 13 ? n : n * 1000;
-    const d = new Date(ms);
-    if (!Number.isNaN(d.getTime())) return d.toISOString();
-  }
-  const brMatch = trimmed.match(/(\d{2})\/(\d{2})\/(\d{4})/);
-  if (brMatch) {
-    const d = new Date(`${brMatch[3]}-${brMatch[2]}-${brMatch[1]}T23:59:59Z`);
-    if (!Number.isNaN(d.getTime())) return d.toISOString();
-  }
-  const d = new Date(trimmed);
-  if (!Number.isNaN(d.getTime())) return d.toISOString();
-  return new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 }
 
 export class PanelConnectorService {
@@ -252,7 +241,15 @@ export class PanelConnectorService {
     username: string,
     password: string,
     jar: CookieJar,
-  ): Promise<{ ok: boolean; sessionCookie?: string; message: string; httpStatus?: number; cloudflareBlocked?: boolean } | null> {
+  ): Promise<{
+    ok: boolean;
+    sessionCookie?: string;
+    message: string;
+    httpStatus?: number;
+    cloudflareBlocked?: boolean;
+    creditsRemaining?: number;
+    raw?: unknown;
+  } | null> {
     const customLogin = server.rpaConfig?.loginUrl?.trim()
       ? resolveCandidateEndpoint(baseUrl, server.rpaConfig.loginUrl.trim())
       : null;
@@ -322,6 +319,8 @@ export class PanelConnectorService {
               ok: true,
               sessionCookie: server.sessionCookie,
               httpStatus: step.response.status,
+              creditsRemaining: extractCreditsFromJson(json),
+              raw: scrubPayloadForDiagnostic(json ?? step.bodyText.slice(0, 1500)),
               message: token
                 ? 'Conexão autenticada via Token JWT com sucesso.'
                 : 'Conexão estabelecida com sucesso.',
@@ -345,6 +344,7 @@ export class PanelConnectorService {
               ok: false,
               httpStatus: step.response.status,
               message: 'Usuário ou senha incorretos.',
+              raw: scrubPayloadForDiagnostic(json ?? step.bodyText.slice(0, 1500)),
             };
           }
         }
@@ -358,7 +358,15 @@ export class PanelConnectorService {
 
   public static async login(
     server: ServerRecord,
-  ): Promise<{ ok: boolean; sessionCookie?: string; message: string; httpStatus?: number; cloudflareBlocked?: boolean }> {
+  ): Promise<{
+    ok: boolean;
+    sessionCookie?: string;
+    message: string;
+    httpStatus?: number;
+    cloudflareBlocked?: boolean;
+    creditsRemaining?: number;
+    raw?: unknown;
+  }> {
     if (server.sandbox) {
       const mockCookie = `sandbox_session_${server.id}=active`;
       server.sessionCookie = mockCookie;
@@ -557,6 +565,7 @@ export class PanelConnectorService {
       const baseCookies = await jar.getCookieString(baseUrl);
       const finalCookieStr = serializedCookies || baseCookies;
 
+      const postCredits = extractCreditsFromJson(postJson) ?? extractCreditsFromHtml(postStep.bodyText);
       server.sessionCookie = finalCookieStr || (apiKey ? `Bearer ${apiKey}` : `session_${Date.now()}`);
       server.status = 'ONLINE';
       server.lastSyncAt = new Date().toISOString();
@@ -567,6 +576,15 @@ export class PanelConnectorService {
         ok: true,
         sessionCookie: server.sessionCookie,
         httpStatus: postStep.response.status,
+        creditsRemaining: postCredits,
+        raw: scrubPayloadForDiagnostic(
+          postJson ?? {
+            endpoint: postStep.finalUrl,
+            httpStatus: postStep.response.status,
+            creditsExtracted: postCredits ?? null,
+            htmlPreview: postStep.bodyText.slice(0, 1500),
+          },
+        ),
         message: 'Conexão estabelecida com sucesso.',
       };
     } catch (err) {
@@ -692,65 +710,7 @@ export class PanelConnectorService {
   }
 
   public static parseHtmlCustomers(html: string): { customers: SessionParsedCustomer[]; detectedFields: string[] } {
-    const $ = cheerio.load(html);
-    const customers: SessionParsedCustomer[] = [];
-    const seen = new Set<string>();
-
-    $('table tbody tr').each((_, tr) => {
-      const cells = $(tr)
-        .find('td')
-        .map((__, td) => $(td).text().trim())
-        .get();
-      if (cells.length < 2) return;
-
-      const joined = cells.join(' ');
-      const rowIdAttr = $(tr).attr('data-id') || $(tr).find('[data-id]').first().attr('data-id') || null;
-      const externalId = rowIdAttr || (/^\d+$/.test(cells[0]) ? cells[0] : null);
-      const usernameCandidate =
-        cells.find((c, idx) => idx > 0 && /^[a-zA-Z0-9._-]{3,32}$/.test(c)) ||
-        cells[0];
-
-      if (!usernameCandidate || seen.has(usernameCandidate.toLowerCase())) return;
-      seen.add(usernameCandidate.toLowerCase());
-
-      const expiryCell =
-        cells.find((c) => /\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}/.test(c)) || '';
-      const expiresAt = parseFlexibleDateIso(expiryCell);
-      const whatsapp =
-        normalizeBrWhatsapp(cells.find((c) => /\d{10,13}/.test(c.replace(/\D/g, ''))) || '') ||
-        extractPhoneFromText(joined);
-      const rawNameCell = cells.find((c) => c !== externalId && c !== usernameCandidate && !/^\d{2}\/\d{2}/.test(c)) || usernameCandidate;
-      const extracted = extractCustomerName(rawNameCell, { username: usernameCandidate, externalId });
-
-      const lowerRow = joined.toLowerCase();
-      let status: SessionParsedCustomer['status'] = 'ACTIVE';
-      if (lowerRow.includes('bloq') || lowerRow.includes('suspens') || lowerRow.includes('blocked')) {
-        status = 'BLOCKED';
-      } else {
-        const expMs = new Date(expiresAt).getTime();
-        if (expMs <= Date.now()) status = 'EXPIRED';
-        else if (expMs - Date.now() <= 5 * 24 * 60 * 60 * 1000) status = 'EXPIRING';
-      }
-
-      customers.push({
-        externalId,
-        name: extracted.extractedName,
-        pendingReview: extracted.pendingReview,
-        username: usernameCandidate,
-        password: '',
-        whatsapp,
-        email: '',
-        expiresAt,
-        status,
-        notes: 'Sincronizado via Sessão Web (HTML)',
-        rawMetadata: { cells },
-      });
-    });
-
-    return {
-      customers,
-      detectedFields: customers.length > 0 ? ['username', 'name', 'expiresAt', 'status'] : [],
-    };
+    return parseHtmlCustomersUnified(html);
   }
 
   public static async listClientsViaSession(server: ServerRecord): Promise<{
@@ -758,6 +718,7 @@ export class PanelConnectorService {
     statusText: string;
     customers: SessionParsedCustomer[];
     detectedFields: string[];
+    creditsRemaining?: number;
     rawSample: unknown;
   }> {
     if (server.sandbox) {
@@ -771,90 +732,100 @@ export class PanelConnectorService {
     }
 
     const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const configuredClientsPath = normalizeOptionalRoutePath(server.clientsPath);
+    const defaultClientsUrl = resolveCandidateEndpoint(baseUrl, configuredClientsPath || '/iptv/clients');
     const customPath = (server.rpaConfig?.clientsPageUrl || server.customActions?.clients || '').trim();
-    const candidates = [
-      ...(customPath ? [customPath] : []),
-      `${baseUrl}/api/clients`,
-      `${baseUrl}/api/customers`,
-      `${baseUrl}/api/clientes`,
-      `${baseUrl}/clients`,
-      `${baseUrl}/clientes`,
-      `${baseUrl}/users`,
-      `${baseUrl}/lines`,
-    ];
+    const xuiCandidates =
+      server.type === 'XUI_ONE'
+        ? [
+            `${baseUrl}/lines`,
+            `${baseUrl}/users`,
+            `${baseUrl}/api.php?action=lines`,
+            `${baseUrl}/api.php?action=users`,
+            `${baseUrl}/api?action=lines`,
+            `${baseUrl}/api?action=users`,
+            `${baseUrl}/api/lines`,
+            `${baseUrl}/api/users`,
+            `${baseUrl}/table?id=lines`,
+          ]
+        : [];
+    const candidates = Array.from(
+      new Set([
+        ...(configuredClientsPath ? [defaultClientsUrl] : []),
+        ...(customPath ? [customPath] : []),
+        ...(server.type !== 'XUI_ONE' && !configuredClientsPath ? [defaultClientsUrl] : []),
+        ...xuiCandidates,
+        `${baseUrl}/api/clients`,
+        `${baseUrl}/api/customers`,
+        `${baseUrl}/api/clientes`,
+        `${baseUrl}/api/lines`,
+        `${baseUrl}/api/users`,
+        `${baseUrl}/api.php?action=lines`,
+        `${baseUrl}/clients`,
+        `${baseUrl}/clientes`,
+        `${baseUrl}/users`,
+        `${baseUrl}/lines`,
+        ...(server.type === 'XUI_ONE' && !configuredClientsPath ? [defaultClientsUrl] : []),
+      ]),
+    );
+
+    const probeHistory: Array<{ url: string; status: number; contentType: string; preview: unknown }> = [];
 
     for (const candidate of candidates) {
       const targetUrl = resolveCandidateEndpoint(baseUrl, candidate);
       try {
         const step = await this.requestWithSession(server, targetUrl, { method: 'GET' });
-        if (!step.response.ok) continue;
-
+        const contentType = step.response.headers.get('content-type') || '';
         const trimmed = step.bodyText.trim();
+
+        let parsedJson: unknown = null;
         if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
           try {
-            const parsedJson = JSON.parse(trimmed);
-            const rows: Record<string, unknown>[] = Array.isArray(parsedJson)
-              ? parsedJson
-              : Array.isArray(parsedJson?.data)
-                ? parsedJson.data
-                : Array.isArray(parsedJson?.clients)
-                  ? parsedJson.clients
-                  : Array.isArray(parsedJson?.clientes)
-                    ? parsedJson.clientes
-                    : [];
-
-            if (rows.length > 0) {
-              const customers: SessionParsedCustomer[] = rows.map((row) => {
-                const username = String(row.username || row.usuario || row.login || row.user || '').trim();
-                const rawName = String(row.name || row.nome || row.notes || username || 'Cliente').trim();
-                const extId = row.id !== undefined ? String(row.id) : null;
-                const extracted = extractCustomerName(rawName, { username, externalId: extId });
-                const expiresAt = parseFlexibleDateIso(
-                  String(row.expiresAt || row.expires_at || row.vencimento || row.exp_date || ''),
-                );
-                const statusRaw = String(row.status || '').toLowerCase();
-                let status: SessionParsedCustomer['status'] = 'ACTIVE';
-                if (statusRaw.includes('block') || statusRaw.includes('bloq')) status = 'BLOCKED';
-                else if (new Date(expiresAt).getTime() <= Date.now()) status = 'EXPIRED';
-
-                return {
-                  externalId: extId,
-                  name: extracted.extractedName,
-                  pendingReview: extracted.pendingReview,
-                  username: username || extracted.extractedName.toLowerCase().replace(/\s+/g, '_'),
-                  password: String(row.password || row.senha || '').trim(),
-                  whatsapp: normalizeBrWhatsapp(String(row.whatsapp || row.telefone || row.phone || '')),
-                  email: String(row.email || '').trim().toLowerCase(),
-                  expiresAt,
-                  status,
-                  planExternalId: row.package_id || row.plan_id ? String(row.package_id || row.plan_id) : undefined,
-                  planName: row.package_name || row.plan_name ? String(row.package_name || row.plan_name) : undefined,
-                  notes: String(row.notes || 'Sincronizado via Sessão Web (JSON)').trim(),
-                  rawMetadata: row,
-                };
-              });
-
-              return {
-                ok: true,
-                statusText: `OK (Sessão Web JSON · ${customers.length} clientes)`,
-                customers,
-                detectedFields: Object.keys(rows[0] || {}).slice(0, 10),
-                rawSample: rows.slice(0, 2),
-              };
-            }
+            parsedJson = JSON.parse(trimmed);
           } catch {
-            // fall through to HTML parsing
+            parsedJson = null;
+          }
+        }
+
+        probeHistory.push({
+          url: step.finalUrl || targetUrl,
+          status: step.response.status,
+          contentType,
+          preview: parsedJson ? scrubPayloadForDiagnostic(parsedJson) : trimmed.slice(0, 800),
+        });
+
+        if (!step.response.ok) continue;
+
+        if (parsedJson !== null) {
+          const creditsFromPayload = extractCreditsFromJson(parsedJson);
+          const parsed = parseCustomersWithMapping(parsedJson, server.fieldMapping);
+          if (parsed.customers.length > 0) {
+            return {
+              ok: true,
+              statusText: `OK (Sessão Web JSON · ${parsed.customers.length} clientes)`,
+              customers: parsed.customers,
+              detectedFields: parsed.detectedFields,
+              creditsRemaining: creditsFromPayload,
+              rawSample: scrubPayloadForDiagnostic(parsedJson),
+            };
           }
         }
 
         const parsedHtml = this.parseHtmlCustomers(step.bodyText);
+        const creditsFromHtml = extractCreditsFromHtml(step.bodyText);
         if (parsedHtml.customers.length > 0) {
           return {
             ok: true,
             statusText: `OK (Sessão Web HTML · ${parsedHtml.customers.length} clientes)`,
             customers: parsedHtml.customers,
             detectedFields: parsedHtml.detectedFields,
-            rawSample: parsedHtml.customers.slice(0, 2),
+            creditsRemaining: creditsFromHtml,
+            rawSample: {
+              endpoint: step.finalUrl || targetUrl,
+              httpStatus: step.response.status,
+              rowsSample: parsedHtml.customers.slice(0, 5),
+              htmlPreview: step.bodyText.slice(0, 1500),
+            },
           };
         }
       } catch (err) {
@@ -864,7 +835,7 @@ export class PanelConnectorService {
             statusText: CLOUDFLARE_FRIENDLY_MESSAGE,
             customers: [],
             detectedFields: [],
-            rawSample: null,
+            rawSample: { error: CLOUDFLARE_FRIENDLY_MESSAGE, probedEndpoints: probeHistory.slice(0, 6) },
           };
         }
       }
@@ -875,7 +846,9 @@ export class PanelConnectorService {
       statusText: 'Nenhum endpoint ou tabela de clientes localizada na sessão web autenticada.',
       customers: [],
       detectedFields: [],
-      rawSample: null,
+      rawSample: {
+        probedEndpoints: probeHistory.slice(0, 8),
+      },
     };
   }
 
@@ -890,48 +863,92 @@ export class PanelConnectorService {
     }
 
     const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const configuredConfigPath = normalizeOptionalRoutePath(server.configPath);
+    const defaultConfigUrl = resolveCandidateEndpoint(baseUrl, configuredConfigPath || '/store/config');
     const customPath = (server.customActions?.plans || '').trim();
-    const candidates = [
-      ...(customPath ? [customPath] : []),
-      `${baseUrl}/api/plans`,
-      `${baseUrl}/api/packages`,
-      `${baseUrl}/plans`,
-      `${baseUrl}/pacotes`,
-    ];
+    const xuiPlanCandidates =
+      server.type === 'XUI_ONE'
+        ? [
+            `${baseUrl}/packages`,
+            `${baseUrl}/bouquets`,
+            `${baseUrl}/api.php?action=packages`,
+            `${baseUrl}/api.php?action=bouquets`,
+            `${baseUrl}/api?action=packages`,
+            `${baseUrl}/api?action=bouquets`,
+            `${baseUrl}/api/packages`,
+            `${baseUrl}/api/bouquets`,
+          ]
+        : [];
+    const candidates = Array.from(
+      new Set([
+        ...(configuredConfigPath ? [defaultConfigUrl] : []),
+        ...(customPath ? [customPath] : []),
+        ...(server.type !== 'XUI_ONE' && !configuredConfigPath ? [defaultConfigUrl] : []),
+        ...xuiPlanCandidates,
+        `${baseUrl}/api/plans`,
+        `${baseUrl}/api/packages`,
+        `${baseUrl}/api/bouquets`,
+        `${baseUrl}/api.php?action=packages`,
+        `${baseUrl}/plans`,
+        `${baseUrl}/packages`,
+        `${baseUrl}/bouquets`,
+        `${baseUrl}/pacotes`,
+        ...(server.type === 'XUI_ONE' && !configuredConfigPath ? [defaultConfigUrl] : []),
+      ]),
+    );
+
+    const probeHistory: Array<{ url: string; status: number; contentType: string; preview: unknown }> = [];
 
     for (const candidate of candidates) {
       const targetUrl = resolveCandidateEndpoint(baseUrl, candidate);
       try {
         const step = await this.requestWithSession(server, targetUrl, { method: 'GET' });
-        if (!step.response.ok) continue;
+        const contentType = step.response.headers.get('content-type') || '';
         const trimmed = step.bodyText.trim();
+
+        let parsedJson: unknown = null;
         if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-          const parsed = JSON.parse(trimmed);
-          const rows: Record<string, unknown>[] = Array.isArray(parsed)
-            ? parsed
-            : Array.isArray(parsed?.data)
-              ? parsed.data
-              : Array.isArray(parsed?.plans)
-                ? parsed.plans
-                : [];
-          if (rows.length > 0) {
-            const plans: SessionParsedPlan[] = rows
-              .map((row) => ({
-                externalPlanId: String(row.id || row.package_id || row.name || ''),
-                name: String(row.name || row.nome || row.package_name || ''),
-                durationDays: Number(row.durationDays || row.duration_days || row.days || 30) || 30,
-                priceCents: row.priceCents
-                  ? Math.round(Number(row.priceCents))
-                  : Math.round((Number.parseFloat(String(row.price ?? row.valor ?? 35)) || 35) * 100),
-              }))
-              .filter((p) => p.name && p.externalPlanId);
+          try {
+            parsedJson = JSON.parse(trimmed);
+          } catch {
+            parsedJson = null;
+          }
+        }
+
+        probeHistory.push({
+          url: step.finalUrl || targetUrl,
+          status: step.response.status,
+          contentType,
+          preview: parsedJson ? scrubPayloadForDiagnostic(parsedJson) : trimmed.slice(0, 800),
+        });
+
+        if (!step.response.ok) continue;
+
+        if (parsedJson !== null) {
+          const plans = parsePlans(parsedJson);
+          if (plans.length > 0) {
             return {
               ok: true,
               statusText: `OK (Sessão Web · ${plans.length} planos)`,
               plans,
-              rawSample: rows.slice(0, 2),
+              rawSample: scrubPayloadForDiagnostic(parsedJson),
             };
           }
+        }
+
+        const htmlPlans = parseHtmlPlans(step.bodyText);
+        if (htmlPlans.length > 0) {
+          return {
+            ok: true,
+            statusText: `OK (Sessão Web HTML · ${htmlPlans.length} planos)`,
+            plans: htmlPlans,
+            rawSample: {
+              endpoint: step.finalUrl || targetUrl,
+              httpStatus: step.response.status,
+              plansSample: htmlPlans.slice(0, 5),
+              htmlPreview: step.bodyText.slice(0, 1500),
+            },
+          };
         }
       } catch {
         // continue trying candidates
@@ -942,19 +959,138 @@ export class PanelConnectorService {
       ok: false,
       statusText: 'Nenhum endpoint de planos localizado via sessão web.',
       plans: [],
-      rawSample: null,
+      rawSample: {
+        probedEndpoints: probeHistory.slice(0, 8),
+      },
+    };
+  }
+
+  public static async fetchInfoViaSession(server: ServerRecord): Promise<{
+    creditsRemaining?: number;
+    actionUsed?: string;
+    raw?: unknown;
+  }> {
+    if (server.sandbox) {
+      return { creditsRemaining: server.creditsRemaining, actionUsed: 'sandbox', raw: {} };
+    }
+
+    const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const configuredConfigPath = normalizeOptionalRoutePath(server.configPath);
+    const defaultConfigUrl = resolveCandidateEndpoint(baseUrl, configuredConfigPath || '/store/config');
+    const customInfo = (server.customActions?.info || '').trim();
+    const xuiInfoPaths =
+      server.type === 'XUI_ONE'
+        ? [
+            `${baseUrl}/api.php?action=user_info`,
+            `${baseUrl}/api?action=user_info`,
+            `${baseUrl}/api/user_info`,
+            `${baseUrl}/dashboard`,
+            `${baseUrl}/index`,
+            `${baseUrl}/`,
+          ]
+        : [];
+    const candidates = Array.from(
+      new Set([
+        ...(configuredConfigPath ? [defaultConfigUrl] : []),
+        ...(customInfo ? [customInfo] : []),
+        ...xuiInfoPaths,
+        `${baseUrl}/api/me`,
+        `${baseUrl}/api/profile`,
+        `${baseUrl}/api/balance`,
+        `${baseUrl}/api/dashboard/kpis`,
+        defaultConfigUrl,
+        `${baseUrl}/dashboard`,
+        `${baseUrl}/`,
+      ]),
+    );
+
+    const probeHistory: Array<{ url: string; status: number; preview: unknown }> = [];
+
+    for (const candidate of candidates) {
+      const targetUrl = resolveCandidateEndpoint(baseUrl, candidate);
+      try {
+        const step = await this.requestWithSession(server, targetUrl, { method: 'GET' });
+        const trimmed = step.bodyText.trim();
+        let parsedJson: unknown = null;
+        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+          try {
+            parsedJson = JSON.parse(trimmed);
+          } catch {
+            parsedJson = null;
+          }
+        }
+
+        probeHistory.push({
+          url: step.finalUrl || targetUrl,
+          status: step.response.status,
+          preview: parsedJson ? scrubPayloadForDiagnostic(parsedJson) : trimmed.slice(0, 800),
+        });
+
+        if (!step.response.ok) continue;
+
+        if (parsedJson !== null) {
+          const credits = extractCreditsFromJson(parsedJson);
+          if (credits !== undefined) {
+            return {
+              creditsRemaining: credits,
+              actionUsed: step.finalUrl || targetUrl,
+              raw: scrubPayloadForDiagnostic(parsedJson),
+            };
+          }
+        } else {
+          const creditsHtml = extractCreditsFromHtml(step.bodyText);
+          if (creditsHtml !== undefined) {
+            return {
+              creditsRemaining: creditsHtml,
+              actionUsed: step.finalUrl || targetUrl,
+              raw: {
+                endpoint: step.finalUrl || targetUrl,
+                httpStatus: step.response.status,
+                creditsExtracted: creditsHtml,
+                htmlPreview: step.bodyText.slice(0, 1500),
+              },
+            };
+          }
+        }
+      } catch {
+        // continue probing
+      }
+    }
+
+    return {
+      raw: probeHistory.length > 0 ? { probedEndpoints: probeHistory.slice(0, 6) } : null,
     };
   }
 
   public static async testConnection(server: ServerRecord): Promise<PanelCallResult> {
     try {
       const loginRes = await this.login(server);
+      let creditsRemaining = loginRes.creditsRemaining;
+      let raw = loginRes.raw;
+      let actionUsed = 'login';
+
+      if (loginRes.ok && !server.sandbox) {
+        const infoRes = await this.fetchInfoViaSession(server);
+        if (infoRes.creditsRemaining !== undefined) {
+          creditsRemaining = infoRes.creditsRemaining;
+        }
+        if (infoRes.raw) {
+          raw = infoRes.raw;
+        }
+        if (infoRes.actionUsed) {
+          actionUsed = infoRes.actionUsed;
+        }
+      }
+
       return {
         ok: loginRes.ok,
         httpStatus: loginRes.httpStatus ?? (loginRes.ok ? 200 : 401),
+        actionUsed,
+        creditsRemaining,
         message: loginRes.message,
         recordsFound: loginRes.ok ? 1 : 0,
         detectedFields: loginRes.ok ? ['url', 'username', 'sessionCookie'] : [],
+        raw,
       };
     } catch (err) {
       return {
@@ -983,27 +1119,99 @@ export class PanelConnectorService {
     }
 
     const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const clientsRoute = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
+    const configRoute = normalizeOptionalRoutePath(server.configPath) || '/store/config';
+    const clientsBaseUrl = resolveCandidateEndpoint(baseUrl, clientsRoute).replace(/\/$/, '');
+    const configUrl = resolveCandidateEndpoint(baseUrl, configRoute);
     const customAction = (server.customActions?.renew || '').trim();
-    const idOrUser = encodeURIComponent(externalId || username);
-    const candidateUrls = [
-      ...(customAction ? [resolveCandidateEndpoint(baseUrl, customAction)] : []),
-      `${baseUrl}/api/clients/${idOrUser}/renew`,
-      `${baseUrl}/clients/${idOrUser}/renew`,
-      `${baseUrl}/clientes/${idOrUser}/renovar`,
-    ];
+
+    let resolvedExternalId = externalId ? String(externalId).trim() : '';
+    let resolvedPlanExternalId: string | undefined;
 
     try {
+      // Read dynamic clients route to locate missing externalId when renewing via RPA
+      if (!resolvedExternalId && username) {
+        try {
+          const clientsStep = await this.requestWithSession(server, clientsBaseUrl, { method: 'GET' });
+          if (clientsStep.response.ok) {
+            const trimmed = clientsStep.bodyText.trim();
+            let parsedCustomers: SessionParsedCustomer[] = [];
+            if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+              try {
+                const json = JSON.parse(trimmed);
+                parsedCustomers = parseCustomersWithMapping(json, server.fieldMapping).customers;
+              } catch {
+                parsedCustomers = [];
+              }
+            } else {
+              parsedCustomers = this.parseHtmlCustomers(clientsStep.bodyText).customers;
+            }
+            const matched = parsedCustomers.find(
+              (c) => c.username.toLowerCase() === username.trim().toLowerCase(),
+            );
+            if (matched?.externalId) {
+              resolvedExternalId = matched.externalId;
+            }
+            if (matched?.planExternalId) {
+              resolvedPlanExternalId = matched.planExternalId;
+            }
+          }
+        } catch {
+          // Non-fatal: continue with direct renew endpoints
+        }
+      }
+
+      // Read dynamic config/plans route to enrich renewal payload with matching package/config if available
+      if (server.configPath || !resolvedPlanExternalId) {
+        try {
+          const configStep = await this.requestWithSession(server, configUrl, { method: 'GET' });
+          if (configStep.response.ok) {
+            const trimmedCfg = configStep.bodyText.trim();
+            if (trimmedCfg.startsWith('{') || trimmedCfg.startsWith('[')) {
+              const cfgJson = JSON.parse(trimmedCfg);
+              const plans = parsePlans(cfgJson);
+              const matchingPlan = plans.find((p) => p.durationDays === days) || plans[0];
+              if (matchingPlan && !resolvedPlanExternalId) {
+                resolvedPlanExternalId = matchingPlan.externalPlanId;
+              }
+            }
+          }
+        } catch {
+          // Non-fatal: continue with renew POST
+        }
+      }
+
+      const idOrUser = encodeURIComponent(resolvedExternalId || username);
+      const candidateUrls = Array.from(
+        new Set([
+          ...(customAction ? [resolveCandidateEndpoint(baseUrl, customAction)] : []),
+          `${clientsBaseUrl}/${idOrUser}/renew`,
+          `${clientsBaseUrl}/${idOrUser}/renovar`,
+          `${clientsBaseUrl}/renew`,
+          `${baseUrl}/api/clients/${idOrUser}/renew`,
+          `${baseUrl}/clients/${idOrUser}/renew`,
+          `${baseUrl}/clientes/${idOrUser}/renovar`,
+        ]),
+      );
+
       for (const renewUrl of candidateUrls) {
         const step = await this.requestWithSession(server, renewUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ days, dias: days, username, externalId }),
+          body: JSON.stringify({
+            days,
+            dias: days,
+            username,
+            externalId: resolvedExternalId || externalId || undefined,
+            planId: resolvedPlanExternalId,
+          }),
         });
         if (step.response.ok) {
           const newExp = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
           return {
             ok: true,
             httpStatus: step.response.status,
+            actionUsed: renewUrl,
             message: `Cliente ${username} renovado com sucesso por +${days} dias.`,
             newExpiresAt: newExp,
           };
@@ -1030,15 +1238,20 @@ export class PanelConnectorService {
     }
 
     const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const clientsRoute = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
+    const clientsBaseUrl = resolveCandidateEndpoint(baseUrl, clientsRoute).replace(/\/$/, '');
     const idOrUser = encodeURIComponent(externalId || username);
     const actionSegment = unblock ? 'unblock' : 'block';
-    const candidateUrls = [
-      ...(server.customActions?.block && !unblock
-        ? [resolveCandidateEndpoint(baseUrl, server.customActions.block)]
-        : []),
-      `${baseUrl}/api/clients/${idOrUser}/${actionSegment}`,
-      `${baseUrl}/clients/${idOrUser}/${actionSegment}`,
-    ];
+    const candidateUrls = Array.from(
+      new Set([
+        ...(server.customActions?.block && !unblock
+          ? [resolveCandidateEndpoint(baseUrl, server.customActions.block)]
+          : []),
+        `${clientsBaseUrl}/${idOrUser}/${actionSegment}`,
+        `${baseUrl}/api/clients/${idOrUser}/${actionSegment}`,
+        `${baseUrl}/clients/${idOrUser}/${actionSegment}`,
+      ]),
+    );
 
     try {
       for (const actionUrl of candidateUrls) {
@@ -1077,15 +1290,31 @@ export class PanelConnectorService {
     }
 
     const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const clientsRoute = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
+    const clientsBaseUrl = resolveCandidateEndpoint(baseUrl, clientsRoute).replace(/\/$/, '');
     const idOrUser = encodeURIComponent(externalId || username);
-    const deleteUrl = `${baseUrl}/api/clients/${idOrUser}`;
+    const candidateDeleteUrls = Array.from(
+      new Set([
+        `${clientsBaseUrl}/${idOrUser}`,
+        `${baseUrl}/api/clients/${idOrUser}`,
+      ]),
+    );
 
     try {
-      const step = await this.requestWithSession(server, deleteUrl, { method: 'DELETE' });
+      for (const deleteUrl of candidateDeleteUrls) {
+        const step = await this.requestWithSession(server, deleteUrl, { method: 'DELETE' });
+        if (step.response.ok) {
+          return {
+            ok: true,
+            httpStatus: step.response.status,
+            message: `Cliente ${username} excluído no painel externo.`,
+          };
+        }
+      }
       return {
-        ok: step.response.ok,
-        httpStatus: step.response.status,
-        message: step.response.ok ? `Cliente ${username} excluído no painel externo.` : 'Painel externo recusou a exclusão.',
+        ok: false,
+        httpStatus: 502,
+        message: 'Painel externo recusou a exclusão.',
       };
     } catch (err) {
       return { ok: false, httpStatus: null, message: this.toFriendlyError(err) };

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Pool } from 'pg';
 import { encryptSecret } from './crypto.ts';
+import { normalizeOptionalRoutePath } from './panelAuthHelpers.ts';
 import type {
   Customer,
   CustomerStatus,
@@ -51,10 +52,17 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
       ch.chargeToken = crypto.randomBytes(12).toString('hex');
     }
   }
+  const servers = Array.isArray(parsed.servers)
+    ? parsed.servers.map((srv) => ({
+        ...srv,
+        clientsPath: normalizeOptionalRoutePath(srv.clientsPath),
+        configPath: normalizeOptionalRoutePath(srv.configPath),
+      }))
+    : [];
   return {
     tenants: Array.isArray(parsed.tenants) ? parsed.tenants : [],
     users: Array.isArray(parsed.users) ? parsed.users : [],
-    servers: Array.isArray(parsed.servers) ? parsed.servers : [],
+    servers,
     plans: Array.isArray(parsed.plans) ? parsed.plans : [],
     customers: Array.isArray(parsed.customers) ? parsed.customers : [],
     gateways: Array.isArray(parsed.gateways) ? parsed.gateways : [],

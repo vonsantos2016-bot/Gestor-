@@ -16,6 +16,8 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
+  const [clientsPath, setClientsPath] = useState('');
+  const [configPath, setConfigPath] = useState('');
   const [sandbox, setSandbox] = useState(false);
 
   const [connecting, setConnecting] = useState(false);
@@ -30,12 +32,16 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
     if (server) {
       setName(server.name);
       setUrl(server.url);
+      setClientsPath(server.clientsPath || '');
+      setConfigPath(server.configPath || '');
       setUsername(server.credentials.username || '');
       setPassword(server.credentials.hasPassword ? '••••••••' : '');
       setSandbox(server.sandbox);
     } else {
       setName('');
       setUrl('');
+      setClientsPath('');
+      setConfigPath('');
       setUsername('');
       setPassword('');
       setSandbox(false);
@@ -54,6 +60,13 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
     }
   };
 
+  const normalizeRoutePathInput = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    return `/${trimmed.replace(/^\/+/, '')}`;
+  };
+
   const handleConnect = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -61,6 +74,10 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
 
     const cleanUrl = url.trim();
     const cleanUser = username.trim();
+    const normalizedClientsPath = normalizeRoutePathInput(clientsPath);
+    const normalizedConfigPath = normalizeRoutePathInput(configPath);
+    setClientsPath(normalizedClientsPath);
+    setConfigPath(normalizedConfigPath);
 
     if (!cleanUrl) {
       setError('Informe a URL do painel.');
@@ -83,15 +100,17 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
 
       if (server) {
         // Atualiza servidor existente
-        const updatePayload: any = {
+        const updatePayload: Parameters<typeof api.updateServer>[1] = {
           name: serverName,
           url: cleanUrl,
+          clientsPath: normalizedClientsPath,
+          configPath: normalizedConfigPath,
           sandbox,
           credentials: {
             username: cleanUser,
           },
         };
-        if (password && password !== '••••••••') {
+        if (password && password !== '••••••••' && updatePayload.credentials) {
           updatePayload.credentials.password = password;
         }
         const updated = await api.updateServer(server.id, updatePayload);
@@ -102,6 +121,8 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
           name: serverName,
           type: 'CUSTOM',
           url: cleanUrl,
+          clientsPath: normalizedClientsPath,
+          configPath: normalizedConfigPath,
           integrationMode: 'REST_API',
           sandbox,
           creditsTotal: 500,
@@ -150,7 +171,7 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-md bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xl"
+        className="w-full max-w-md max-h-[92vh] overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-xl"
       >
         {/* Cabeçalho */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
@@ -218,6 +239,35 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
               placeholder={server?.credentials.hasPassword ? '••••••••' : 'Sua senha do painel'}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 transition-colors"
             />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Rota de Clientes (opcional)
+              </label>
+              <input
+                type="text"
+                value={clientsPath}
+                onChange={(e) => setClientsPath(e.target.value)}
+                onBlur={() => setClientsPath((prev) => normalizeRoutePathInput(prev))}
+                placeholder="Padrão: /iptv/clients"
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 transition-colors"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Rota de Planos/Config (opcional)
+              </label>
+              <input
+                type="text"
+                value={configPath}
+                onChange={(e) => setConfigPath(e.target.value)}
+                onBlur={() => setConfigPath((prev) => normalizeRoutePathInput(prev))}
+                placeholder="Padrão: /store/config"
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 transition-colors"
+              />
+            </div>
           </div>
 
           <div className="pt-1">

@@ -388,7 +388,7 @@ export function ServersPage({ onNotify }: ServersPageProps) {
             <summary className="cursor-pointer font-medium text-blue-700 hover:underline">
               Ver resposta bruta da API externa (diagnóstico)
             </summary>
-            <pre className="mt-2 p-3 bg-slate-900 text-slate-100 rounded-lg overflow-x-auto font-mono text-[11px]">
+            <pre className="mt-2 p-3 bg-slate-900 text-slate-100 rounded-lg overflow-x-auto max-h-96 overflow-y-auto font-mono text-[11px]">
               {JSON.stringify(syncReport.diagnostics.rawSamples, null, 2)}
             </pre>
           </details>
@@ -510,6 +510,12 @@ export function ServersPage({ onNotify }: ServersPageProps) {
 
                   <div className="space-y-1">
                     <p className="text-xs font-mono text-slate-600 truncate">{srv.url}</p>
+                    {(srv.clientsPath || srv.configPath) && (
+                      <p className="text-[11px] font-mono text-slate-500 truncate">
+                        Clientes: {srv.clientsPath || '/iptv/clients'} · Planos/Config:{' '}
+                        {srv.configPath || '/store/config'}
+                      </p>
+                    )}
                     {conn.status === 'OFFLINE' && conn.error && (
                       <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5">
                         {conn.error}

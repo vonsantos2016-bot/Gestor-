@@ -89,6 +89,8 @@ export interface ServerRecord {
   name: string;
   type: ServerType;
   url: string;
+  clientsPath?: string;
+  configPath?: string;
   integrationMode: IntegrationMode;
   sandbox: boolean;
   creditsTotal: number;

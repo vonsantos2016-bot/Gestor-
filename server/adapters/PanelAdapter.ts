@@ -1,20 +1,31 @@
 import crypto from 'node:crypto';
 import { decryptSecret } from '../crypto.ts';
 import {
-  extractCustomerName,
-  extractPhoneFromText,
-  normalizeBrWhatsapp,
-} from '../nameExtractor.ts';
+  extractArrayFromJson,
+  extractCreditsFromHtml,
+  extractCreditsFromJson,
+  getByDotPath,
+  parseCustomersWithMapping,
+  parseFlexibleExpiry,
+  parseHtmlCustomers,
+  parseHtmlPlans,
+  parsePlans,
+  scrubPayloadForDiagnostic,
+  scrubRawMetadata,
+} from './xuiParser.ts';
 import { PanelConnectorService } from '../panelConnector.ts';
 import {
   extractTokenFromLoginResponse,
   logExternalPanelHttpError,
   maskUrlForDiagnostic,
+  normalizeOptionalRoutePath,
   normalizeTokenValue,
   resolveCandidateEndpoint,
 } from '../panelAuthHelpers.ts';
 import { probeServerUrl, validatePublicHttpsUrl } from '../ssrf.ts';
-import type { ServerJsonFieldMapping, ServerRecord } from '../types.ts';
+import type { ServerRecord } from '../types.ts';
+
+export { extractArrayFromJson, extractCreditsFromJson, getByDotPath, parseCustomersWithMapping, parsePlans };
 
 export interface PanelCallResult {
   ok: boolean;
@@ -137,74 +148,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function scrubRawMetadata(row: Record<string, unknown>): Record<string, unknown> {
-  const scrubbed: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(row)) {
-    const lk = k.toLowerCase();
-    if (
-      lk.includes('password') ||
-      lk.includes('senha') ||
-      lk === 'pass' ||
-      lk.includes('secret') ||
-      lk.includes('token') ||
-      lk.includes('api_key') ||
-      lk === 'key'
-    ) {
-      scrubbed[k] = v ? '[REDACTED]' : null;
-    } else if (v !== undefined) {
-      scrubbed[k] = v;
-    }
-  }
-  return scrubbed;
-}
-
-export function extractCreditsFromJson(data: unknown): number | undefined {
-  if (!data || typeof data !== 'object') return undefined;
-  const obj = data as Record<string, unknown>;
-  const dataObj = obj.data as Record<string, unknown> | undefined;
-  const userObj = obj.user as Record<string, unknown> | undefined;
-  const resellerObj = obj.reseller as Record<string, unknown> | undefined;
-  const userInfoObj = obj.user_info as Record<string, unknown> | undefined;
-
-  const candidates = [
-    obj.credits_decimal,
-    obj.exact_credits,
-    obj.saldo_exato,
-    obj.balance,
-    obj.saldo,
-    obj.credits,
-    obj.creditos,
-    dataObj?.credits_decimal,
-    dataObj?.balance,
-    dataObj?.saldo,
-    dataObj?.credits,
-    dataObj?.creditos,
-    userObj?.balance,
-    userObj?.credits,
-    userObj?.creditos,
-    resellerObj?.credits,
-    userInfoObj?.credits,
-  ];
-
-  let firstParsed: number | undefined;
-  for (const val of candidates) {
-    let parsed: number | undefined;
-    if (typeof val === 'number' && Number.isFinite(val)) {
-      parsed = Math.round(val * 100) / 100;
-    } else if (typeof val === 'string' && val.trim() !== '') {
-      const n = Number.parseFloat(val.replace(',', '.'));
-      if (Number.isFinite(n)) {
-        parsed = Math.round(n * 100) / 100;
-      }
-    }
-    if (parsed !== undefined) {
-      if (parsed % 1 !== 0) return parsed;
-      if (firstParsed === undefined) firstParsed = parsed;
-    }
-  }
-  return firstParsed;
-}
-
 function extractMessageFromJson(data: unknown): string | null {
   if (!data || typeof data !== 'object') return null;
   const obj = data as Record<string, unknown>;
@@ -216,285 +159,19 @@ function extractMessageFromJson(data: unknown): string | null {
   return null;
 }
 
-const FORBIDDEN_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-export function getByDotPath(obj: unknown, dotPath?: string): unknown {
-  if (!obj || typeof obj !== 'object' || !dotPath) return undefined;
-  const parts = dotPath
-    .split('.')
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return undefined;
-
-  let current: unknown = obj;
-  for (const part of parts) {
-    if (FORBIDDEN_PATH_KEYS.has(part)) return undefined;
-    if (current === null || current === undefined || typeof current !== 'object') {
-      return undefined;
-    }
-    if (Array.isArray(current)) {
-      const idx = Number.parseInt(part, 10);
-      if (!Number.isFinite(idx) || idx < 0 || idx >= current.length) return undefined;
-      current = current[idx];
-    } else {
-      current = (current as Record<string, unknown>)[part];
-    }
-  }
-  return current;
-}
-
-export function extractArrayFromJson(
-  data: unknown,
-  preferredKeys: string[],
-  listRootPath?: string,
-): Record<string, unknown>[] {
-  if (listRootPath && listRootPath.trim()) {
-    const mapped = getByDotPath(data, listRootPath.trim());
-    if (Array.isArray(mapped)) {
-      return mapped.filter(
-        (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'),
-      );
-    }
-  }
-  if (Array.isArray(data)) {
-    return data.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'));
-  }
-  if (!data || typeof data !== 'object') return [];
-  const obj = data as Record<string, unknown>;
-  for (const key of [...preferredKeys, 'data', 'items', 'results', 'rows', 'list']) {
-    const candidate = obj[key];
-    if (Array.isArray(candidate)) {
-      return candidate.filter(
-        (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'),
-      );
-    }
-    if (candidate && typeof candidate === 'object') {
-      const nested = candidate as Record<string, unknown>;
-      for (const subKey of [...preferredKeys, 'items', 'list', 'rows', 'data']) {
-        if (Array.isArray(nested[subKey])) {
-          return (nested[subKey] as unknown[]).filter(
-            (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'),
-          );
-        }
-      }
-    }
-  }
-  return [];
-}
-
-function parseFlexibleExpiry(raw: unknown): string {
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    const ms = raw > 1e12 ? raw : raw * 1000;
-    const d = new Date(ms);
-    if (!Number.isNaN(d.getTime())) return d.toISOString();
-  }
-  if (typeof raw === 'string' && raw.trim()) {
-    const trimmed = raw.trim();
-    if (/^\d{10,13}$/.test(trimmed)) {
-      const num = Number.parseInt(trimmed, 10);
-      const ms = trimmed.length >= 13 ? num : num * 1000;
-      const d = new Date(ms);
-      if (!Number.isNaN(d.getTime())) return d.toISOString();
-    }
-    const brMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
-    if (brMatch) {
-      const d = new Date(`${brMatch[3]}-${brMatch[2]}-${brMatch[1]}T23:59:59Z`);
-      if (!Number.isNaN(d.getTime())) return d.toISOString();
-    }
-    const d = new Date(trimmed);
-    if (!Number.isNaN(d.getTime())) return d.toISOString();
-  }
-  return new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-}
-
-function pickMappedString(
-  row: Record<string, unknown>,
-  mappedPath: string | undefined,
-  fallbacks: unknown[],
-): string {
-  if (mappedPath && mappedPath.trim()) {
-    const mappedVal = getByDotPath(row, mappedPath.trim());
-    if (mappedVal !== null && mappedVal !== undefined && String(mappedVal).trim() !== '') {
-      return String(mappedVal).trim();
-    }
-  }
-  for (const candidate of fallbacks) {
-    if (candidate !== null && candidate !== undefined && String(candidate).trim() !== '') {
-      return String(candidate).trim();
-    }
-  }
-  return '';
-}
-
-function pickMappedRaw(
-  row: Record<string, unknown>,
-  mappedPath: string | undefined,
-  fallbacks: unknown[],
-): unknown {
-  if (mappedPath && mappedPath.trim()) {
-    const mappedVal = getByDotPath(row, mappedPath.trim());
-    if (mappedVal !== null && mappedVal !== undefined && String(mappedVal).trim() !== '') {
-      return mappedVal;
-    }
-  }
-  for (const candidate of fallbacks) {
-    if (candidate !== null && candidate !== undefined && String(candidate).trim() !== '') {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
-export function parseCustomersWithMapping(
-  data: unknown,
-  mapping?: ServerJsonFieldMapping,
-): { customers: ExternalParsedCustomer[]; detectedFields: string[] } {
-  const rows = extractArrayFromJson(
-    data,
-    ['clientes', 'clients', 'customers', 'users', 'lines'],
-    mapping?.listRootPath,
-  );
-  const out: ExternalParsedCustomer[] = [];
-  const detectedFields =
-    rows.length > 0
-      ? Object.keys(scrubRawMetadata(rows[0])).slice(0, 14)
-      : [];
-
-  for (const row of rows) {
-    const externalIdStr = pickMappedString(row, mapping?.idField, [
-      row.id,
-      row.client_id,
-      row.user_id,
-      row.line_id,
-      row.external_id,
-    ]);
-    const externalId = externalIdStr || null;
-
-    const username = pickMappedString(row, mapping?.usernameField, [
-      row.username,
-      row.usuario,
-      row.user,
-      row.login,
-      row.line_user,
-    ]);
-
-    const rawNameSource = pickMappedString(row, mapping?.nameField, [
-      row.name,
-      row.nome,
-      row.full_name,
-      row.cliente,
-      row.notes,
-      row.observacao,
-    ]);
-
-    if (!rawNameSource && !username && !externalId) continue;
-
-    // 3-Stage NER / Heuristic Name Extraction Pipeline
-    const extracted = extractCustomerName(rawNameSource, { username, externalId });
-
-    const password = String(row.password || row.senha || row.pass || '').trim();
-    const rawPhoneField = pickMappedString(row, mapping?.whatsappField, [
-      row.whatsapp,
-      row.telefone,
-      row.phone,
-      row.celular,
-    ]);
-    const whatsapp =
-      normalizeBrWhatsapp(rawPhoneField) ||
-      extractPhoneFromText(`${rawNameSource} ${String(row.notes || row.observacao || '')}`);
-    const email = String(row.email || '').trim().toLowerCase();
-    const expiresAt = parseFlexibleExpiry(
-      pickMappedRaw(row, mapping?.expiresAtField, [
-        row.expiresAt,
-        row.expires_at,
-        row.exp_date,
-        row.expire_at,
-        row.expiration,
-        row.expira_em,
-        row.data_expiracao,
-        row.vencimento,
-        row.validade,
-        row.data_vencimento,
-        row.due_date,
-      ]),
-    );
-
-    const statusRaw = pickMappedString(row, mapping?.statusField, [
-      row.status,
-      row.situacao,
-      row.enabled,
-    ]).toLowerCase();
-    const isBlocked =
-      statusRaw === 'blocked' ||
-      statusRaw === 'bloqueado' ||
-      statusRaw === 'suspenso' ||
-      statusRaw === 'suspended' ||
-      statusRaw === 'inactive' ||
-      statusRaw === '0' ||
-      statusRaw === 'false' ||
-      row.enabled === 0 ||
-      row.enabled === false;
-
-    const expMs = new Date(expiresAt).getTime();
-    let status: ExternalParsedCustomer['status'] = 'ACTIVE';
-    if (isBlocked) status = 'BLOCKED';
-    else if (expMs <= Date.now()) status = 'EXPIRED';
-    else if (expMs - Date.now() <= 5 * 24 * 60 * 60 * 1000) status = 'EXPIRING';
-
-    out.push({
-      externalId,
-      name: extracted.extractedName,
-      pendingReview: extracted.pendingReview,
-      username: username || extracted.extractedName.toLowerCase().replace(/\s+/g, '_'),
-      password,
-      whatsapp,
-      email,
-      expiresAt,
-      status,
-      planExternalId:
-        row.package_id || row.plan_id || row.plano_id
-          ? String(row.package_id || row.plan_id || row.plano_id)
-          : undefined,
-      planName:
-        row.package_name || row.plan_name || row.plano
-          ? String(row.package_name || row.plan_name || row.plano)
-          : undefined,
-      notes: String(row.notes || row.observacao || row.obs || 'Sincronizado via API externa').trim(),
-      rawMetadata: scrubRawMetadata(row),
-    });
-  }
-  return { customers: out, detectedFields };
-}
-
-function parsePlans(data: unknown): ExternalParsedPlan[] {
-  const rows = extractArrayFromJson(data, ['planos', 'plans', 'pacotes', 'packages', 'bouquets']);
-  const out: ExternalParsedPlan[] = [];
-
-  for (const row of rows) {
-    const name = String(row.name || row.nome || row.package_name || row.title || '').trim();
-    const externalPlanId = String(row.id || row.package_id || row.plan_id || row.codigo || name).trim();
-    if (!name || !externalPlanId) continue;
-
-    const rawDays = Number(row.durationDays || row.duration_days || row.dias || row.days || 30);
-    const durationDays = Number.isFinite(rawDays) && rawDays > 0 ? Math.round(rawDays) : 30;
-
-    let priceCents = 3500;
-    if (typeof row.priceCents === 'number') priceCents = Math.max(100, Math.round(row.priceCents));
-    else if (row.price !== undefined || row.preco !== undefined || row.valor !== undefined) {
-      const num = Number.parseFloat(String(row.price ?? row.preco ?? row.valor).replace(',', '.'));
-      if (Number.isFinite(num) && num > 0) {
-        priceCents = Math.round(num * 100);
-      }
-    }
-
-    out.push({
-      externalPlanId,
-      name,
-      durationDays,
-      priceCents,
-    });
-  }
-  return out;
+function isDecoyHtmlResponse(rawText: string): boolean {
+  const trimmed = rawText.trim().toLowerCase();
+  if (!trimmed) return false;
+  const looksLikeHtml =
+    trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<html') ||
+    trimmed.includes('<head>') ||
+    trimmed.includes('<body');
+  if (!looksLikeHtml) return false;
+  // An HTML page with login form, SPA root, or without any data table is not a REST JSON response
+  const hasLoginForm = trimmed.includes('type="password"') || trimmed.includes("type='password'");
+  const hasDataTable = trimmed.includes('<table') && trimmed.includes('<td');
+  return hasLoginForm || !hasDataTable;
 }
 
 async function fetchWithBackoff(url: string, init: RequestInit): Promise<Response> {
@@ -654,11 +331,13 @@ async function performManagerRequest(
     httpStatus: null,
     message: 'Nenhuma resposta recebida do servidor externo.',
   };
+  const probeHistory: Array<{ action: string; method: string; status: number | null; url: string; preview: unknown }> = [];
 
   const uniqueActions = Array.from(new Set(actionCandidates.map((a) => a.trim()).filter(Boolean)));
 
   for (const action of uniqueActions) {
     const isRestPath = action.startsWith('/') || action.startsWith('https://');
+    const isQueryActionPath = !isRestPath || action.includes('?action=') || action.includes('&action=');
     const methodsToTry: Array<'GET' | 'POST'> =
       preferredMethod === 'GET' ? ['GET', 'POST'] : ['POST', 'GET'];
 
@@ -695,8 +374,9 @@ async function performManagerRequest(
 
       const executeSingleRequest = async (tokenForCall: string) => {
         const urlObj = new URL(baseTargetUrl.toString());
-        if (tokenForCall && !isRestPath) {
-          urlObj.searchParams.set('key', tokenForCall);
+        if (tokenForCall && isQueryActionPath) {
+          if (!urlObj.searchParams.has('key')) urlObj.searchParams.set('key', tokenForCall);
+          if (!urlObj.searchParams.has('api_key')) urlObj.searchParams.set('api_key', tokenForCall);
         }
         if (method === 'GET') {
           if (!isRestPath && username) urlObj.searchParams.set('username', username);
@@ -826,6 +506,16 @@ async function performManagerRequest(
           }
         }
 
+        probeHistory.push({
+          action,
+          method,
+          status: callRes.response.status,
+          url: maskUrlForDiagnostic(callRes.targetUrlStr),
+          preview: callRes.json
+            ? scrubPayloadForDiagnostic(callRes.json)
+            : callRes.rawText.slice(0, 600),
+        });
+
         if (
           callRes.response.status === 401 ||
           callRes.response.status === 403 ||
@@ -837,7 +527,11 @@ async function performManagerRequest(
             httpStatus: callRes.response.status,
             actionUsed: action,
             message: `Falha de autenticação no painel externo (${meta.msg}). Verifique a API Key / Chave Pessoal e o usuário/senha.`,
-            raw: callRes.json ?? callRes.rawText.slice(0, 400),
+            raw: {
+              endpoint: maskUrlForDiagnostic(callRes.targetUrlStr),
+              httpStatus: callRes.response.status,
+              payload: scrubPayloadForDiagnostic(callRes.json ?? callRes.rawText.slice(0, 2000)),
+            },
           };
         }
 
@@ -870,14 +564,48 @@ async function performManagerRequest(
             httpStatus: callRes.response.status,
             actionUsed: action,
             message: `${meta.msg} (action=${action})`,
-            raw: callRes.json ?? callRes.rawText.slice(0, 400),
+            raw: callRes.json ?? callRes.rawText.slice(0, 1200),
+          };
+          moveToNextAction = true;
+          break;
+        }
+
+        if (callRes.response.ok && callRes.json === null && isDecoyHtmlResponse(callRes.rawText)) {
+          const htmlCredits = extractCreditsFromHtml(callRes.rawText);
+          if (htmlCredits !== undefined && ['me', 'info', 'user_info', 'saldo', 'credits', 'balance'].includes(action)) {
+            return {
+              ok: true,
+              httpStatus: callRes.response.status,
+              actionUsed: action,
+              creditsRemaining: htmlCredits,
+              message: `Saldo extraído do HTML (${htmlCredits} créditos).`,
+              raw: {
+                endpoint: maskUrlForDiagnostic(callRes.targetUrlStr),
+                httpStatus: callRes.response.status,
+                creditsExtracted: htmlCredits,
+                htmlPreview: callRes.rawText.slice(0, 1500),
+              },
+            };
+          }
+          lastResult = {
+            ok: false,
+            httpStatus: callRes.response.status,
+            actionUsed: action,
+            message: `Endpoint "${action}" retornou página HTML em vez de JSON.`,
+            raw: {
+              endpoint: maskUrlForDiagnostic(callRes.targetUrlStr),
+              httpStatus: callRes.response.status,
+              htmlPreview: callRes.rawText.slice(0, 1200),
+            },
           };
           moveToNextAction = true;
           break;
         }
 
         if (callRes.response.ok && meta.explicitSuccess !== false) {
-          const credits = extractCreditsFromJson(callRes.json);
+          const credits =
+            extractCreditsFromJson(callRes.json) ??
+            (callRes.json === null ? extractCreditsFromHtml(callRes.rawText) : undefined);
           const dataSub = meta.jsonObj?.data as Record<string, unknown> | undefined;
           const testUser =
             typeof meta.jsonObj?.username === 'string'
@@ -914,7 +642,7 @@ async function performManagerRequest(
               meta.msg !== `HTTP ${callRes.response.status}`
                 ? meta.msg
                 : `Ação "${action}" executada (HTTP ${callRes.response.status}).`,
-            raw: callRes.json ?? callRes.rawText.slice(0, 400),
+            raw: callRes.json ?? callRes.rawText.slice(0, 4000),
           };
         }
 
@@ -923,7 +651,7 @@ async function performManagerRequest(
           httpStatus: callRes.response.status,
           actionUsed: action,
           message: meta.msg,
-          raw: callRes.json ?? callRes.rawText.slice(0, 400),
+          raw: callRes.json ?? callRes.rawText.slice(0, 1500),
         };
         break;
       } catch (err) {
@@ -949,6 +677,16 @@ async function performManagerRequest(
     if (!moveToNextAction && lastResult.ok) break;
   }
 
+  if (!lastResult.ok && probeHistory.length > 0) {
+    return {
+      ...lastResult,
+      raw: {
+        lastError: lastResult.message,
+        probedEndpoints: probeHistory.slice(0, 6),
+      },
+    };
+  }
+
   return lastResult;
 }
 
@@ -956,12 +694,29 @@ class RestApiPanelAdapter implements PanelAdapter {
   readonly mode = 'REST_API' as const;
 
   async testarConexao(server: ServerRecord): Promise<PanelTestConnectionResult> {
+    const configuredConfigPath = normalizeOptionalRoutePath(server.configPath);
+    const defaultConfigPath = configuredConfigPath || '/store/config';
     const custom = server.customActions?.info ? [server.customActions.info] : [];
+    const xuiInfoCandidates =
+      server.type === 'XUI_ONE'
+        ? [
+            'user_info',
+            'get_user_info',
+            'reseller_info',
+            'credits',
+            '/api.php?action=user_info',
+            '/api?action=user_info',
+            '/api/user_info',
+            '/api/reseller/info',
+          ]
+        : [];
     const [infoRes, firstBatch] = await Promise.all([
       performManagerRequest(
         server,
         [
+          ...(configuredConfigPath ? [configuredConfigPath] : []),
           ...custom,
+          ...xuiInfoCandidates,
           'me',
           'info',
           'perfil',
@@ -977,6 +732,9 @@ class RestApiPanelAdapter implements PanelAdapter {
           '/api/profile',
           '/api/balance',
           '/api/dashboard/kpis',
+          defaultConfigPath,
+          '/api.php?action=user_info',
+          '/api?action=user_info',
         ],
         {},
         'GET',
@@ -1003,7 +761,7 @@ class RestApiPanelAdapter implements PanelAdapter {
         recordsFound,
         detectedFields,
         message: `Conexão autenticada com sucesso · ${countText}`,
-        raw: infoRes.raw ?? firstBatch.rawSample,
+        raw: scrubPayloadForDiagnostic(infoRes.ok ? (infoRes.raw ?? firstBatch.rawSample) : firstBatch.rawSample),
       };
     }
 
@@ -1014,7 +772,7 @@ class RestApiPanelAdapter implements PanelAdapter {
       recordsFound: null,
       detectedFields: [],
       message: infoRes.message,
-      raw: infoRes.raw,
+      raw: scrubPayloadForDiagnostic(infoRes.raw),
     };
   }
 
@@ -1093,32 +851,61 @@ class RestApiPanelAdapter implements PanelAdapter {
   }
 
   async fetchPlans(server: ServerRecord): Promise<PlansFetchResult> {
+    const configuredConfigPath = normalizeOptionalRoutePath(server.configPath);
+    const defaultConfigPath = configuredConfigPath || '/store/config';
     const customPlans = server.customActions?.plans ? [server.customActions.plans] : [];
+    const xuiPlanCandidates =
+      server.type === 'XUI_ONE'
+        ? [
+            'packages',
+            'get_packages',
+            'bouquets',
+            'get_bouquets',
+            '/api.php?action=packages',
+            '/api.php?action=bouquets',
+            '/api?action=packages',
+            '/api?action=bouquets',
+            '/api/packages',
+            '/api/bouquets',
+          ]
+        : [];
     const res = await performManagerRequest(
       server,
       [
+        ...(configuredConfigPath ? [configuredConfigPath] : []),
         ...customPlans,
+        ...(server.type !== 'XUI_ONE' && !configuredConfigPath ? [defaultConfigPath] : []),
+        ...xuiPlanCandidates,
         'planos',
         'listar_planos',
         'pacotes',
         'listar_pacotes',
         'plans',
         'packages',
+        'get_packages',
         'bouquets',
+        'get_bouquets',
         '/api/plans',
         '/api/packages',
+        '/api/bouquets',
+        '/api.php?action=packages',
+        ...(server.type === 'XUI_ONE' && !configuredConfigPath ? [defaultConfigPath] : []),
       ],
       {},
       'GET',
     );
-    const plans = res.ok ? parsePlans(res.raw) : [];
+    const plans = res.ok
+      ? typeof res.raw === 'string'
+        ? parseHtmlPlans(res.raw)
+        : parsePlans(res.raw)
+      : [];
     return {
       ok: res.ok,
       statusText: res.ok
         ? `OK (${res.actionUsed}) · ${plans.length} registros`
         : `${res.httpStatus ?? 'ERR'}: ${res.message}`,
       plans,
-      rawSample: Array.isArray(res.raw) ? res.raw.slice(0, 2) : (res.raw ?? null),
+      rawSample: scrubPayloadForDiagnostic(res.raw ?? null),
     };
   }
 
@@ -1126,11 +913,31 @@ class RestApiPanelAdapter implements PanelAdapter {
     server: ServerRecord,
     params: { page: number; limit: number; actionHint?: string },
   ): Promise<CustomersBatchResult> {
+    const configuredClientsPath = normalizeOptionalRoutePath(server.clientsPath);
+    const defaultClientsPath = configuredClientsPath || '/iptv/clients';
     const customClients = server.customActions?.clients ? [server.customActions.clients] : [];
+    const xuiClientCandidates =
+      server.type === 'XUI_ONE'
+        ? [
+            'lines',
+            'get_lines',
+            'users',
+            'get_users',
+            '/api.php?action=lines',
+            '/api.php?action=users',
+            '/api?action=lines',
+            '/api?action=users',
+            '/api/lines',
+            '/api/users',
+          ]
+        : [];
     const actions = params.actionHint
       ? [params.actionHint]
       : [
+          ...(configuredClientsPath ? [configuredClientsPath] : []),
           ...customClients,
+          ...(server.type !== 'XUI_ONE' && !configuredClientsPath ? [defaultClientsPath] : []),
+          ...xuiClientCandidates,
           'clientes',
           'listar_clientes',
           'consultar_clientes',
@@ -1139,9 +946,15 @@ class RestApiPanelAdapter implements PanelAdapter {
           'get_clients',
           'customers',
           'users',
+          'get_users',
           'lines',
+          'get_lines',
           '/api/customers',
           '/api/clients',
+          '/api/lines',
+          '/api/users',
+          '/api.php?action=lines',
+          ...(server.type === 'XUI_ONE' && !configuredClientsPath ? [defaultClientsPath] : []),
         ];
     const offset = (params.page - 1) * params.limit;
     const res = await performManagerRequest(
@@ -1156,11 +969,14 @@ class RestApiPanelAdapter implements PanelAdapter {
         ok: false,
         statusText: `${res.httpStatus ?? 'ERR'}: ${res.message}`,
         customers: [],
-        rawSample: res.raw ?? null,
+        rawSample: scrubPayloadForDiagnostic(res.raw ?? null),
       };
     }
 
-    const parsed = parseCustomersWithMapping(res.raw, server.fieldMapping);
+    const parsed =
+      typeof res.raw === 'string'
+        ? parseHtmlCustomers(res.raw)
+        : parseCustomersWithMapping(res.raw, server.fieldMapping);
     const customers = parsed.customers;
     const rawObj =
       res.raw && typeof res.raw === 'object' && !Array.isArray(res.raw)
@@ -1190,7 +1006,7 @@ class RestApiPanelAdapter implements PanelAdapter {
       totalCount: Number.isFinite(totalCountRaw) && totalCountRaw > 0 ? totalCountRaw : undefined,
       creditsRemaining: res.creditsRemaining,
       detectedFields: parsed.detectedFields,
-      rawSample: Array.isArray(res.raw) ? res.raw.slice(0, 2) : (res.raw ?? null),
+      rawSample: scrubPayloadForDiagnostic(res.raw ?? null),
     };
   }
 
@@ -1221,6 +1037,8 @@ class RestApiPanelAdapter implements PanelAdapter {
     params: { externalId?: string | null; username: string; days: number },
   ): Promise<PanelCallResult> {
     const custom = server.customActions?.renew ? [server.customActions.renew] : [];
+    const clientsRoute = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
+    const cleanClientsRoute = clientsRoute.replace(/\/$/, '');
     const extra: Record<string, string | number> = {
       client_username: params.username,
       client: params.username,
@@ -1233,7 +1051,20 @@ class RestApiPanelAdapter implements PanelAdapter {
     }
     return performManagerRequest(
       server,
-      [...custom, 'renovar', 'renovar_cliente', 'estender', 'renew', 'renew_client', 'extend'],
+      [
+        ...custom,
+        ...(server.clientsPath
+          ? [`${cleanClientsRoute}/{id}/renew`, `${cleanClientsRoute}/renew`]
+          : []),
+        'renovar',
+        'renovar_cliente',
+        'estender',
+        'renew',
+        'renew_client',
+        'extend',
+        `${cleanClientsRoute}/{id}/renew`,
+        `${cleanClientsRoute}/renew`,
+      ],
       extra,
       'POST',
     );
@@ -1304,25 +1135,34 @@ class WebSessionPanelAdapter implements PanelAdapter {
     const connRes = await PanelConnectorService.testConnection(server);
     let recordsFound: number | null = connRes.recordsFound ?? null;
     let detectedFields = connRes.detectedFields || [];
+    let creditsRemaining = connRes.creditsRemaining;
+    let raw = connRes.raw;
 
     if (connRes.ok && !server.sandbox) {
       const listRes = await PanelConnectorService.listClientsViaSession(server);
+      if (listRes.creditsRemaining !== undefined && creditsRemaining === undefined) {
+        creditsRemaining = listRes.creditsRemaining;
+      }
       if (listRes.ok) {
         recordsFound = listRes.customers.length;
         if (listRes.detectedFields.length > 0) {
           detectedFields = listRes.detectedFields;
         }
       }
+      if (!raw && listRes.rawSample) {
+        raw = listRes.rawSample;
+      }
     }
 
     return {
       ok: connRes.ok,
       httpStatus: connRes.httpStatus,
+      actionUsed: connRes.actionUsed,
       recordsFound,
       detectedFields,
-      creditsRemaining: connRes.creditsRemaining,
+      creditsRemaining,
       message: connRes.message,
-      raw: connRes.raw,
+      raw,
     };
   }
 
@@ -1337,6 +1177,7 @@ class WebSessionPanelAdapter implements PanelAdapter {
       statusText: res.statusText,
       customers: res.customers,
       batchesProcessed: res.ok ? 1 : 0,
+      creditsRemaining: res.creditsRemaining,
       rawSample: res.rawSample,
     };
   }
@@ -1372,6 +1213,7 @@ class WebSessionPanelAdapter implements PanelAdapter {
       customers: res.customers,
       totalPages: 1,
       totalCount: res.customers.length,
+      creditsRemaining: res.creditsRemaining,
       detectedFields: res.detectedFields,
       rawSample: res.rawSample,
     };

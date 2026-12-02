@@ -62,6 +62,12 @@ function applyUpsertBatch(
         updatedAt: nowIso,
       });
       importedPlans += 1;
+    } else {
+      existingPlan.name = extPlan.name;
+      existingPlan.durationDays = extPlan.durationDays;
+      existingPlan.priceCents = extPlan.priceCents;
+      if (extPlan.externalPlanId) existingPlan.externalPlanId = extPlan.externalPlanId;
+      existingPlan.updatedAt = nowIso;
     }
   }
 

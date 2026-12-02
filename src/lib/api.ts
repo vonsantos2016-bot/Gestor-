@@ -149,6 +149,8 @@ export const api = {
     name: string;
     type: ServerType;
     url: string;
+    clientsPath?: string;
+    configPath?: string;
     integrationMode: IntegrationMode;
     sandbox: boolean;
     creditsTotal: number;
@@ -168,6 +170,8 @@ export const api = {
       name?: string;
       type?: ServerType;
       url?: string;
+      clientsPath?: string;
+      configPath?: string;
       integrationMode?: IntegrationMode;
       sandbox?: boolean;
       creditsTotal?: number;

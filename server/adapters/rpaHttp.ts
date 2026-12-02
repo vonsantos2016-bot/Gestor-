@@ -6,6 +6,7 @@ import { decryptSecret, encryptSecret } from '../crypto.ts';
 import {
   extractTokenFromLoginResponse,
   logExternalPanelHttpError,
+  maskSecretForDiagnostic,
   maskUrlForDiagnostic,
   normalizeOptionalRoutePath,
   normalizeTokenValue,
@@ -44,12 +45,26 @@ export interface CapturedJsonEntry {
   data: unknown;
 }
 
+export interface TestedEndpointSummary {
+  url: string;
+  method: string;
+  status: number | null;
+  contentType: string;
+  jsonPreview?: unknown;
+  bodySnippet?: string;
+}
+
 export interface LightweightRpaDiagnosticInfo {
   engine: 'HTTP_LIGHTWEIGHT_RPA';
   currentUrl: string;
   clientsTargetUrl: string;
   configTargetUrl: string;
   visibleText: string;
+  capturedTokenMasked?: string | null;
+  cookiesObtained?: string[];
+  csrfToken?: string | null;
+  extractedJsEndpoints?: string[];
+  testedEndpointsSummary?: TestedEndpointSummary[];
   interceptedApiUrls: string[];
   interceptedApiDetails: ProbedEndpointDetail[];
   creditsExtracted: number | null;
@@ -179,6 +194,136 @@ function parseSetCookiesIntoJar(jar: CookieJar, headers: Headers, url: string): 
 interface HttpSessionState {
   jar: CookieJar;
   bearerToken: string;
+  csrfToken?: string;
+  discoveredJsEndpoints?: string[];
+}
+
+function extractCsrfTokenFromHtml(html: string): string | null {
+  if (!html || typeof html !== 'string') return null;
+  try {
+    const $ = cheerio.load(html);
+    const meta = $(
+      'meta[name="csrf-token"], meta[name="csrf_token"], meta[name="_csrf"], meta[name="xsrf-token"]',
+    ).attr('content');
+    if (meta && meta.trim()) return meta.trim();
+    const input = $(
+      'input[name="_csrf"], input[name="csrf_token"], input[name="_token"], input[name="csrf"]',
+    ).val();
+    if (typeof input === 'string' && input.trim()) return input.trim();
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+async function syncCsrfFromJar(session: HttpSessionState, url: string): Promise<void> {
+  if (session.csrfToken) return;
+  try {
+    const cookies = await session.jar.getCookies(url);
+    for (const c of cookies) {
+      if (/^(xsrf[-_]?token|_csrf|csrf[-_]?token)$/i.test(c.key)) {
+        try {
+          session.csrfToken = decodeURIComponent(c.value);
+        } catch {
+          session.csrfToken = c.value;
+        }
+        break;
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function getCookiesSummaryForDiagnostic(jar: CookieJar, baseUrl: string): Promise<string[]> {
+  try {
+    const cookies = await jar.getCookies(baseUrl);
+    return cookies.map((c) => {
+      const val = c.value || '';
+      const masked = val.length > 8 ? `${val.slice(0, 3)}***${val.slice(-3)}` : '***';
+      return `${c.key}=${masked}`;
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function extractScriptUrlsFromHtml(html: string, pageUrl: string): string[] {
+  const urls: string[] = [];
+  if (!html || typeof html !== 'string') return urls;
+  try {
+    const $ = cheerio.load(html);
+    $('script[src]').each((_, el) => {
+      const src = $(el).attr('src');
+      if (src && !src.startsWith('data:') && !src.startsWith('blob:')) {
+        try {
+          const resolved = new URL(src, pageUrl).toString();
+          urls.push(resolved);
+        } catch {
+          // ignore invalid url
+        }
+      }
+    });
+  } catch {
+    // ignore
+  }
+  // Sort priority: main app bundles first
+  urls.sort((a, b) => {
+    const aPriority = /\/(index|app|main|bundle|vendor)-?[a-zA-Z0-9_\-.]*\.js/i.test(a) ? 0 : 1;
+    const bPriority = /\/(index|app|main|bundle|vendor)-?[a-zA-Z0-9_\-.]*\.js/i.test(b) ? 0 : 1;
+    return aPriority - bPriority;
+  });
+  return Array.from(new Set(urls));
+}
+
+export function extractApiEndpointsFromJs(jsCode: string): string[] {
+  const discovered = new Set<string>();
+  if (!jsCode || typeof jsCode !== 'string') return [];
+
+  // 1. Strings starting with /api/
+  const apiRegex = /['"`](\/api\/[a-zA-Z0-9_.\-\/]{2,80})['"`]/gi;
+  let match: RegExpExecArray | null;
+  while ((match = apiRegex.exec(jsCode)) !== null) {
+    const ep = match[1];
+    if (
+      ep &&
+      !/\s/.test(ep) &&
+      !/\.(png|jpg|jpeg|gif|svg|ico|css|woff2?|ttf|eot|map|js|wasm|webp)$/i.test(ep)
+    ) {
+      discovered.add(ep.split('?')[0].replace(/\/+/g, '/'));
+    }
+  }
+
+  // 2. Strings containing keywords: client, iptv, line, user, package, plan, store, config, renew, credit, manager-api
+  const keywordRegex =
+    /['"`]((?:\/api\/|\/)[a-zA-Z0-9_.\-\/]*(?:client|iptv|line|user|package|plan|store|config|renew|credit|manager-api)[a-zA-Z0-9_.\-\/]*)['"`]/gi;
+  while ((match = keywordRegex.exec(jsCode)) !== null) {
+    const ep = match[1];
+    if (
+      ep &&
+      ep.length >= 4 &&
+      ep.length <= 120 &&
+      !/\s/.test(ep) &&
+      !/\.(png|jpg|jpeg|gif|svg|ico|css|woff2?|ttf|eot|map|js|wasm|webp)$/i.test(ep)
+    ) {
+      const clean = ep.split('?')[0].replace(/\/+/g, '/');
+      discovered.add(clean);
+      if (!clean.startsWith('/api/') && !clean.startsWith('/api')) {
+        discovered.add(`/api${clean}`);
+      }
+    }
+  }
+
+  // 3. /manager-api queries
+  const managerRegex = /['"`](\/manager-api\?[a-zA-Z0-9_=&-]+)['"`]/gi;
+  while ((match = managerRegex.exec(jsCode)) !== null) {
+    const ep = match[1];
+    if (ep && !/\s/.test(ep)) {
+      discovered.add(ep);
+    }
+  }
+
+  return Array.from(discovered);
 }
 
 async function createHttpSessionState(server: ServerRecord, baseUrl: string): Promise<HttpSessionState> {
@@ -206,7 +351,9 @@ async function createHttpSessionState(server: ServerRecord, baseUrl: string): Pr
     }
   }
 
-  return { jar, bearerToken };
+  const session: HttpSessionState = { jar, bearerToken, csrfToken: undefined, discoveredJsEndpoints: [] };
+  await syncCsrfFromJar(session, baseUrl);
+  return session;
 }
 
 function extractApiKeyFromContent(text: string, json?: unknown): string | null {
@@ -256,6 +403,15 @@ function ensureApiKeyQueryAndHeaders(
   session: HttpSessionState,
   headers: Headers,
 ): string {
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+  }
+
+  if (session.csrfToken) {
+    if (!headers.has('X-XSRF-TOKEN')) headers.set('X-XSRF-TOKEN', session.csrfToken);
+    if (!headers.has('x-csrf-token')) headers.set('x-csrf-token', session.csrfToken);
+  }
+
   const apiKey = session.bearerToken;
   if (apiKey) {
     if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${apiKey}`);
@@ -303,6 +459,8 @@ async function fetchHttpWithSession(
     }
     currentUrl = ssrf.normalizedUrl;
 
+    await syncCsrfFromJar(session, currentUrl);
+
     const headers = new Headers(init.headers || {});
     if (!headers.has('User-Agent')) {
       headers.set('User-Agent', RPA_HTTP_USER_AGENT);
@@ -327,6 +485,7 @@ async function fetchHttpWithSession(
     });
 
     await parseSetCookiesIntoJar(session.jar, response.headers, currentUrl);
+    await syncCsrfFromJar(session, currentUrl);
 
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get('location');
@@ -349,6 +508,10 @@ async function fetchHttpWithSession(
     }
 
     const bodyText = await response.text();
+    if (!session.csrfToken && bodyText) {
+      const foundCsrf = extractCsrfTokenFromHtml(bodyText);
+      if (foundCsrf) session.csrfToken = foundCsrf;
+    }
     if (!session.bearerToken && server && bodyText) {
       const foundKey = extractApiKeyFromContent(bodyText, tryParseJson(bodyText));
       if (foundKey) {
@@ -632,9 +795,13 @@ async function authenticateHttpRpa(params: {
         recordStep(lastUrl, 'POST', lastStatus, postCt, postJson);
 
         const postToken = extractTokenFromLoginResponse(postJson, postStep.response.headers);
+        const returnHtml =
+          postStep.bodyText && !postStep.bodyText.trim().startsWith('{') && !postStep.bodyText.trim().startsWith('[')
+            ? postStep.bodyText
+            : (lastHtml || postStep.bodyText);
         if (postStep.response.ok && postToken) {
           session.bearerToken = postToken;
-          return { ok: true, httpStatus: lastStatus, lastHtml: postStep.bodyText, lastUrl };
+          return { ok: true, httpStatus: lastStatus, lastHtml: returnHtml, lastUrl };
         }
 
         const cookiesNow = (await session.jar.getCookieString(lastUrl)) || (await session.jar.getCookieString(baseUrl));
@@ -649,7 +816,7 @@ async function authenticateHttpRpa(params: {
 
         if (postStep.response.ok && cookiesNow && !stillHasPassword && !explicitLoginErr) {
           if (htmlSnapshots.length < 4) htmlSnapshots.push(postStep.bodyText.slice(0, 80_000));
-          return { ok: true, httpStatus: lastStatus, lastHtml: postStep.bodyText, lastUrl };
+          return { ok: true, httpStatus: lastStatus, lastHtml: returnHtml, lastUrl };
         }
       }
     }
@@ -668,12 +835,14 @@ async function authenticateHttpRpa(params: {
     new Set(
       [
         customLogin,
-        `${baseUrl}/api/auth/login`,
         `${baseUrl}/api/login`,
+        `${baseUrl}/api/auth/login`,
+        `${baseUrl}/login`,
         `${baseUrl}/api/v1/auth/login`,
+        `${baseUrl}/api/v1/login`,
         `${baseUrl}/api/session`,
         `${baseUrl}/auth/login`,
-        `${baseUrl}/login`,
+        `${baseUrl}/session`,
       ].filter((u): u is string => Boolean(u)),
     ),
   );
@@ -682,7 +851,17 @@ async function authenticateHttpRpa(params: {
 
   for (const candidateLoginUrl of loginUrls) {
     try {
-      const loginStep = await fetchHttpWithSession(
+      const jsonBody = JSON.stringify({
+        email: username,
+        username,
+        user: username,
+        login: username,
+        password,
+        senha: password,
+        ...(session.csrfToken ? { _csrf: session.csrfToken, csrf_token: session.csrfToken } : {}),
+      });
+
+      let loginStep = await fetchHttpWithSession(
         candidateLoginUrl,
         {
           method: 'POST',
@@ -691,17 +870,49 @@ async function authenticateHttpRpa(params: {
             'Content-Type': 'application/json',
             Referer: baseUrl,
           },
-          body: JSON.stringify({
-            email: username,
-            username,
-            user: username,
-            login: username,
-            password,
-            senha: password,
-          }),
+          body: jsonBody,
         },
         session,
+        5,
+        server,
       );
+
+      // Se JSON falhar com status não autoritativo (ex: 404, 405, 415), tentar Form URL-encoded
+      if (
+        !loginStep.response.ok &&
+        loginStep.response.status !== 401 &&
+        loginStep.response.status !== 403
+      ) {
+        const formParams = new URLSearchParams();
+        formParams.append('username', username);
+        formParams.append('password', password);
+        formParams.append('user', username);
+        formParams.append('login', username);
+        formParams.append('email', username);
+        formParams.append('senha', password);
+        if (session.csrfToken) {
+          formParams.append('_csrf', session.csrfToken);
+          formParams.append('csrf_token', session.csrfToken);
+        }
+        const formStep = await fetchHttpWithSession(
+          candidateLoginUrl,
+          {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Referer: baseUrl,
+            },
+            body: formParams.toString(),
+          },
+          session,
+          5,
+          server,
+        );
+        if (formStep.response.ok || formStep.response.status === 401 || formStep.response.status === 403) {
+          loginStep = formStep;
+        }
+      }
 
       const status = loginStep.response.status;
       const contentType = loginStep.response.headers.get('content-type') || '';
@@ -722,16 +933,24 @@ async function authenticateHttpRpa(params: {
       }
 
       if (loginStep.response.ok) {
-        const token = extractTokenFromLoginResponse(json, loginStep.response.headers);
+        const token =
+          extractTokenFromLoginResponse(json, loginStep.response.headers) ||
+          extractApiKeyFromContent(loginStep.bodyText, json);
         const cookies =
           (await session.jar.getCookieString(loginStep.finalUrl)) ||
           (await session.jar.getCookieString(baseUrl));
+        const returnHtml =
+          loginStep.bodyText && !loginStep.bodyText.trim().startsWith('{') && !loginStep.bodyText.trim().startsWith('[')
+            ? loginStep.bodyText
+            : (lastHtml || loginStep.bodyText);
         if (token) {
           session.bearerToken = token;
-          return { ok: true, httpStatus: status, lastHtml, lastUrl };
+          server.credentials.apiKeyEnc = encryptSecret(token);
+          persistStore();
+          return { ok: true, httpStatus: status, lastHtml: returnHtml, lastUrl };
         }
         if (cookies) {
-          return { ok: true, httpStatus: status, lastHtml, lastUrl };
+          return { ok: true, httpStatus: status, lastHtml: returnHtml, lastUrl };
         }
       } else if (status === 401 || status === 403) {
         explicitAuthError = 'Usuário ou senha incorretos ao autenticar no painel externo.';
@@ -839,6 +1058,8 @@ async function executeLightweightHttpInspection(
   }
 
   let reauthenticated = false;
+  const testedEndpointsSummary: TestedEndpointSummary[] = [];
+
   const probeEndpoint = async (
     targetUrl: string,
   ): Promise<{
@@ -858,6 +1079,8 @@ async function executeLightweightHttpInspection(
           },
         },
         session,
+        5,
+        server,
       );
 
       if ((step.response.status === 401 || step.response.status === 403) && !reauthenticated) {
@@ -877,6 +1100,7 @@ async function executeLightweightHttpInspection(
         if (reAuth.ok) {
           session.jar = freshSession.jar;
           session.bearerToken = freshSession.bearerToken;
+          if (freshSession.csrfToken) session.csrfToken = freshSession.csrfToken;
           step = await fetchHttpWithSession(
             targetUrl,
             {
@@ -886,6 +1110,8 @@ async function executeLightweightHttpInspection(
               },
             },
             session,
+            5,
+            server,
           );
         }
       }
@@ -899,6 +1125,17 @@ async function executeLightweightHttpInspection(
       }
 
       const json = tryParseJson(step.bodyText);
+      if (testedEndpointsSummary.length < 60) {
+        testedEndpointsSummary.push({
+          url: masked,
+          method: 'GET',
+          status,
+          contentType,
+          jsonPreview: json !== null ? scrubPayloadForDiagnostic(json) : undefined,
+          bodySnippet: json === null && step.bodyText ? step.bodyText.slice(0, 300) : undefined,
+        });
+      }
+
       if (step.response.ok && json !== null) {
         capturedJsonPayloads.push({
           url: step.finalUrl,
@@ -926,21 +1163,105 @@ async function executeLightweightHttpInspection(
     }
   };
 
+  // ========================================================================
+  // Passo B: Descoberta Automática das Rotas Internas da SPA via bundle JS
+  // ========================================================================
+  let spaHtml = authRes.lastHtml || '';
+  if (!spaHtml.includes('<script') && !spaHtml.includes('/assets/')) {
+    try {
+      const pageProbe = await fetchHttpWithSession(
+        clientsTargetUrl,
+        {
+          method: 'GET',
+          headers: { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' },
+        },
+        session,
+        3,
+        server,
+      );
+      if (
+        pageProbe.bodyText &&
+        (pageProbe.bodyText.includes('<script') || pageProbe.bodyText.includes('/assets/'))
+      ) {
+        spaHtml = pageProbe.bodyText;
+      } else {
+        const baseProbe = await fetchHttpWithSession(
+          baseUrl,
+          {
+            method: 'GET',
+            headers: { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' },
+          },
+          session,
+          3,
+          server,
+        );
+        if (
+          baseProbe.bodyText &&
+          (baseProbe.bodyText.includes('<script') || baseProbe.bodyText.includes('/assets/'))
+        ) {
+          spaHtml = baseProbe.bodyText;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const discoveredEndpointsFromJs: string[] = [];
+  const scriptUrls = extractScriptUrlsFromHtml(spaHtml, baseUrl);
+  for (const scriptUrl of scriptUrls.slice(0, 3)) {
+    try {
+      const checkSsrf = await validatePublicHttpsUrl(scriptUrl);
+      if (!checkSsrf.valid) continue;
+      const scriptOrigin = new URL(scriptUrl).origin;
+      const baseOrigin = new URL(baseUrl).origin;
+      if (scriptOrigin !== baseOrigin) continue;
+
+      const scriptStep = await fetchHttpWithSession(
+        scriptUrl,
+        { method: 'GET', headers: { Accept: '*/*' } },
+        session,
+        3,
+        server,
+      );
+      if (scriptStep.response.ok && scriptStep.bodyText) {
+        const endpoints = extractApiEndpointsFromJs(scriptStep.bodyText);
+        for (const ep of endpoints) {
+          if (!discoveredEndpointsFromJs.includes(ep)) {
+            discoveredEndpointsFromJs.push(ep);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  session.discoveredJsEndpoints = discoveredEndpointsFromJs;
+
+  // ========================================================================
+  // Passo C: Consulta Autenticada de Planos e Configurações
+  // ========================================================================
   let bestPlans: ParsedExternalPlan[] = [];
   let plansRawSample: unknown = null;
   let configHtml = '';
+
+  const jsPlanCandidates = discoveredEndpointsFromJs
+    .filter((ep) => /(package|plan|store|config|bouquet)/i.test(ep))
+    .map((ep) => resolveCandidateEndpoint(baseUrl, ep));
 
   const planCandidateUrls = Array.from(
     new Set([
       `${baseUrl}/manager-api?action=packages`,
       `${baseUrl}/manager-api?action=config`,
       `${baseUrl}/manager-api?action=plans`,
+      ...jsPlanCandidates,
       ...deriveInternalRouteApiCandidates(baseUrl, configPath),
       ...(server.customActions?.plans
         ? [resolveCandidateEndpoint(baseUrl, server.customActions.plans)]
         : []),
-      `${baseUrl}/api/plans`,
+      `${baseUrl}/api/store/config`,
       `${baseUrl}/api/packages`,
+      `${baseUrl}/api/plans`,
       `${baseUrl}/api/bouquets`,
       `${baseUrl}/api.php?action=packages`,
     ]),
@@ -982,6 +1303,9 @@ async function executeLightweightHttpInspection(
     }
   }
 
+  // ========================================================================
+  // Passo C: Consulta Autenticada de Clientes (Linhas)
+  // ========================================================================
   let bestCustomers: ParsedExternalCustomer[] = [];
   let bestDetectedFields: string[] = [];
   let clientsRawSample: unknown = null;
@@ -989,10 +1313,15 @@ async function executeLightweightHttpInspection(
   let lastClientsStatus: number | null = authRes.httpStatus;
   let lastClientsBody = authRes.lastHtml || '';
 
+  const jsClientCandidates = discoveredEndpointsFromJs
+    .filter((ep) => /(client|iptv|line|user)/i.test(ep))
+    .map((ep) => resolveCandidateEndpoint(baseUrl, ep));
+
   const clientCandidateUrls = Array.from(
     new Set([
       `${baseUrl}/manager-api?action=lines`,
       `${baseUrl}/manager-api?action=clients`,
+      ...jsClientCandidates,
       ...deriveInternalRouteApiCandidates(baseUrl, clientsPath),
       ...(server.rpaConfig?.clientsPageUrl
         ? [resolveCandidateEndpoint(baseUrl, server.rpaConfig.clientsPageUrl)]
@@ -1000,10 +1329,12 @@ async function executeLightweightHttpInspection(
       ...(server.customActions?.clients
         ? [resolveCandidateEndpoint(baseUrl, server.customActions.clients)]
         : []),
+      `${baseUrl}/api/iptv/clients`,
       `${baseUrl}/api/clients`,
-      `${baseUrl}/api/customers`,
+      `${baseUrl}/api/v1/iptv/clients`,
       `${baseUrl}/api/lines`,
       `${baseUrl}/api/users`,
+      `${baseUrl}/api/customers`,
       `${baseUrl}/api.php?action=lines`,
       `${baseUrl}/api.php?action=users`,
     ]),
@@ -1051,16 +1382,25 @@ async function executeLightweightHttpInspection(
     }
   }
 
+  // ========================================================================
+  // Passo C: Consulta Autenticada de Créditos e Saldo
+  // ========================================================================
   let creditInfo = extractExactCreditsFromPayloads(capturedJsonPayloads, htmlSnapshots);
   if (creditInfo.credits === undefined) {
+    const jsProfileCandidates = discoveredEndpointsFromJs
+      .filter((ep) => /(user_info|profile|me|credit|balance|saldo|dashboard|kpis)/i.test(ep))
+      .map((ep) => resolveCandidateEndpoint(baseUrl, ep));
+
     const profileCandidates = Array.from(
       new Set(
         [
           `${baseUrl}/manager-api?action=user_info`,
           `${baseUrl}/manager-api?action=me`,
+          ...jsProfileCandidates,
           server.customActions?.info
             ? resolveCandidateEndpoint(baseUrl, server.customActions.info)
             : null,
+          `${baseUrl}/api/user`,
           `${baseUrl}/api/me`,
           `${baseUrl}/api/profile`,
           `${baseUrl}/api/auth/me`,
@@ -1083,19 +1423,35 @@ async function executeLightweightHttpInspection(
 
   const visibleText = extractVisibleTextSummary(lastClientsBody || configHtml);
   const interceptedApiUrls = Array.from(probedUrlSet);
+  const cookiesObtained = await getCookiesSummaryForDiagnostic(session.jar, baseUrl);
 
+  // ========================================================================
+  // Passo D: Diagnóstico Transparente
+  // ========================================================================
   if (!clientsRawSample) {
     clientsRawSample = {
       endpoint: currentUrl,
       targetUrl: clientsTargetUrl,
       httpStatus: lastClientsStatus,
       visibleTextPreview: visibleText.slice(0, 500),
+      extractedJsEndpoints: discoveredEndpointsFromJs.filter((ep) =>
+        /(client|iptv|line|user)/i.test(ep),
+      ),
+      testedEndpointsSummary: testedEndpointsSummary.filter((s) =>
+        /(client|iptv|line|user)/i.test(s.url),
+      ),
       interceptedApiUrls,
     };
   }
   if (!plansRawSample) {
     plansRawSample = {
       endpoint: configTargetUrl,
+      extractedJsEndpoints: discoveredEndpointsFromJs.filter((ep) =>
+        /(package|plan|store|config|bouquet)/i.test(ep),
+      ),
+      testedEndpointsSummary: testedEndpointsSummary.filter((s) =>
+        /(package|plan|store|config|bouquet)/i.test(s.url),
+      ),
       interceptedApiUrls,
     };
   }
@@ -1136,6 +1492,11 @@ async function executeLightweightHttpInspection(
       clientsTargetUrl,
       configTargetUrl,
       visibleText,
+      capturedTokenMasked: maskSecretForDiagnostic(session.bearerToken) || null,
+      cookiesObtained,
+      csrfToken: session.csrfToken ? maskSecretForDiagnostic(session.csrfToken) : null,
+      extractedJsEndpoints: discoveredEndpointsFromJs,
+      testedEndpointsSummary: testedEndpointsSummary.slice(0, 50),
       interceptedApiUrls,
       interceptedApiDetails: probedDetails,
       creditsExtracted: creditInfo.credits ?? null,
@@ -1308,6 +1669,50 @@ export async function renewCustomerViaHttp(
 
     for (const renewUrl of candidateRenewUrls) {
       try {
+        if (renewUrl.includes('/manager-api')) {
+          try {
+            const getStep = await fetchHttpWithSession(
+              renewUrl,
+              {
+                method: 'GET',
+                headers: { Accept: 'application/json, text/plain;q=0.9, */*;q=0.8' },
+              },
+              session,
+              3,
+              server,
+            );
+            if (getStep.response.ok) {
+              const jsonBody = tryParseJson(getStep.bodyText);
+              const isSuccess =
+                jsonBody &&
+                typeof jsonBody === 'object' &&
+                !Array.isArray(jsonBody) &&
+                ((jsonBody as Record<string, unknown>).success === true ||
+                  (jsonBody as Record<string, unknown>).status === true ||
+                  (jsonBody as Record<string, unknown>).result === 'success' ||
+                  (jsonBody as Record<string, unknown>).ok === true);
+              if (isSuccess) {
+                const serializedCookies = await session.jar.getCookieString(baseUrl);
+                if (session.bearerToken) {
+                  server.sessionCookie = `Bearer ${session.bearerToken}`;
+                } else if (serializedCookies) {
+                  server.sessionCookie = serializedCookies;
+                }
+                persistStore();
+                return {
+                  ok: true,
+                  httpStatus: getStep.response.status,
+                  actionUsed: maskUrlForDiagnostic(getStep.finalUrl),
+                  message: `Cliente ${params.username} renovado instantaneamente via /manager-api por +${params.days} dias.`,
+                  newExpiresAt: new Date(Date.now() + params.days * 24 * 60 * 60 * 1000).toISOString(),
+                };
+              }
+            }
+          } catch {
+            // continue to POST
+          }
+        }
+
         let step = await fetchHttpWithSession(
           renewUrl,
           {

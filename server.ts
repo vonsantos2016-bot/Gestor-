@@ -34,10 +34,10 @@ async function startServer() {
   app.get('/download-project', (_req, res) => {
     const zipPath = path.resolve(process.cwd(), 'PainelSync-Project-Source.zip');
     const tgzPath = path.resolve(process.cwd(), 'PainelSync-Project-Source.tar.gz');
-    if (fs.existsSync(zipPath)) {
-      res.download(zipPath, 'PainelSync-Project-Source.zip');
-    } else if (fs.existsSync(tgzPath)) {
+    if (fs.existsSync(tgzPath)) {
       res.download(tgzPath, 'PainelSync-Project-Source.tar.gz');
+    } else if (fs.existsSync(zipPath)) {
+      res.download(zipPath, 'PainelSync-Project-Source.zip');
     } else {
       res.status(404).send('Arquivo do projeto não encontrado.');
     }

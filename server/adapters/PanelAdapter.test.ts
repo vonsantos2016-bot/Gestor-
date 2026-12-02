@@ -11,6 +11,8 @@ import {
 } from './PanelAdapter.ts';
 import {
   extractExactCreditsFromPayloads,
+  extractApiEndpointsFromJs,
+  extractScriptUrlsFromHtml,
   inspectPanelWithHttp,
   renewCustomerViaHttp,
 } from './rpaHttp.ts';
@@ -477,6 +479,201 @@ test('Fila Sequencial: executa múltiplas operações simultâneas 1 por vez sem
 
   assert.equal(maxConcurrent, 1);
   assert.deepEqual(order, [1, 2, 3, 4]);
+});
+
+test('Passo B SPA Discovery: extractScriptUrlsFromHtml e extractApiEndpointsFromJs localizam rotas no bundle', () => {
+  const spaHtml = `
+    <!doctype html>
+    <html>
+      <head>
+        <meta name="csrf-token" content="csrf_meta_secret_123" />
+        <link rel="stylesheet" href="/assets/style.css" />
+        <script type="module" crossorigin src="/assets/index-B7x90.js"></script>
+        <script src="/js/vendor.js"></script>
+      </head>
+      <body><div id="app"></div></body>
+    </html>
+  `;
+
+  const scriptUrls = extractScriptUrlsFromHtml(spaHtml, 'https://acessopainel2.com/iptv/clients');
+  assert.ok(scriptUrls.length >= 2);
+  assert.equal(scriptUrls[0], 'https://acessopainel2.com/assets/index-B7x90.js');
+
+  const bundleSample = `
+    const a = "/api/iptv/clients";
+    const b = "/api/store/config";
+    const c = "/api/packages";
+    const d = "/manager-api?action=lines";
+    const e = "/api/lines";
+    const img = "/assets/logo.png";
+    const renewUrl = "/api/clients/renew";
+  `;
+
+  const endpoints = extractApiEndpointsFromJs(bundleSample);
+  assert.ok(endpoints.includes('/api/iptv/clients'));
+  assert.ok(endpoints.includes('/api/store/config'));
+  assert.ok(endpoints.includes('/api/packages'));
+  assert.ok(endpoints.includes('/manager-api?action=lines'));
+  assert.ok(endpoints.includes('/api/lines'));
+  assert.ok(endpoints.includes('/api/clients/renew'));
+  assert.ok(!endpoints.includes('/assets/logo.png'));
+});
+
+test('Passo C & D: Envia CSRF + X-Requested-With e expõe diagnóstico transparente completo', async () => {
+  const originalFetch = globalThis.fetch;
+  const capturedHeadersList: Array<{ url: string; headers: Headers }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = new Headers(init?.headers || {});
+    capturedHeadersList.push({ url, headers });
+
+    // Initial page with CSRF token and SPA index script
+    if (
+      url.startsWith('https://93.184.216.34') &&
+      !url.includes('/api/') &&
+      (url === 'https://93.184.216.34' ||
+        url === 'https://93.184.216.34/' ||
+        url.endsWith('/iptv/clients') ||
+        url.endsWith('/store/config')) &&
+      (init?.method === 'GET' || !init?.method)
+    ) {
+      return new Response(
+        `<!doctype html>
+         <html>
+           <head>
+             <meta name="csrf-token" content="csrf_xyz_token_888" />
+             <script type="module" src="/assets/index-app.js"></script>
+           </head>
+           <body><div id="app"></div></body>
+         </html>`,
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html',
+            'Set-Cookie': 'XSRF-TOKEN=csrf_xyz_token_888; Path=/',
+          },
+        },
+      );
+    }
+
+    if (url.endsWith('/api/login') && init?.method === 'POST') {
+      assert.equal(headers.get('x-requested-with'), 'XMLHttpRequest');
+      assert.equal(headers.get('x-xsrf-token'), 'csrf_xyz_token_888');
+      return new Response(
+        JSON.stringify({ token: 'jwt_full_session_tok_99', data: { user: 'admin_spa' } }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Set-Cookie': 'session_id=sess_spa_cookie_01; Path=/',
+          },
+        },
+      );
+    }
+
+    // JS script bundle download
+    if (url.endsWith('/assets/index-app.js')) {
+      return new Response(
+        `const ep1 = "/api/iptv/clients"; const ep2 = "/api/store/config";`,
+        { status: 200, headers: { 'Content-Type': 'application/javascript' } },
+      );
+    }
+
+    if (url.endsWith('/api/store/config')) {
+      assert.equal(headers.get('authorization'), 'Bearer jwt_full_session_tok_99');
+      assert.equal(headers.get('x-requested-with'), 'XMLHttpRequest');
+      return new Response(
+        JSON.stringify({
+          packages: [{ id: 101, name: 'Plano Ouro Full', price: 35, duration_days: 30 }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url.endsWith('/api/iptv/clients')) {
+      assert.equal(headers.get('authorization'), 'Bearer jwt_full_session_tok_99');
+      assert.equal(headers.get('x-requested-with'), 'XMLHttpRequest');
+      return new Response(
+        JSON.stringify({
+          clients: [
+            { id: 999, username: 'cliente_spa_vip', exp_date: 1798761600, enabled: 1, package_id: 101 },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url.includes('/manager-api?action=user_info')) {
+      assert.ok(url.includes('api_key=jwt_full_session_tok_99'));
+      return new Response(
+        JSON.stringify({ user_info: { credits: 245.5 } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url.includes('/manager-api?action=renew') && init?.method === 'GET') {
+      assert.ok(url.includes('api_key=jwt_full_session_tok_99'));
+      assert.ok(url.includes('username=cliente_spa_vip'));
+      return new Response(
+        JSON.stringify({ status: true, result: 'success', message: 'Renovado com sucesso' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const server: ServerRecord = {
+      id: 'srv_spa_test_1',
+      tenantId: 'tnt_spa',
+      name: 'Painel SPA Teste',
+      type: 'XUI_ONE',
+      url: 'https://93.184.216.34',
+      integrationMode: 'WEB_SESSION',
+      sandbox: false,
+      creditsTotal: 100,
+      creditsRemaining: 0,
+      status: 'UNVERIFIED',
+      lastSyncAt: null,
+      credentials: {
+        usernameEnc: encryptSecret('admin_spa'),
+        passwordEnc: encryptSecret('senha_spa'),
+        apiKeyEnc: '',
+        proxyEnc: '',
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    clearRpaSessionCache(server.id);
+    const result = await inspectPanelWithHttp(server, { forceRefresh: true });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.creditsRemaining, 245.5);
+    assert.equal(result.plans.length, 1);
+    assert.equal(result.customers.length, 1);
+
+    // Passo D: Diagnóstico Transparente
+    assert.ok(result.infoDiagnostic.capturedTokenMasked);
+    assert.ok(result.infoDiagnostic.capturedTokenMasked.includes('***'));
+    assert.ok(result.infoDiagnostic.cookiesObtained?.length ?? 0 > 0);
+    assert.ok(result.infoDiagnostic.extractedJsEndpoints?.includes('/api/iptv/clients'));
+    assert.ok(result.infoDiagnostic.extractedJsEndpoints?.includes('/api/store/config'));
+    assert.ok((result.infoDiagnostic.testedEndpointsSummary?.length ?? 0) > 0);
+
+    // Renovação instantânea via /manager-api?action=renew
+    const renew = await renewCustomerViaHttp(server, {
+      username: 'cliente_spa_vip',
+      days: 30,
+    });
+    assert.equal(renew.ok, true);
+    assert.ok(renew.message.includes('/manager-api'));
+  } finally {
+    clearRpaSessionCache('srv_spa_test_1');
+    globalThis.fetch = originalFetch;
+  }
 });
 
 

@@ -392,7 +392,13 @@ async function performManagerRequest(
 
       const executeSingleRequest = async (tokenForCall: string) => {
         const urlObj = new URL(baseTargetUrl.toString());
-        if (tokenForCall && isQueryActionPath) {
+        if (
+          tokenForCall &&
+          (isQueryActionPath ||
+            urlObj.pathname.includes('/manager-api') ||
+            urlObj.pathname.includes('api.php') ||
+            urlObj.search.includes('action='))
+        ) {
           if (!urlObj.searchParams.has('key')) urlObj.searchParams.set('key', tokenForCall);
           if (!urlObj.searchParams.has('api_key')) urlObj.searchParams.set('api_key', tokenForCall);
         }
@@ -407,10 +413,12 @@ async function performManagerRequest(
         const headers: Record<string, string> = {
           Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
           'User-Agent': 'PainelSync-Adapter/2.0',
+          'X-Requested-With': 'XMLHttpRequest',
         };
         if (tokenForCall) {
           headers.Authorization = `Bearer ${tokenForCall}`;
           headers['X-API-Key'] = tokenForCall;
+          headers['x-api-key'] = tokenForCall;
           headers['X-Panel-Key'] = tokenForCall;
           headers['x-access-token'] = tokenForCall;
         }
@@ -718,6 +726,8 @@ class RestApiPanelAdapter implements PanelAdapter {
     const xuiInfoCandidates =
       server.type === 'XUI_ONE'
         ? [
+            '/manager-api?action=user_info',
+            '/manager-api?action=me',
             'user_info',
             'get_user_info',
             'reseller_info',
@@ -875,6 +885,9 @@ class RestApiPanelAdapter implements PanelAdapter {
     const xuiPlanCandidates =
       server.type === 'XUI_ONE'
         ? [
+            '/manager-api?action=packages',
+            '/manager-api?action=config',
+            '/manager-api?action=plans',
             'packages',
             'get_packages',
             'bouquets',
@@ -937,6 +950,9 @@ class RestApiPanelAdapter implements PanelAdapter {
     const xuiClientCandidates =
       server.type === 'XUI_ONE'
         ? [
+            '/manager-api?action=lines',
+            '/manager-api?action=users',
+            '/manager-api?action=clients',
             'lines',
             'get_lines',
             'users',

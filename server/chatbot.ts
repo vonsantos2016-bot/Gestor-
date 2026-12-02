@@ -92,6 +92,28 @@ export async function processWhatsappChatbotMessage(
       normalizeBrWhatsapp(c.whatsapp) === whatsappNormalized,
   );
 
+  // Regra 1: Gatilho Inicial (Bloqueio antes da cobrança)
+  // Se houver cliente cadastrado, verificar se a cobrança automática já foi enviada (whatsappSent em invoice/charge)
+  if (customer) {
+    const hasCollectionSent = db.invoices.some(
+      (inv) => inv.customerId === customer.id && inv.whatsappSent,
+    );
+    const hasPixCharge = db.pixCharges.some(
+      (pc) => pc.customerId === customer.id && pc.status === 'PENDING',
+    );
+    // Se nenhuma cobrança foi disparada pelo sistema ainda, permanecer em silêncio
+    if (!hasCollectionSent && !hasPixCharge && !botSession.lastTestCreatedAt) {
+      const customerInvoices = db.invoices.filter((inv) => inv.customerId === customer.id);
+      if (customerInvoices.length === 0 || !customerInvoices.some((i) => i.whatsappSent)) {
+        return {
+          ignored: true,
+          reason: 'COLLECTION_NOT_SENT_YET: Aguardando disparo da mensagem automática de cobrança.',
+          whatsappNormalized,
+        };
+      }
+    }
+  }
+
   const command = cleanText.split(/\s+/)[0];
   const baseHostUrl =
     params.baseHostUrl || (process.env.APP_URL ? process.env.APP_URL.trim() : undefined);
@@ -99,7 +121,18 @@ export async function processWhatsappChatbotMessage(
   let replyText = '';
   let actionTaken = 'MENU';
 
-  if (command === '0') {
+  // Regra 4: Detecção de encerramento (Opção 9 ou expressões de despedida / pagamento futuro)
+  const isFarewellOrPostponement =
+    command === '9' ||
+    /^(9|obrigad|valeu|tchau|pode encerrar|depois eu pago|ja paguei|já paguei|tudo certo|só vou ter|so vou ter|agradec)/i.test(
+      cleanText,
+    );
+
+  if (isFarewellOrPostponement) {
+    actionTaken = 'CLOSE_SESSION';
+    replyText =
+      'Atendimento encerrado. Caso precise de algo mais, é só mandar uma mensagem. Tenha um ótimo dia!';
+  } else if (command === '0') {
     actionTaken = 'HANDOFF_OPERATOR';
     botSession.pausedUntil = new Date(nowMs + 4 * 60 * 60 * 1000).toISOString();
 
@@ -122,7 +155,7 @@ export async function processWhatsappChatbotMessage(
     actionTaken = 'RENEW_PIX';
     if (!customer) {
       replyText =
-        'Não localizamos uma assinatura ativa para este número de WhatsApp. Digite 3 para gerar um Teste Grátis ou 0 para falar com um atendente.';
+        'Não localizamos uma assinatura ativa para este número de WhatsApp. Digite 3 para gerar um Teste Grátis, 0 para falar com um atendente ou 9 para encerrar.';
     } else {
       const gateway =
         db.gateways.find((g) => g.tenantId === tenantId && g.active) ||
@@ -130,7 +163,7 @@ export async function processWhatsappChatbotMessage(
 
       if (!gateway) {
         replyText =
-          'No momento nenhum gateway PIX está disponível. Digite 0 para falar com um atendente.';
+          'No momento nenhum gateway PIX está disponível. Digite 0 para falar com um atendente ou 9 para encerrar.';
       } else {
         const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
         const amountCents = customer.planPriceCents || plan?.priceCents || 3500;
@@ -193,7 +226,7 @@ export async function processWhatsappChatbotMessage(
     actionTaken = 'ACCESS_DATA';
     if (!customer) {
       replyText =
-        'Não localizamos cadastro vinculado a este WhatsApp. Digite 3 para gerar um Teste Grátis ou 0 para falar com um atendente.';
+        'Não localizamos cadastro vinculado a este WhatsApp. Digite 3 para gerar um Teste Grátis, 0 para falar com um atendente ou 9 para encerrar.';
     } else {
       const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
       const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
@@ -220,20 +253,20 @@ export async function processWhatsappChatbotMessage(
     if (lastTestTime && nowMs - lastTestTime < thirtyDaysMs) {
       actionTaken = 'FREE_TRIAL_BLOCKED';
       replyText =
-        'Este número já utilizou um teste grátis nos últimos 30 dias. Digite 1 para renovar sua assinatura ou 0 para falar com um atendente.';
+        'Este número já utilizou um teste grátis nos últimos 30 dias. Digite 1 para renovar sua assinatura, 0 para falar com um atendente ou 9 para encerrar.';
     } else {
       const defaultServer =
         db.servers.find((s) => s.tenantId === tenantId && s.status === 'ONLINE') ||
         db.servers.find((s) => s.tenantId === tenantId);
       if (!defaultServer) {
         replyText =
-          'Nenhum servidor disponível para teste no momento. Digite 0 para falar com um atendente.';
+          'Nenhum servidor disponível para teste no momento. Digite 0 para falar com um atendente ou 9 para encerrar.';
       } else {
         const adapter = getPanelAdapter(defaultServer);
         const trialRes = await adapter.createQuickTest(defaultServer);
         if (!trialRes.ok) {
           replyText =
-            'Não foi possível gerar o teste agora. Digite 0 para falar com um atendente.';
+            'Não foi possível gerar o teste agora. Digite 0 para falar com um atendente ou 9 para encerrar.';
         } else {
           botSession.lastTestCreatedAt = nowIso;
           const testUser = trialRes.username || `teste_${crypto.randomBytes(3).toString('hex')}`;
@@ -249,15 +282,17 @@ export async function processWhatsappChatbotMessage(
       }
     }
   } else {
+    // Regra 2: Disparo do Menu de Autoatendimento SOMENTE APÓS cobrança enviada e interação válida
     const greetingName = customer?.name || String(pushName || 'Cliente');
     replyText = [
-      `Olá ${greetingName}! Bem-vindo ao autoatendimento ${tenant.name}.`,
+      `Olá ${greetingName}! Bem-vindo ao autoatendimento.`,
       'Responda apenas com o número da opção desejada:',
       '',
       '1 — Renovar Assinatura / Gerar PIX',
       '2 — Meus Dados de Acesso',
       '3 — Gerar Teste Grátis',
       '0 — Falar com Atendente',
+      '9 — Encerrar Atendimento',
     ].join('\n');
   }
 

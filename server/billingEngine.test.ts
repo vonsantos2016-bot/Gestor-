@@ -452,8 +452,9 @@ test('processWhatsappChatbotMessage handles menu, PIX renewal, access data, 30d 
     updatedAt: now,
   });
 
+  const customerId = newId('cus');
   db.customers.push({
-    id: newId('cus'),
+    id: customerId,
     tenantId,
     serverId,
     planId,
@@ -471,6 +472,38 @@ test('processWhatsappChatbotMessage handles menu, PIX renewal, access data, 30d 
 
   const remoteJid = '5511988887777@s.whatsapp.net';
 
+  // Antes da cobrança ser enviada, o bot deve permanecer em silêncio (ignored: true)
+  const silentRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: 'oi',
+  });
+  assert.equal(silentRes.ignored, true);
+
+  // Simular o envio da mensagem automática de cobrança (whatsappSent = true)
+  db.invoices.push({
+    id: newId('inv'),
+    tenantId,
+    customerId,
+    customerName: 'Carlos Bot',
+    serverId,
+    planId,
+    pixChargeId: null,
+    txid: 'TXID_TEST',
+    amountCents: 4000,
+    status: 'PENDING',
+    stage: 'D_ZERO',
+    dueDate: '2026-12-20T15:00:00Z',
+    brCode: '000201',
+    qrCodeDataUrl: '',
+    paidAt: null,
+    remoteRenewed: false,
+    remoteRenewMessage: null,
+    whatsappSent: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+
   const menuRes = await processWhatsappChatbotMessage({
     tenantId,
     remoteJid,
@@ -478,6 +511,7 @@ test('processWhatsappChatbotMessage handles menu, PIX renewal, access data, 30d 
   });
   assert.equal(menuRes.action, 'MENU');
   assert.ok(menuRes.replyText?.includes('1 — Renovar Assinatura'));
+  assert.ok(menuRes.replyText?.includes('9 — Encerrar Atendimento'));
 
   const pixRes = await processWhatsappChatbotMessage({
     tenantId,

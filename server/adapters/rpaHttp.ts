@@ -328,16 +328,74 @@ export function extractApiEndpointsFromJs(jsCode: string): string[] {
   return Array.from(discovered);
 }
 
+export function isLoginHtml(html: string): boolean {
+  if (!html || typeof html !== 'string') return false;
+  const lower = html.toLowerCase();
+  return (
+    lower.includes('continuar conectado') ||
+    lower.includes('esqueceu a senha') ||
+    lower.includes('painel do cliente') ||
+    lower.includes('button-login') ||
+    lower.includes('id="form-1"') ||
+    lower.includes("id='form-1'") ||
+    (lower.includes('sys/api.php') && (lower.includes('"login"') || lower.includes("'login'"))) ||
+    (lower.includes('type="password"') &&
+      (lower.includes('username') || lower.includes('usuário') || lower.includes('login') || lower.includes('senha')))
+  );
+}
+
+export function isHoneypotOrCsrfToken(val: string): boolean {
+  if (!val || typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  // Formato hp_token do Xtream UI: timestamp_em_segundos.hash_hexadecimal (ex: 1796213330.cd9b3f94...)
+  if (/^\d{9,11}\.[a-f0-9]{32,}/i.test(trimmed)) return true;
+  if (/^(csrf[-_]?token|_csrf|xsrf[-_]?token)$/i.test(trimmed)) return true;
+  return false;
+}
+
+export function extractHpToken(html: string): string {
+  if (!html || typeof html !== 'string') return '';
+  const scriptMatch = html.match(/(?:var\s+)?hp_token\s*[:=]\s*["']([^"']+)["']/i);
+  if (scriptMatch && scriptMatch[1]) {
+    return scriptMatch[1].trim();
+  }
+  try {
+    const $ = cheerio.load(html);
+    const val = $('input[name="hp_token"], input#hp_token').val();
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+export function extractWebsiteField(html: string): string {
+  if (!html || typeof html !== 'string') return '';
+  try {
+    const $ = cheerio.load(html);
+    const val = $('input[name="website"], input#website').val();
+    if (typeof val === 'string') return val;
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
 async function createHttpSessionState(server: ServerRecord, baseUrl: string): Promise<HttpSessionState> {
   const jar = new CookieJar();
-  const apiKey = normalizeTokenValue(decryptSecret(server.credentials.apiKeyEnc));
+  let apiKey = normalizeTokenValue(decryptSecret(server.credentials.apiKeyEnc));
+  if (isHoneypotOrCsrfToken(apiKey)) {
+    apiKey = '';
+    server.credentials.apiKeyEnc = encryptSecret('');
+    persistStore();
+  }
   let bearerToken = apiKey;
 
   const stored = (server.sessionCookie || '').trim();
   if (stored) {
     if (/^bearer\s+/i.test(stored)) {
       const token = normalizeTokenValue(stored);
-      if (token) bearerToken = token;
+      if (token && !isHoneypotOrCsrfToken(token)) bearerToken = token;
     } else {
       const pairs = stored
         .split(';')
@@ -358,7 +416,7 @@ async function createHttpSessionState(server: ServerRecord, baseUrl: string): Pr
   return session;
 }
 
-function extractApiKeyFromContent(text: string, json?: unknown): string | null {
+export function extractApiKeyFromContent(text: string, json?: unknown): string | null {
   if (json && typeof json === 'object') {
     const found =
       getByDotPath(json, 'api_key') ||
@@ -368,32 +426,40 @@ function extractApiKeyFromContent(text: string, json?: unknown): string | null {
       getByDotPath(json, 'access_token') ||
       getByDotPath(json, 'user_info.api_key') ||
       getByDotPath(json, 'data.api_key');
-    if (typeof found === 'string' && found.trim().length >= 6) {
-      return found.trim();
+    if (typeof found === 'string') {
+      const trimmed = found.trim();
+      if (trimmed.length >= 6 && !isHoneypotOrCsrfToken(trimmed)) {
+        return trimmed;
+      }
     }
   }
-  if (!text) return null;
+  // Se o texto for HTML de página de login, NUNCA extrair tokens como API key
+  if (!text || isLoginHtml(text)) return null;
+
   const patterns = [
-    /['"]?api_key['"]?\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
-    /['"]?apiKey['"]?\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
-    /['"]?api-key['"]?\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
-    /['"]?key['"]?\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
-    /['"]?token['"]?\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /(?:^|[^a-zA-Z0-9_])api_key\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /(?:^|[^a-zA-Z0-9_])apiKey\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /(?:^|[^a-zA-Z0-9_])api-key\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /(?:^|[^a-zA-Z0-9_])access_token\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /(?:^|[^a-zA-Z0-9_])bearer_token\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /(?:^|[^a-zA-Z0-9_])auth_token\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /(?:^|[^a-zA-Z0-9_])jwt\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /(?:^|[^a-zA-Z0-9_])token\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
     /api_key=([a-zA-Z0-9_\-\.\/]{8,})/i,
     /apiKey=([a-zA-Z0-9_\-\.\/]{8,})/i,
   ];
   for (const pat of patterns) {
     const m = text.match(pat);
-    if (m && m[1] && m[1].length >= 8) {
+    if (m && m[1] && m[1].length >= 8 && !isHoneypotOrCsrfToken(m[1])) {
       return m[1].trim();
     }
   }
   try {
     const $ = cheerio.load(text);
     const metaKey = $('meta[name="api-key"], meta[name="apiKey"], meta[name="api_key"]').attr('content');
-    if (metaKey && metaKey.trim().length >= 8) return metaKey.trim();
+    if (metaKey && metaKey.trim().length >= 8 && !isHoneypotOrCsrfToken(metaKey)) return metaKey.trim();
     const inputKey = $('input[name="api_key"], input[name="apiKey"], input[id*="api_key" i]').val();
-    if (typeof inputKey === 'string' && inputKey.trim().length >= 8) return inputKey.trim();
+    if (typeof inputKey === 'string' && inputKey.trim().length >= 8 && !isHoneypotOrCsrfToken(inputKey)) return inputKey.trim();
   } catch {
     // ignore
   }
@@ -514,9 +580,9 @@ async function fetchHttpWithSession(
       const foundCsrf = extractCsrfTokenFromHtml(bodyText);
       if (foundCsrf) session.csrfToken = foundCsrf;
     }
-    if (!session.bearerToken && server && bodyText) {
+    if (!session.bearerToken && server && bodyText && !isLoginHtml(bodyText)) {
       const foundKey = extractApiKeyFromContent(bodyText, tryParseJson(bodyText));
-      if (foundKey) {
+      if (foundKey && !isHoneypotOrCsrfToken(foundKey)) {
         session.bearerToken = foundKey;
         server.credentials.apiKeyEnc = encryptSecret(foundKey);
         persistStore();
@@ -760,6 +826,10 @@ async function authenticateHttpRpa(params: {
       }
     }
 
+    if (session.bearerToken && isHoneypotOrCsrfToken(session.bearerToken)) {
+      session.bearerToken = '';
+    }
+
     if (session.bearerToken && (!username || !password)) {
       return { ok: true, httpStatus: lastStatus, lastHtml, lastUrl };
     }
@@ -772,6 +842,102 @@ async function authenticateHttpRpa(params: {
         lastHtml,
         lastUrl,
       };
+    }
+
+    // ========================================================================
+    // Autenticação nativa Xtream UI / Xtream Codes via /sys/api.php
+    // ========================================================================
+    const hasSysApi =
+      entryStep.bodyText.includes('sys/api.php') ||
+      entryStep.bodyText.includes('/sys/api.php') ||
+      entryStep.bodyText.includes('button-login') ||
+      entryStep.bodyText.includes('hp_token') ||
+      entryStep.bodyText.includes('form-1');
+
+    if (hasSysApi && username && password) {
+      try {
+        const sysApiUrl = new URL('/sys/api.php', baseUrl).toString();
+        const hpToken = extractHpToken(entryStep.bodyText);
+        const website = extractWebsiteField(entryStep.bodyText);
+
+        const sysParams = new URLSearchParams();
+        sysParams.append('action', 'login');
+        sysParams.append('username', username);
+        sysParams.append('password', password);
+        sysParams.append('recaptcha', '');
+        sysParams.append('keep_logged', '1');
+        sysParams.append('hp_token', hpToken);
+        sysParams.append('webdriver', '0');
+        sysParams.append('website', website);
+        sysParams.append('twofa_code', '');
+        sysParams.append('twofa_remember', '0');
+
+        const sysStep = await fetchHttpWithSession(
+          sysApiUrl,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+              'X-Requested-With': 'XMLHttpRequest',
+              Referer: entryStep.finalUrl,
+              Accept: 'application/json, text/javascript, */*; q=0.01',
+            },
+            body: sysParams.toString(),
+          },
+          session,
+          5,
+          server,
+        );
+
+        const sysStatus = sysStep.response.status;
+        const sysCt = sysStep.response.headers.get('content-type') || '';
+        const sysJson = tryParseJson(sysStep.bodyText) as Record<string, unknown> | null;
+        recordStep(sysStep.finalUrl, 'POST', sysStatus, sysCt, sysJson);
+
+        if (sysJson && typeof sysJson === 'object') {
+          if (sysJson.success === true || sysJson.result === 'success' || sysJson.status === true) {
+            const token =
+              extractTokenFromLoginResponse(sysJson, sysStep.response.headers) ||
+              extractApiKeyFromContent(sysStep.bodyText, sysJson);
+            if (token && !isHoneypotOrCsrfToken(token)) {
+              session.bearerToken = token;
+              server.credentials.apiKeyEnc = encryptSecret(token);
+              persistStore();
+            }
+            return {
+              ok: true,
+              httpStatus: sysStatus,
+              lastHtml: '',
+              lastUrl: new URL('/dashboard', baseUrl).toString(),
+            };
+          }
+
+          if (sysJson.success === false || sysJson.result === 'error' || sysJson.status === false) {
+            const rawMsg = String(sysJson.message || sysJson.error || sysJson.msg || '');
+            let friendlyMsg = 'Falha ao autenticar no painel externo.';
+            if (/invalid_user_or_pass/i.test(rawMsg)) {
+              friendlyMsg = 'Usuário e/ou senha incorreto(s) no painel externo.';
+            } else if (/cant_connect/i.test(rawMsg)) {
+              friendlyMsg = 'Não foi possível se conectar ao banco de dados do painel no momento.';
+            } else if (/blocked/i.test(rawMsg)) {
+              friendlyMsg = 'Usuário bloqueado no painel externo.';
+            } else if (/browser_check/i.test(rawMsg)) {
+              friendlyMsg = 'Não foi possível validar o navegador (browser check) no painel externo.';
+            } else if (rawMsg) {
+              friendlyMsg = `Erro no painel: ${rawMsg}`;
+            }
+            return {
+              ok: false,
+              httpStatus: 401,
+              authError: friendlyMsg,
+              lastHtml: sysStep.bodyText,
+              lastUrl: sysStep.finalUrl,
+            };
+          }
+        }
+      } catch {
+        // Continua para outros fluxos se /sys/api.php falhar na rede
+      }
     }
 
     if (entryJson === null && entryStep.bodyText) {
@@ -845,7 +1011,7 @@ async function authenticateHttpRpa(params: {
           postStep.bodyText && !postStep.bodyText.trim().startsWith('{') && !postStep.bodyText.trim().startsWith('[')
             ? postStep.bodyText
             : (lastHtml || postStep.bodyText);
-        if (postStep.response.ok && postToken) {
+        if (postStep.response.ok && postToken && !isHoneypotOrCsrfToken(postToken)) {
           session.bearerToken = postToken;
           return { ok: true, httpStatus: lastStatus, lastHtml: returnHtml, lastUrl };
         }
@@ -860,7 +1026,7 @@ async function authenticateHttpRpa(params: {
           lowerPost.includes('usuário não encontrado') ||
           lowerPost.includes('credenciais inválidas');
 
-        if (postStep.response.ok && cookiesNow && !stillHasPassword && !explicitLoginErr) {
+        if (postStep.response.ok && cookiesNow && !stillHasPassword && !explicitLoginErr && !isLoginHtml(postStep.bodyText)) {
           if (htmlSnapshots.length < 4) htmlSnapshots.push(postStep.bodyText.slice(0, 80_000));
           return { ok: true, httpStatus: lastStatus, lastHtml: returnHtml, lastUrl };
         }
@@ -989,13 +1155,13 @@ async function authenticateHttpRpa(params: {
           loginStep.bodyText && !loginStep.bodyText.trim().startsWith('{') && !loginStep.bodyText.trim().startsWith('[')
             ? loginStep.bodyText
             : (lastHtml || loginStep.bodyText);
-        if (token) {
+        if (token && !isHoneypotOrCsrfToken(token)) {
           session.bearerToken = token;
           server.credentials.apiKeyEnc = encryptSecret(token);
           persistStore();
           return { ok: true, httpStatus: status, lastHtml: returnHtml, lastUrl };
         }
-        if (cookies) {
+        if (cookies && !isLoginHtml(loginStep.bodyText)) {
           return { ok: true, httpStatus: status, lastHtml: returnHtml, lastUrl };
         }
       } else if (status === 401 || status === 403) {
@@ -1006,14 +1172,13 @@ async function authenticateHttpRpa(params: {
     }
   }
 
-  const finalCookies = await session.jar.getCookieString(baseUrl);
-  if (session.bearerToken || finalCookies) {
+  if (session.bearerToken && !isHoneypotOrCsrfToken(session.bearerToken)) {
     return { ok: true, httpStatus: lastStatus, lastHtml, lastUrl };
   }
 
   return {
     ok: false,
-    httpStatus: lastStatus,
+    httpStatus: lastStatus ?? 401,
     authError: explicitAuthError || 'Não foi possível autenticar via HTTP leve no painel externo.',
     lastHtml,
     lastUrl,
@@ -1129,7 +1294,10 @@ async function executeLightweightHttpInspection(
         server,
       );
 
-      if ((step.response.status === 401 || step.response.status === 403) && !reauthenticated) {
+      if (
+        (step.response.status === 401 || step.response.status === 403 || isLoginHtml(step.bodyText)) &&
+        !reauthenticated
+      ) {
         reauthenticated = true;
         server.sessionCookie = undefined;
         const freshSession = await createHttpSessionState(server, baseUrl);
@@ -1342,11 +1510,14 @@ async function executeLightweightHttpInspection(
     server.sessionCookie = serializedCookies;
   }
 
+  const isClientsRedirectedToLogin = isLoginHtml(lastClientsBody);
+
   const hasSessionSuccess =
-    bestCustomers.length > 0 ||
-    bestPlans.length > 0 ||
-    creditInfo.credits !== undefined ||
-    Boolean(session.bearerToken || serializedCookies);
+    !isClientsRedirectedToLogin &&
+    (bestCustomers.length > 0 ||
+      bestPlans.length > 0 ||
+      creditInfo.credits !== undefined ||
+      Boolean((session.bearerToken && !isHoneypotOrCsrfToken(session.bearerToken)) || serializedCookies));
 
   server.status = hasSessionSuccess ? 'ONLINE' : 'OFFLINE';
   server.lastSyncAt = new Date().toISOString();
@@ -1357,7 +1528,9 @@ async function executeLightweightHttpInspection(
     ok: hasSessionSuccess,
     httpStatus: lastClientsStatus ?? authRes.httpStatus ?? (hasSessionSuccess ? 200 : 502),
     actionUsed: 'HTTP_LIGHTWEIGHT_RPA',
-    message: hasSessionSuccess
+    message: isClientsRedirectedToLogin
+      ? `A sessão expirou ou foi redirecionada para a página de login ao acessar ${clientsPath}. Verifique as credenciais de acesso.`
+      : hasSessionSuccess
       ? `Sessão HTTP leve concluída · ${bestCustomers.length} cliente(s), ${bestPlans.length} plano(s).`
       : `Sessão HTTP acessou ${currentUrl}, mas não localizou dados em ${clientsPath}.`,
     creditsRemaining: creditInfo.credits,

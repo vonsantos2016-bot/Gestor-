@@ -10,10 +10,14 @@ import {
   parsePlans,
 } from './PanelAdapter.ts';
 import {
+  extractApiKeyFromContent,
   extractExactCreditsFromPayloads,
   extractApiEndpointsFromJs,
+  extractHpToken,
   extractScriptUrlsFromHtml,
   inspectPanelWithHttp,
+  isHoneypotOrCsrfToken,
+  isLoginHtml,
   renewCustomerViaHttp,
 } from './rpaHttp.ts';
 import { extractCreditsFromHtml, parseHtmlCustomers, parseHtmlPlans } from './xuiParser.ts';
@@ -823,6 +827,245 @@ test('HTTP_LIGHTWEIGHT_RPA: executa apenas /iptv/clients e /store/config pós-lo
     assert.equal(result.creditsRemaining, 14);
   } finally {
     clearRpaSessionCache('srv_acessopainel2');
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('HTTP_LIGHTWEIGHT_RPA: ignora hp_token como API key e detecta HTML de login corretamente', () => {
+  const hpTok = '1796213330.cd9b3f94760562bda974fff23aa49da79d9a0d735c1b204ee1b81ed5f44e46a2';
+  assert.equal(isHoneypotOrCsrfToken(hpTok), true);
+  assert.equal(isHoneypotOrCsrfToken('jwt_valid_token_9988'), false);
+
+  const loginHtml = `
+    <!doctype html>
+    <html>
+      <body>
+        <form id="form-1">
+          <input type="text" id="username" name="username" />
+          <input type="password" id="password" name="password" />
+          <input type="hidden" id="website" name="website" value="" />
+          <button id="button-login" type="submit">Login</button>
+        </form>
+        <p>Continuar conectado por 5 horas</p>
+        <script>
+          $.ajax({
+            url: "/sys/api.php",
+            type: "POST",
+            data: { action: "login", hp_token: "${hpTok}", webdriver: 0 }
+          });
+        </script>
+      </body>
+    </html>
+  `;
+
+  assert.equal(isLoginHtml(loginHtml), true);
+  assert.equal(extractHpToken(loginHtml), hpTok);
+  assert.equal(extractApiKeyFromContent(loginHtml), null);
+  assert.equal(
+    extractApiKeyFromContent(`hp_token: "${hpTok}"`),
+    null,
+  );
+});
+
+test('HTTP_LIGHTWEIGHT_RPA: autentica via POST /sys/api.php com hp_token e busca /iptv/clients e /store/config autenticados', async () => {
+  const originalFetch = globalThis.fetch;
+  const hpTok = '1796213330.cd9b3f94760562bda974fff23aa49da79d9a0d735c1b204ee1b81ed5f44e46a2';
+  let authenticated = false;
+  let capturedSysParams = '';
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = new Headers(init?.headers || {});
+
+    if (url === 'https://acessopainel2.com' || url === 'https://acessopainel2.com/') {
+      return new Response(
+        `<!doctype html>
+         <html>
+           <body>
+             <form id="form-1">
+               <input type="text" name="username" />
+               <input type="password" name="password" />
+               <input type="hidden" id="website" name="website" value="check_ok" />
+               <button id="button-login">Login</button>
+             </form>
+             <div>Continuar conectado por 5 horas</div>
+             <script>
+               $.ajax({
+                 url: "/sys/api.php",
+                 type: "POST",
+                 data: {
+                   action: "login",
+                   hp_token: "${hpTok}",
+                   webdriver: 0,
+                   keep_logged: 1
+                 }
+               });
+             </script>
+           </body>
+         </html>`,
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html',
+            'Set-Cookie': 'PHPSESSID=guest_sess_111; Path=/',
+          },
+        },
+      );
+    }
+
+    if (url === 'https://acessopainel2.com/sys/api.php' && init?.method === 'POST') {
+      capturedSysParams = String(init.body || '');
+      const params = new URLSearchParams(capturedSysParams);
+      assert.equal(params.get('action'), 'login');
+      assert.equal(params.get('username'), 'revendedor_real');
+      assert.equal(params.get('password'), 'senha_real');
+      assert.equal(params.get('hp_token'), hpTok);
+      assert.equal(params.get('webdriver'), '0');
+      assert.equal(params.get('keep_logged'), '1');
+      assert.equal(params.get('website'), 'check_ok');
+
+      authenticated = true;
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Set-Cookie': 'PHPSESSID=auth_sess_999; Path=/',
+        },
+      });
+    }
+
+    if (url === 'https://acessopainel2.com/iptv/clients') {
+      if (!authenticated || !(headers.get('cookie') || '').includes('auth_sess_999')) {
+        return new Response('<html><body><form id="form-1">Login</form></body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      return new Response(
+        `<!doctype html>
+         <html>
+           <body>
+             <span class="credits">Créditos: 2</span>
+             <table id="clients">
+               <thead><tr><th>ID</th><th>Usuário</th><th>Vencimento</th></tr></thead>
+               <tbody><tr><td>55</td><td>cliente_sysapi</td><td>2027-05-01</td></tr></tbody>
+             </table>
+           </body>
+         </html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    if (url === 'https://acessopainel2.com/store/config') {
+      return new Response(
+        `<!doctype html>
+         <html>
+           <body>
+             <table id="plans">
+               <thead><tr><th>Pacote</th><th>Valor</th></tr></thead>
+               <tbody><tr><td>Plano Mensal XUI</td><td>30.00</td></tr></tbody>
+             </table>
+           </body>
+         </html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const server: ServerRecord = {
+      id: 'srv_sysapi_test',
+      tenantId: 'tnt_sysapi',
+      name: 'Painel SysApi',
+      type: 'XUI_ONE',
+      url: 'https://acessopainel2.com',
+      integrationMode: 'WEB_SESSION',
+      sandbox: false,
+      creditsTotal: 10,
+      creditsRemaining: 0,
+      status: 'UNVERIFIED',
+      lastSyncAt: null,
+      credentials: {
+        usernameEnc: encryptSecret('revendedor_real'),
+        passwordEnc: encryptSecret('senha_real'),
+        apiKeyEnc: encryptSecret(hpTok), // simula hp_token antigo salvo indevidamente
+        proxyEnc: '',
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    clearRpaSessionCache(server.id);
+    const result = await inspectPanelWithHttp(server, { forceRefresh: true });
+
+    assert.equal(result.ok, true);
+    assert.ok(capturedSysParams.includes('action=login'));
+    assert.equal(result.infoDiagnostic.capturedTokenMasked, null);
+    assert.equal(result.customers.length, 1);
+    assert.equal(result.customers[0].username, 'cliente_sysapi');
+    assert.equal(result.plans.length, 1);
+    assert.equal(result.plans[0].name, 'Plano Mensal XUI');
+    assert.equal(result.creditsRemaining, 2);
+  } finally {
+    clearRpaSessionCache('srv_sysapi_test');
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('HTTP_LIGHTWEIGHT_RPA: retorna erro amigável quando /sys/api.php responde invalid_user_or_pass', async () => {
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url === 'https://acessopainel2.com' || url === 'https://acessopainel2.com/') {
+      return new Response(
+        '<html><body><form id="form-1"><input type="password"/></form><script>var url="/sys/api.php";</script></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html', 'Set-Cookie': 'PHPSESSID=guest_222; Path=/' } },
+      );
+    }
+
+    if (url === 'https://acessopainel2.com/sys/api.php' && init?.method === 'POST') {
+      return new Response(JSON.stringify({ success: false, message: 'invalid_user_or_pass' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const server: ServerRecord = {
+      id: 'srv_sysapi_err',
+      tenantId: 'tnt_sysapi',
+      name: 'Painel SysApi Err',
+      type: 'XUI_ONE',
+      url: 'https://acessopainel2.com',
+      integrationMode: 'WEB_SESSION',
+      sandbox: false,
+      creditsTotal: 10,
+      creditsRemaining: 0,
+      status: 'UNVERIFIED',
+      lastSyncAt: null,
+      credentials: {
+        usernameEnc: encryptSecret('errado'),
+        passwordEnc: encryptSecret('errado'),
+        apiKeyEnc: '',
+        proxyEnc: '',
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    clearRpaSessionCache(server.id);
+    const result = await inspectPanelWithHttp(server, { forceRefresh: true });
+    assert.equal(result.ok, false);
+    assert.ok(result.message.includes('incorreto'));
+  } finally {
+    clearRpaSessionCache('srv_sysapi_err');
     globalThis.fetch = originalFetch;
   }
 });

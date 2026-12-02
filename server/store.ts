@@ -87,16 +87,55 @@ let pgPool: Pool | null = null;
 let pgSyncInFlight = false;
 let pgSyncQueued = false;
 
+const BAK_STORE_PATH = path.join(DATA_DIR, 'store.json.bak');
+
 function loadInitialState(): DatabaseState {
   try {
     if (fs.existsSync(STORE_PATH)) {
       const raw = fs.readFileSync(STORE_PATH, 'utf8');
       const parsed = JSON.parse(raw) as Partial<DatabaseState>;
-      return normalizeParsedState(parsed);
+      const normalized = normalizeParsedState(parsed);
+      const hasData =
+        (normalized.tenants?.length || 0) > 0 ||
+        (normalized.servers?.length || 0) > 0 ||
+        (normalized.customers?.length || 0) > 0 ||
+        (normalized.gateways?.length || 0) > 0;
+      if (hasData) {
+        try {
+          fs.writeFileSync(BAK_STORE_PATH, raw, 'utf8');
+        } catch {
+          // ignore
+        }
+        return normalized;
+      }
     }
   } catch {
-    // Fallback to clean state if disk file is corrupted
+    // ignore parse error
   }
+
+  // Tentar restaurar do backup store.json.bak se store.json estiver vazio ou corrompido
+  try {
+    if (fs.existsSync(BAK_STORE_PATH)) {
+      const rawBak = fs.readFileSync(BAK_STORE_PATH, 'utf8');
+      const parsedBak = JSON.parse(rawBak) as Partial<DatabaseState>;
+      const normalizedBak = normalizeParsedState(parsedBak);
+      if (
+        (normalizedBak.tenants?.length || 0) > 0 ||
+        (normalizedBak.servers?.length || 0) > 0 ||
+        (normalizedBak.customers?.length || 0) > 0
+      ) {
+        try {
+          fs.writeFileSync(STORE_PATH, rawBak, 'utf8');
+        } catch {
+          // ignore
+        }
+        return normalizedBak;
+      }
+    }
+  } catch {
+    // ignore bak error
+  }
+
   return createEmptyState();
 }
 
@@ -105,8 +144,23 @@ function writeLocalStoreFile(): void {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
+    const jsonStr = JSON.stringify(state, null, 2);
+    const hasData =
+      (state.tenants?.length || 0) > 0 ||
+      (state.servers?.length || 0) > 0 ||
+      (state.customers?.length || 0) > 0 ||
+      (state.gateways?.length || 0) > 0;
+
+    if (hasData) {
+      try {
+        fs.writeFileSync(BAK_STORE_PATH, jsonStr, 'utf8');
+      } catch {
+        // ignore
+      }
+    }
+
     const tmpPath = `${STORE_PATH}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf8');
+    fs.writeFileSync(tmpPath, jsonStr, 'utf8');
     fs.renameSync(tmpPath, STORE_PATH);
   } catch {
     // Non-fatal in read-only sandboxes; in-memory state remains authoritative

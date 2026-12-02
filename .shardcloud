@@ -1,4 +1,6 @@
 DISPLAY_NAME=TopGestor
+SUBDOMAIN=topgestor
 MAIN=server.ts
 MEMORY=1024
 VERSION=recommended
+CUSTOM_COMMAND=[ -d dist ] || npm run build; tsx server.ts

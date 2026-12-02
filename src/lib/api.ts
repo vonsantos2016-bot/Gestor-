@@ -392,6 +392,8 @@ export const api = {
     request<{ charge: PixCharge; gatewayLabel: string }>(`/api/gateways/${id}/test-pix`, {
       method: 'POST',
     }),
+  disconnectMercadoPagoOAuth: () =>
+    request<{ ok: boolean }>('/api/gateway/mercadopago/disconnect', { method: 'POST' }),
 
   // Webhook simulation helper for Pix modal
   triggerPaymentWebhook: (gateway: PixProvider, tenantId: string, txid: string) =>

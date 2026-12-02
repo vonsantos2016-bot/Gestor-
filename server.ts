@@ -26,7 +26,7 @@ process.on('unhandledRejection', (reason) => {
 async function startServer() {
   await initStore();
   const app = express();
-  const PORT = Number(process.env.PORT) || 80;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));

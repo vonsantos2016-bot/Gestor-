@@ -237,6 +237,9 @@ export interface GatewayItem {
   customTxidPath: string;
   fallbackCpfCnpj: string;
   webhookPath: string;
+  oauthConnected: boolean;
+  oauthUserNickname?: string;
+  oauthTokenExpiresAt?: string;
   createdAt: string;
   updatedAt: string;
 }

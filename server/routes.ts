@@ -265,6 +265,9 @@ function sanitizeGateway(gateway: GatewayConfig) {
     customTxidPath: gateway.customTxidPath || '',
     fallbackCpfCnpj: gateway.fallbackCpfCnpj || '',
     webhookPath: `/api/webhooks/pix/${gateway.tenantId}/${gateway.provider}`,
+    oauthConnected: Boolean(gateway.oauthConnected),
+    oauthUserNickname: gateway.oauthUserNickname || undefined,
+    oauthTokenExpiresAt: gateway.oauthTokenExpiresAt || undefined,
     createdAt: gateway.createdAt,
     updatedAt: gateway.updatedAt,
   };
@@ -2880,6 +2883,163 @@ export function createApiRouter(): express.Router {
       previewMessage: messageText,
       log,
     });
+  });
+
+  // =========================================================================
+  // MERCADO PAGO OAUTH CONNECTED ACCOUNTS
+  // =========================================================================
+
+  const mpOAuthStates = new Map<string, { tenantId: string; expiresAt: number }>();
+
+  router.get('/gateway/mercadopago/connect', (req, res) => {
+    const tenantId = String(req.query.tenantId || '').trim();
+    const token = String(req.query.token || '').trim();
+    if (!tenantId || !token) {
+      res.status(400).json({ error: 'Parâmetros tenantId e token obrigatórios para conexão OAuth.' });
+      return;
+    }
+    const decoded = verifyAccessToken(token);
+    if (!decoded || decoded.tenantId !== tenantId) {
+      res.status(401).json({ error: 'Token de autenticação inválido para o tenant.' });
+      return;
+    }
+
+    const clientId = process.env.MP_CLIENT_ID || '779949869755';
+    const host = req.get('host');
+    const protocol = req.protocol;
+    const redirectUri = `${protocol}://${host}/api/gateway/mercadopago/callback`;
+    const state = crypto.randomBytes(16).toString('hex');
+
+    mpOAuthStates.set(state, { tenantId, expiresAt: Date.now() + 10 * 60 * 1000 });
+
+    const authUrl = `https://auth.mercadopago.com/authorization?client_id=${clientId}&response_type=code&platform_id=mp&redirect_uri=${encodeURIComponent(
+      redirectUri,
+    )}&state=${state}`;
+
+    res.redirect(authUrl);
+  });
+
+  router.get('/gateway/mercadopago/callback', async (req, res) => {
+    const code = String(req.query.code || '').trim();
+    const state = String(req.query.state || '').trim();
+    const host = req.get('host');
+    const protocol = req.protocol;
+    const redirectUri = `${protocol}://${host}/api/gateway/mercadopago/callback`;
+
+    const stateEntry = mpOAuthStates.get(state);
+    mpOAuthStates.delete(state);
+
+    if (!stateEntry || stateEntry.expiresAt < Date.now()) {
+      res.redirect('/gateways?mp_error=state_expired');
+      return;
+    }
+
+    const tenantId = stateEntry.tenantId;
+    const clientId = process.env.MP_CLIENT_ID || '779949869755';
+    const clientSecret = process.env.MP_CLIENT_SECRET || 'mp_client_secret_demo';
+
+    try {
+      const tokenResp = await fetch('https://api.mercadopago.com/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+          redirect_uri: redirectUri,
+        }),
+      });
+
+      const tokenJson = (await tokenResp.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!tokenResp.ok || !tokenJson?.access_token) {
+        throw new Error(String(tokenJson?.message || 'Falha ao trocar código OAuth por token no Mercado Pago.'));
+      }
+
+      const accessToken = String(tokenJson.access_token);
+      const refreshToken = String(tokenJson.refreshToken || tokenJson.refresh_token || '');
+      const expiresIn = Number(tokenJson.expires_in || 183 * 24 * 60 * 60);
+      const expiresAtIso = new Date(Date.now() + expiresIn * 1000).toISOString();
+      const mpUserId = String(tokenJson.user_id || '');
+
+      let nickname = 'Conta Conectada MP';
+      try {
+        const userResp = await fetch('https://api.mercadopago.com/users/me', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const userJson = (await userResp.json().catch(() => null)) as Record<string, unknown> | null;
+        if (userJson?.nickname || userJson?.first_name) {
+          nickname = String(userJson.nickname || userJson.first_name);
+        }
+      } catch {
+        // ignore
+      }
+
+      const db = getDb();
+      let gateway = db.gateways.find(
+        (g) => g.tenantId === tenantId && g.provider === 'MERCADO_PAGO',
+      );
+      const now = new Date().toISOString();
+
+      if (gateway) {
+        gateway.oauthConnected = true;
+        gateway.oauthAccessTokenEnc = encryptSecret(accessToken);
+        gateway.oauthRefreshTokenEnc = refreshToken ? encryptSecret(refreshToken) : '';
+        gateway.oauthTokenExpiresAt = expiresAtIso;
+        gateway.oauthUserNickname = nickname;
+        gateway.oauthUserId = mpUserId;
+        gateway.updatedAt = now;
+      } else {
+        gateway = {
+          id: newId('gtw'),
+          tenantId,
+          provider: 'MERCADO_PAGO',
+          label: 'Mercado Pago (OAuth)',
+          sandbox: false,
+          active: true,
+          apiKeyEnc: '',
+          clientIdEnc: '',
+          clientSecretEnc: '',
+          webhookSecretEnc: '',
+          oauthConnected: true,
+          oauthAccessTokenEnc: encryptSecret(accessToken),
+          oauthRefreshTokenEnc: refreshToken ? encryptSecret(refreshToken) : '',
+          oauthTokenExpiresAt: expiresAtIso,
+          oauthUserNickname: nickname,
+          oauthUserId: mpUserId,
+          createdAt: now,
+          updatedAt: now,
+        };
+        db.gateways.push(gateway);
+      }
+      persistStore();
+
+      res.redirect('/gateways?mp_connected=1');
+    } catch (err) {
+      console.error('Mercado Pago OAuth callback error:', err);
+      res.redirect('/gateways?mp_error=auth_failed');
+    }
+  });
+
+  router.post('/gateway/mercadopago/disconnect', requireAuth, (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const gateway = db.gateways.find(
+      (g) => g.tenantId === tenantId && g.provider === 'MERCADO_PAGO',
+    );
+    if (!gateway) {
+      res.status(404).json({ error: 'Gateway Mercado Pago não encontrado.' });
+      return;
+    }
+    gateway.oauthConnected = false;
+    gateway.oauthAccessTokenEnc = '';
+    gateway.oauthRefreshTokenEnc = '';
+    gateway.oauthTokenExpiresAt = undefined;
+    gateway.oauthUserNickname = undefined;
+    gateway.oauthUserId = undefined;
+    gateway.updatedAt = new Date().toISOString();
+    persistStore();
+    res.json({ ok: true });
   });
 
   // =========================================================================

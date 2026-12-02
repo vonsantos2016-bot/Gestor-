@@ -186,6 +186,12 @@ export interface GatewayConfig {
   customBrCodePath?: string;
   customTxidPath?: string;
   fallbackCpfCnpj?: string;
+  oauthConnected?: boolean;
+  oauthAccessTokenEnc?: string;
+  oauthRefreshTokenEnc?: string;
+  oauthTokenExpiresAt?: string;
+  oauthUserNickname?: string;
+  oauthUserId?: string;
   createdAt: string;
   updatedAt: string;
 }

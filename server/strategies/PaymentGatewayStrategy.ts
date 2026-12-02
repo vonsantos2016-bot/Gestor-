@@ -177,9 +177,13 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
       return generateSandboxCharge(ctx);
     }
 
-    const accessToken = decryptSecret(ctx.gateway.apiKeyEnc);
+    const oauthToken =
+      ctx.gateway.oauthConnected && ctx.gateway.oauthAccessTokenEnc
+        ? decryptSecret(ctx.gateway.oauthAccessTokenEnc)
+        : '';
+    const accessToken = oauthToken || decryptSecret(ctx.gateway.apiKeyEnc);
     if (!accessToken) {
-      throw new Error('Access Token do Mercado Pago não configurado para produção.');
+      throw new Error('Access Token ou Conta Conectada do Mercado Pago não configurada para produção.');
     }
 
     const txid = generateTxId(ctx.txidPrefix || 'MP');

@@ -82,6 +82,34 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
     loadGateways();
   }, [loadGateways]);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mp_connected') === '1') {
+      onNotify('success', 'Conta do Mercado Pago conectada com sucesso via OAuth!');
+      window.history.replaceState({}, '', window.location.pathname);
+      loadGateways();
+    } else if (params.get('mp_error')) {
+      onNotify('error', `Falha na autorização do Mercado Pago (${params.get('mp_error')}).`);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, [loadGateways, onNotify]);
+
+  const handleConnectMercadoPagoOAuth = () => {
+    const token = localStorage.getItem('topgestor_token') || localStorage.getItem('access_token') || '';
+    const connectUrl = `/api/gateway/mercadopago/connect?tenantId=${tenant.id}&token=${encodeURIComponent(token)}`;
+    window.location.href = connectUrl;
+  };
+
+  const handleDisconnectMercadoPagoOAuth = async () => {
+    try {
+      await api.disconnectMercadoPagoOAuth();
+      onNotify('success', 'Conta do Mercado Pago desconectada.');
+      loadGateways();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao desconectar.');
+    }
+  };
+
   const configuredProviders = new Set(gateways.map((g) => g.provider));
   const availableToCreate = supportedProviders.filter((p) => !configuredProviders.has(p.provider));
 
@@ -300,6 +328,53 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
           {copiedKey === 'base-webhook' ? 'Copiado' : 'Copiar Exemplo'}
         </button>
       </div>
+
+      {/* Mercado Pago OAuth Connected Accounts */}
+      {(() => {
+        const mpGateway = gateways.find((g) => g.provider === 'MERCADO_PAGO');
+        const isConnected = Boolean(mpGateway?.oauthConnected);
+        return (
+          <div className="bg-gradient-to-r from-blue-950 to-indigo-950 text-white rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-blue-700 text-white rounded-full">
+                  Novo · Zero Config
+                </span>
+                <h3 className="font-display text-sm font-bold">
+                  Conexão Direta Mercado Pago (OAuth)
+                </h3>
+              </div>
+              <p className="text-xs text-blue-200 max-w-xl">
+                Conecte sua conta do Mercado Pago em 1 clique. Sem precisar preencher Access Tokens manuais ou webhooks. Os pagamentos Pix caem direto na sua conta.
+              </p>
+              {isConnected && (
+                <p className="text-xs font-mono text-emerald-300 pt-1">
+                  ✓ Conectado como: <strong>{mpGateway?.oauthUserNickname || 'Conta Autorizada'}</strong>
+                </p>
+              )}
+            </div>
+            <div>
+              {isConnected ? (
+                <button
+                  type="button"
+                  onClick={() => handleDisconnectMercadoPagoOAuth()}
+                  className="px-4 py-2 text-xs font-semibold text-red-700 bg-white hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  Desconectar Conta
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleConnectMercadoPagoOAuth}
+                  className="px-4 py-2 text-xs font-semibold text-blue-950 bg-white hover:bg-blue-50 rounded-lg transition-colors whitespace-nowrap shrink-0 shadow"
+                >
+                  Conectar Mercado Pago
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

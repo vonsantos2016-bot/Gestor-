@@ -11,6 +11,7 @@
 import crypto from 'node:crypto';
 import * as cheerio from 'cheerio';
 import { CookieJar } from 'tough-cookie';
+import { enqueuePanelOperation } from './adapters/rpaHttp.ts';
 import { decryptSecret } from './crypto.ts';
 import {
   extractCreditsFromHtml,
@@ -1118,11 +1119,12 @@ export class PanelConnectorService {
       };
     }
 
-    const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
-    const clientsRoute = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
-    const configRoute = normalizeOptionalRoutePath(server.configPath) || '/store/config';
-    const clientsBaseUrl = resolveCandidateEndpoint(baseUrl, clientsRoute).replace(/\/$/, '');
-    const configUrl = resolveCandidateEndpoint(baseUrl, configRoute);
+    return enqueuePanelOperation(async () => {
+      const baseUrl = String(server.url || '').trim().replace(/\/$/, '');
+      const clientsRoute = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
+      const configRoute = normalizeOptionalRoutePath(server.configPath) || '/store/config';
+      const clientsBaseUrl = resolveCandidateEndpoint(baseUrl, clientsRoute).replace(/\/$/, '');
+      const configUrl = resolveCandidateEndpoint(baseUrl, configRoute);
     const customAction = (server.customActions?.renew || '').trim();
 
     let resolvedExternalId = externalId ? String(externalId).trim() : '';
@@ -1221,6 +1223,7 @@ export class PanelConnectorService {
     } catch (err) {
       return { ok: false, httpStatus: null, message: this.toFriendlyError(err) };
     }
+    });
   }
 
   public static async blockCustomer(

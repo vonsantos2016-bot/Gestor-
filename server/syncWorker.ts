@@ -1,4 +1,4 @@
-import { getPanelAdapter } from './adapters/PanelAdapter.ts';
+import { enqueuePanelOperation, getPanelAdapter } from './adapters/PanelAdapter.ts';
 import type { ExternalParsedCustomer, ExternalParsedPlan } from './adapters/PanelAdapter.ts';
 import { encryptSecret } from './crypto.ts';
 import { addIntegrationLog, getDb, newId, persistStore } from './store.ts';
@@ -198,10 +198,11 @@ export async function runServerSyncJob(
   const adapter = getPanelAdapter(server);
 
   try {
-    const [infoRes, plansRes] = await Promise.all([
-      adapter.testConnection(server),
-      adapter.fetchPlans(server),
-    ]);
+    return await enqueuePanelOperation(async () => {
+      const [infoRes, plansRes] = await Promise.all([
+        adapter.testConnection(server),
+        adapter.fetchPlans(server),
+      ]);
 
     preserveDecimalCredits(server, infoRes.creditsRemaining);
 
@@ -319,7 +320,8 @@ export async function runServerSyncJob(
       },
     });
 
-    return job;
+      return job;
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Falha inesperada durante sincronização.';
     job.status = 'FAILED';

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import puppeteer from 'puppeteer';
 import {
+  clearRpaSessionCache,
+  enqueuePanelOperation,
   extractCreditsFromJson,
   getByDotPath,
   getPanelAdapter,
@@ -9,13 +10,10 @@ import {
   parsePlans,
 } from './PanelAdapter.ts';
 import {
-  applyStealthToPage,
-  buildStealthLaunchOptions,
   extractExactCreditsFromPayloads,
-  RPA_BROWSER_ARGS,
-  RPA_STEALTH_USER_AGENT,
-  RPA_VIEWPORT,
-} from './rpaBrowser.ts';
+  inspectPanelWithHttp,
+  renewCustomerViaHttp,
+} from './rpaHttp.ts';
 import { extractCreditsFromHtml, parseHtmlCustomers, parseHtmlPlans } from './xuiParser.ts';
 import { encryptSecret } from '../crypto.ts';
 import type { ServerRecord } from '../types.ts';
@@ -335,47 +333,150 @@ test('Leitura Exata de Saldo: ignora números aleatórios (ex: 7) no corpo/tabel
   assert.equal(exact.source, 'json:https://acessopainel2.com/api/me');
 });
 
-test('RPA Stealth Browser: inicia com flags Linux anti-detecção, UA Windows Chrome 131, viewport 1366x768 e oculta navigator.webdriver', async () => {
-  const launchOpts = buildStealthLaunchOptions();
-  for (const flag of RPA_BROWSER_ARGS) {
-    assert.ok(launchOpts.args?.includes(flag), `Flag obrigatória ausente: ${flag}`);
-  }
-  assert.deepEqual(launchOpts.args, [
-    '--no-sandbox',
-    '--disable-setuid-sandbox',
-    '--disable-dev-shm-usage',
-    '--disable-blink-features=AutomationControlled',
-  ]);
-  assert.equal(
-    RPA_STEALTH_USER_AGENT,
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  );
-  assert.deepEqual(RPA_VIEWPORT, { width: 1366, height: 768 });
+test('HTTP Leve RPA: autentica com Set-Cookie + Bearer, consulta rotas dinâmicas/APIs internas e ignora ruído no saldo', async () => {
+  const originalFetch = globalThis.fetch;
+  const seenCalls: Array<{ url: string; cookie: string | null; auth: string | null }> = [];
 
-  const browser = await puppeteer.launch(launchOpts);
-  try {
-    const page = await browser.newPage();
-    await applyStealthToPage(page);
-    await page.goto(
-      'data:text/html,<html><body><header><span class="badge-credits">250</span></header><main>Painel Ok</main></body></html>',
-      { waitUntil: 'domcontentloaded' },
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = new Headers(init?.headers || {});
+    seenCalls.push({
+      url,
+      cookie: headers.get('cookie'),
+      auth: headers.get('authorization'),
+    });
+
+    if (url.endsWith('/api/auth/login') && init?.method === 'POST') {
+      const respHeaders = new Headers({
+        'Content-Type': 'application/json',
+        'Set-Cookie': 'sid=sess_http_leve_99; Path=/; HttpOnly',
+      });
+      return new Response(JSON.stringify({ accessToken: 'jwt_leve_123' }), {
+        status: 200,
+        headers: respHeaders,
+      });
+    }
+
+    if (url.endsWith('/api/me')) {
+      assert.equal(headers.get('authorization'), 'Bearer jwt_leve_123');
+      assert.ok((headers.get('cookie') || '').includes('sid=sess_http_leve_99'));
+      return new Response(
+        JSON.stringify({
+          profile: { username: 'admin_p2p', credits: 512.75 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url.endsWith('/api/p2p/config')) {
+      assert.equal(headers.get('authorization'), 'Bearer jwt_leve_123');
+      assert.ok((headers.get('cookie') || '').includes('sid=sess_http_leve_99'));
+      return new Response(
+        JSON.stringify({
+          packages: [{ id: 8, package_name: 'P2P Mensal', price: 30, duration_days: 30 }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url.endsWith('/api/p2p/clients')) {
+      return new Response(
+        JSON.stringify({
+          clients: [
+            { id: 88, username: 'cliente_leve', exp_date: 1798761600, enabled: 1, package_id: 8 },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url.endsWith('/api/p2p/clients/88/renew') && init?.method === 'POST') {
+      assert.equal(headers.get('authorization'), 'Bearer jwt_leve_123');
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    // SPA shell with noisy number 7 in body
+    return new Response(
+      '<html><body><div id="root">Painel SPA · 7 dias de teste</div></body></html>',
+      { status: 200, headers: { 'Content-Type': 'text/html' } },
     );
+  }) as typeof fetch;
 
-    const envCheck = await page.evaluate(() => ({
-      webdriver: navigator.webdriver,
-      userAgent: navigator.userAgent,
-      width: window.innerWidth,
-      height: window.innerHeight,
-      text: document.body.innerText.slice(0, 1000),
-    }));
+  try {
+    const server: ServerRecord = {
+      id: 'srv_http_rpa_1',
+      tenantId: 'tnt_http',
+      name: 'Painel HTTP Leve',
+      type: 'XUI_ONE',
+      url: 'https://93.184.216.34',
+      clientsPath: 'p2p/clients',
+      configPath: 'p2p/config',
+      integrationMode: 'WEB_SESSION',
+      sandbox: false,
+      creditsTotal: 100,
+      creditsRemaining: 0,
+      status: 'UNVERIFIED',
+      lastSyncAt: null,
+      credentials: {
+        usernameEnc: encryptSecret('admin_p2p'),
+        passwordEnc: encryptSecret('senha_p2p'),
+        apiKeyEnc: '',
+        proxyEnc: '',
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
 
-    assert.equal(envCheck.webdriver, undefined);
-    assert.equal(envCheck.userAgent, RPA_STEALTH_USER_AGENT);
-    assert.equal(envCheck.width, 1366);
-    assert.equal(envCheck.height, 768);
-    assert.ok(envCheck.text.includes('Painel Ok'));
+    clearRpaSessionCache(server.id);
+    const inspection = await inspectPanelWithHttp(server, { forceRefresh: true });
+    assert.equal(inspection.ok, true);
+    assert.equal(inspection.infoDiagnostic.engine, 'HTTP_LIGHTWEIGHT_RPA');
+    assert.equal(inspection.creditsRemaining, 512.75);
+    assert.equal(inspection.plans.length, 1);
+    assert.equal(inspection.plans[0].name, 'P2P Mensal');
+    assert.equal(inspection.customers.length, 1);
+    assert.equal(inspection.customers[0].username, 'cliente_leve');
+    assert.ok(inspection.infoDiagnostic.interceptedApiUrls.some((u) => u.includes('/api/p2p/clients')));
+    assert.ok(inspection.infoDiagnostic.interceptedApiUrls.some((u) => u.includes('/api/p2p/config')));
+
+    const renewRes = await renewCustomerViaHttp(server, {
+      externalId: '88',
+      username: 'cliente_leve',
+      days: 30,
+    });
+    assert.equal(renewRes.ok, true);
+    assert.ok(seenCalls.some((c) => c.url.endsWith('/api/p2p/clients/88/renew')));
   } finally {
-    await browser.close();
+    clearRpaSessionCache('srv_http_rpa_1');
+    globalThis.fetch = originalFetch;
   }
 });
+
+test('Fila Sequencial: executa múltiplas operações simultâneas 1 por vez sem sobreposição nem deadlock', async () => {
+  let active = 0;
+  let maxConcurrent = 0;
+  const order: number[] = [];
+
+  await Promise.all(
+    [1, 2, 3, 4].map((idx) =>
+      enqueuePanelOperation(async () => {
+        active += 1;
+        maxConcurrent = Math.max(maxConcurrent, active);
+        // Nested re-entrant call must not deadlock
+        await enqueuePanelOperation(async () => {
+          await new Promise((r) => setTimeout(r, 10));
+        });
+        order.push(idx);
+        active -= 1;
+      }),
+    ),
+  );
+
+  assert.equal(maxConcurrent, 1);
+  assert.deepEqual(order, [1, 2, 3, 4]);
+});
+
 

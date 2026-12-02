@@ -4,8 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "start": "node server.ts",
+    "dev": "NODE_OPTIONS=\"--max-old-space-size=768\" tsx server.ts",
+    "start": "NODE_OPTIONS=\"--max-old-space-size=768\" node server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
@@ -27,7 +27,6 @@
     "motion": "^12.23.24",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
-    "puppeteer": "^25.19.0",
     "qrcode": "^1.5.4",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

@@ -8,6 +8,14 @@ import { runBillingCollectionSequence } from './server/billingEngine.ts';
 import { restoreBaileysSessions } from './server/baileysManager.ts';
 import { initStore } from './server/store.ts';
 
+process.on('uncaughtException', (err) => {
+  console.error('[Process][uncaughtException] Erro não capturado (processo mantido ativo):', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Process][unhandledRejection] Promise rejeitada sem tratamento:', reason);
+});
+
 async function startServer() {
   await initStore();
   const app = express();

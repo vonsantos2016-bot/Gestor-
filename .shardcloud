@@ -1,0 +1,4 @@
+DISPLAY_NAME=TopGestor
+MAIN=server.ts
+MEMORY=1024
+VERSION=recommended

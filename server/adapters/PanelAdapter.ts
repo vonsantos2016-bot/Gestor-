@@ -23,18 +23,24 @@ import {
   resolveCandidateEndpoint,
 } from '../panelAuthHelpers.ts';
 import {
+  clearRpaSessionCache,
   clearStealthRpaCache,
-  inspectPanelWithStealthBrowser,
-  renewCustomerViaStealthBrowser,
-} from './rpaBrowser.ts';
+  enqueuePanelOperation,
+  getPanelQueueStats,
+  inspectPanelWithHttp,
+  renewCustomerViaHttp,
+} from './rpaHttp.ts';
 import { probeServerUrl, validatePublicHttpsUrl } from '../ssrf.ts';
 import type { ServerRecord } from '../types.ts';
 
 export {
+  clearRpaSessionCache,
   clearStealthRpaCache,
+  enqueuePanelOperation,
   extractArrayFromJson,
   extractCreditsFromJson,
   getByDotPath,
+  getPanelQueueStats,
   parseCustomersWithMapping,
   parsePlans,
 };
@@ -1048,38 +1054,40 @@ class RestApiPanelAdapter implements PanelAdapter {
     server: ServerRecord,
     params: { externalId?: string | null; username: string; days: number },
   ): Promise<PanelCallResult> {
-    const custom = server.customActions?.renew ? [server.customActions.renew] : [];
-    const clientsRoute = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
-    const cleanClientsRoute = clientsRoute.replace(/\/$/, '');
-    const extra: Record<string, string | number> = {
-      client_username: params.username,
-      client: params.username,
-      days: params.days,
-      dias: params.days,
-    };
-    if (params.externalId) {
-      extra.id = params.externalId;
-      extra.client_id = params.externalId;
-    }
-    return performManagerRequest(
-      server,
-      [
-        ...custom,
-        ...(server.clientsPath
-          ? [`${cleanClientsRoute}/{id}/renew`, `${cleanClientsRoute}/renew`]
-          : []),
-        'renovar',
-        'renovar_cliente',
-        'estender',
-        'renew',
-        'renew_client',
-        'extend',
-        `${cleanClientsRoute}/{id}/renew`,
-        `${cleanClientsRoute}/renew`,
-      ],
-      extra,
-      'POST',
-    );
+    return enqueuePanelOperation(async () => {
+      const custom = server.customActions?.renew ? [server.customActions.renew] : [];
+      const clientsRoute = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
+      const cleanClientsRoute = clientsRoute.replace(/\/$/, '');
+      const extra: Record<string, string | number> = {
+        client_username: params.username,
+        client: params.username,
+        days: params.days,
+        dias: params.days,
+      };
+      if (params.externalId) {
+        extra.id = params.externalId;
+        extra.client_id = params.externalId;
+      }
+      return performManagerRequest(
+        server,
+        [
+          ...custom,
+          ...(server.clientsPath
+            ? [`${cleanClientsRoute}/{id}/renew`, `${cleanClientsRoute}/renew`]
+            : []),
+          'renovar',
+          'renovar_cliente',
+          'estender',
+          'renew',
+          'renew_client',
+          'extend',
+          `${cleanClientsRoute}/{id}/renew`,
+          `${cleanClientsRoute}/renew`,
+        ],
+        extra,
+        'POST',
+      );
+    });
   }
 
   async blockCustomer(
@@ -1143,17 +1151,17 @@ class WebSessionPanelAdapter implements PanelAdapter {
     this.mode = mode;
   }
 
-  private shouldUseStealthBrowser(server: ServerRecord): boolean {
+  private shouldUseLightweightHttpRpa(server: ServerRecord): boolean {
     return (
       !server.sandbox &&
       this.mode === 'WEB_SESSION' &&
-      process.env.DISABLE_PUPPETEER_RPA !== 'true'
+      process.env.DISABLE_LIGHTWEIGHT_HTTP_RPA !== 'true'
     );
   }
 
   async testarConexao(server: ServerRecord): Promise<PanelTestConnectionResult> {
-    if (this.shouldUseStealthBrowser(server)) {
-      const rpa = await inspectPanelWithStealthBrowser(server);
+    if (this.shouldUseLightweightHttpRpa(server)) {
+      const rpa = await inspectPanelWithHttp(server);
       return {
         ok: rpa.ok,
         httpStatus: rpa.httpStatus,
@@ -1205,13 +1213,13 @@ class WebSessionPanelAdapter implements PanelAdapter {
   }
 
   async listarClientesCompletos(server: ServerRecord): Promise<ExternalClientsFullResult> {
-    if (this.shouldUseStealthBrowser(server)) {
-      const rpa = await inspectPanelWithStealthBrowser(server);
+    if (this.shouldUseLightweightHttpRpa(server)) {
+      const rpa = await inspectPanelWithHttp(server);
       return {
         ok: rpa.customers.length > 0 || rpa.ok,
         statusText:
           rpa.customers.length > 0
-            ? `OK (Stealth RPA · ${rpa.customers.length} clientes)`
+            ? `OK (HTTP RPA Leve · ${rpa.customers.length} clientes)`
             : rpa.message,
         customers: rpa.customers,
         batchesProcessed: rpa.customers.length > 0 ? 1 : 0,
@@ -1232,13 +1240,13 @@ class WebSessionPanelAdapter implements PanelAdapter {
   }
 
   async fetchPlans(server: ServerRecord): Promise<PlansFetchResult> {
-    if (this.shouldUseStealthBrowser(server)) {
-      const rpa = await inspectPanelWithStealthBrowser(server);
+    if (this.shouldUseLightweightHttpRpa(server)) {
+      const rpa = await inspectPanelWithHttp(server);
       return {
         ok: rpa.plans.length > 0 || rpa.ok,
         statusText:
           rpa.plans.length > 0
-            ? `OK (Stealth RPA · ${rpa.plans.length} planos)`
+            ? `OK (HTTP RPA Leve · ${rpa.plans.length} planos)`
             : `0 planos (${rpa.infoDiagnostic.configTargetUrl})`,
         plans: rpa.plans,
         rawSample: rpa.plansRawSample ?? rpa.infoDiagnostic,
@@ -1268,13 +1276,13 @@ class WebSessionPanelAdapter implements PanelAdapter {
       };
     }
 
-    if (this.shouldUseStealthBrowser(server)) {
-      const rpa = await inspectPanelWithStealthBrowser(server);
+    if (this.shouldUseLightweightHttpRpa(server)) {
+      const rpa = await inspectPanelWithHttp(server);
       return {
         ok: rpa.customers.length > 0 || rpa.ok,
         statusText:
           rpa.customers.length > 0
-            ? `OK (Stealth RPA · ${rpa.customers.length} clientes)`
+            ? `OK (HTTP RPA Leve · ${rpa.customers.length} clientes)`
             : rpa.message,
         actionUsed: rpa.actionUsed,
         customers: rpa.customers,
@@ -1317,16 +1325,20 @@ class WebSessionPanelAdapter implements PanelAdapter {
     server: ServerRecord,
     params: { externalId?: string | null; username: string; days: number },
   ): Promise<PanelCallResult> {
-    const httpRes = await PanelConnectorService.renewCustomer(
-      server,
-      params.username,
-      params.days,
-      params.externalId,
-    );
-    if (httpRes.ok || !this.shouldUseStealthBrowser(server)) {
-      return httpRes;
-    }
-    return renewCustomerViaStealthBrowser(server, params);
+    return enqueuePanelOperation(async () => {
+      if (this.shouldUseLightweightHttpRpa(server)) {
+        const httpRpaRes = await renewCustomerViaHttp(server, params);
+        if (httpRpaRes.ok) {
+          return httpRpaRes;
+        }
+      }
+      return PanelConnectorService.renewCustomer(
+        server,
+        params.username,
+        params.days,
+        params.externalId,
+      );
+    });
   }
 
   async blockCustomer(

@@ -1,7 +1,14 @@
 import 'dotenv/config';
-import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+
+const customTmp = path.resolve(process.cwd(), 'data', 'tmp');
+fs.mkdirSync(customTmp, { recursive: true });
+process.env.TMPDIR = customTmp;
+process.env.TEMP = customTmp;
+process.env.TMP = customTmp;
+
+import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { createApiRouter } from './server/routes.ts';
 import { runBillingCollectionSequence } from './server/billingEngine.ts';

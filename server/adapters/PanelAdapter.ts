@@ -23,12 +23,16 @@ import {
   resolveCandidateEndpoint,
 } from '../panelAuthHelpers.ts';
 import {
+  RPA_HTTP_USER_AGENT,
   blockCustomerViaHttp,
   clearRpaSessionCache,
   clearStealthRpaCache,
+  createQuickTestViaHttp,
+  deleteCustomerViaHttp,
   enqueuePanelOperation,
   getPanelQueueStats,
   inspectPanelWithHttp,
+  interpretWritePanelResponse,
   renewCustomerViaHttp,
 } from './rpaHttp.ts';
 import type { RpaTechnicalLog } from './rpaHttp.ts';
@@ -265,8 +269,9 @@ async function authenticatePanelJwtToken(params: {
 
     const headers: Record<string, string> = {
       Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+      'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
       'Content-Type': 'application/json',
-      'User-Agent': 'PainelSync-Adapter/2.0',
+      'User-Agent': RPA_HTTP_USER_AGENT,
     };
 
     try {
@@ -326,6 +331,7 @@ async function performManagerRequest(
   actionCandidates: string[],
   extraParams: Record<string, string | number> = {},
   preferredMethod: 'POST' | 'GET' = 'POST',
+  options?: { isWriteOperation?: boolean },
 ): Promise<PanelCallResult> {
   const ssrf = await validatePublicHttpsUrl(String(server.url || '').trim());
   if (!ssrf.valid || !ssrf.normalizedUrl) {
@@ -337,9 +343,11 @@ async function performManagerRequest(
   }
 
   const baseUrl = ssrf.normalizedUrl.trim().replace(/\/$/, '');
+  const baseOrigin = new URL(baseUrl).origin;
   const apiKey = normalizeTokenValue(decryptSecret(server.credentials.apiKeyEnc));
   const username = decryptSecret(server.credentials.usernameEnc).trim();
   const password = decryptSecret(server.credentials.passwordEnc).trim();
+  const isWriteOp = Boolean(options?.isWriteOperation ?? preferredMethod === 'POST');
 
   let activeToken = apiKey;
   let jwtLoginAttempted = false;
@@ -362,23 +370,33 @@ async function performManagerRequest(
   const probeHistory: Array<{ action: string; method: string; status: number | null; url: string; preview: unknown }> = [];
 
   const uniqueActions = Array.from(new Set(actionCandidates.map((a) => a.trim()).filter(Boolean)));
+  type MethodMode = 'GET' | 'POST_FORM' | 'POST_JSON';
 
   for (const action of uniqueActions) {
     const isRestPath = action.startsWith('/') || action.startsWith('https://');
-    const isQueryActionPath = !isRestPath || action.includes('?action=') || action.includes('&action=');
-    const methodsToTry: Array<'GET' | 'POST'> =
-      preferredMethod === 'GET' ? ['GET', 'POST'] : ['POST', 'GET'];
+    const isQueryActionPath =
+      !isRestPath ||
+      action.includes('?action=') ||
+      action.includes('&action=') ||
+      baseUrl.includes('/manager-api') ||
+      baseUrl.includes('api.php');
+    const methodsToTry: MethodMode[] = isQueryActionPath
+      ? ['GET', 'POST_FORM', 'POST_JSON']
+      : preferredMethod === 'GET'
+        ? ['GET', 'POST_JSON']
+        : ['POST_JSON', 'POST_FORM', 'GET'];
 
     let moveToNextAction = false;
 
-    for (const method of methodsToTry) {
+    for (const methodMode of methodsToTry) {
+      const httpMethod: 'GET' | 'POST' = methodMode === 'GET' ? 'GET' : 'POST';
       let baseTargetUrl: URL;
       if (isRestPath) {
         const replacedPath = action
           .replace(/\{id\}/gi, encodeURIComponent(String(extraParams.id ?? extraParams.client_id ?? '')))
           .replace(
             /\{username\}/gi,
-            encodeURIComponent(String(extraParams.client_username ?? extraParams.client ?? '')),
+            encodeURIComponent(String(extraParams.username ?? extraParams.client_username ?? extraParams.client ?? '')),
           );
         const candidateUrl = action.startsWith('https://')
           ? replacedPath
@@ -402,19 +420,25 @@ async function performManagerRequest(
 
       const executeSingleRequest = async (tokenForCall: string) => {
         const urlObj = new URL(baseTargetUrl.toString());
-        if (
-          tokenForCall &&
+        const useQueryKey =
+          Boolean(tokenForCall) &&
           (isQueryActionPath ||
             urlObj.pathname.includes('/manager-api') ||
             urlObj.pathname.includes('api.php') ||
-            urlObj.search.includes('action='))
-        ) {
+            urlObj.search.includes('action='));
+        if (useQueryKey) {
           if (!urlObj.searchParams.has('key')) urlObj.searchParams.set('key', tokenForCall);
           if (!urlObj.searchParams.has('api_key')) urlObj.searchParams.set('api_key', tokenForCall);
         }
-        if (method === 'GET') {
-          if (!isRestPath && username) urlObj.searchParams.set('username', username);
-          if (!isRestPath && password) urlObj.searchParams.set('password', password);
+
+        // Nunca sobrescrever o username do cliente alvo com o username da revenda;
+        // só envia credenciais da revenda se não houver API Key/Token e extraParams não definir username.
+        const includeResellerAuth =
+          !tokenForCall && !isRestPath && extraParams.username === undefined;
+
+        if (methodMode === 'GET') {
+          if (includeResellerAuth && username) urlObj.searchParams.set('username', username);
+          if (includeResellerAuth && password) urlObj.searchParams.set('password', password);
           for (const [k, v] of Object.entries(extraParams)) {
             urlObj.searchParams.set(k, String(v));
           }
@@ -422,8 +446,10 @@ async function performManagerRequest(
 
         const headers: Record<string, string> = {
           Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
-          'User-Agent': 'PainelSync-Adapter/2.0',
+          'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+          'User-Agent': RPA_HTTP_USER_AGENT,
           'X-Requested-With': 'XMLHttpRequest',
+          Referer: `${baseOrigin}/`,
         };
         if (tokenForCall) {
           headers.Authorization = `Bearer ${tokenForCall}`;
@@ -432,25 +458,40 @@ async function performManagerRequest(
           headers['X-Panel-Key'] = tokenForCall;
           headers['x-access-token'] = tokenForCall;
         }
-        if (method === 'POST') {
-          headers['Content-Type'] = 'application/json';
+        if (httpMethod === 'POST') {
+          headers.Origin = baseOrigin;
         }
 
         const fetchInit: RequestInit = {
-          method,
+          method: httpMethod,
           redirect: 'manual',
-          signal: AbortSignal.timeout(6500),
+          signal: AbortSignal.timeout(8000),
           headers,
         };
 
-        if (method === 'POST') {
+        if (methodMode === 'POST_FORM') {
+          headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+          const form = new URLSearchParams();
+          if (!isRestPath) form.set('action', action);
+          if (tokenForCall) {
+            form.set('key', tokenForCall);
+            form.set('api_key', tokenForCall);
+          }
+          if (includeResellerAuth && username) form.set('username', username);
+          if (includeResellerAuth && password) form.set('password', password);
+          for (const [k, v] of Object.entries(extraParams)) {
+            form.set(k, String(v));
+          }
+          fetchInit.body = form.toString();
+        } else if (methodMode === 'POST_JSON') {
+          headers['Content-Type'] = 'application/json';
           fetchInit.body = JSON.stringify({
             ...(isRestPath ? {} : { action }),
-            key: tokenForCall || undefined,
-            api_key: tokenForCall || undefined,
-            panel_key: tokenForCall || undefined,
-            username: username || undefined,
-            password: password || undefined,
+            ...(tokenForCall
+              ? { key: tokenForCall, api_key: tokenForCall, panel_key: tokenForCall }
+              : {}),
+            ...(includeResellerAuth && username ? { username } : {}),
+            ...(includeResellerAuth && password ? { password } : {}),
             ...extraParams,
           });
         }
@@ -500,12 +541,12 @@ async function performManagerRequest(
           logExternalPanelHttpError({
             scope: 'PanelAdapter',
             serverName: server.name,
-            method,
+            method: httpMethod,
             url: callRes.targetUrlStr,
             headers: callRes.headers,
             status: callRes.response.status,
             responseBody: callRes.rawText,
-            note: 'Erro 401/403 ao autenticar no painel externo',
+            note: `Erro ${callRes.response.status} ao autenticar no painel externo (${methodMode})`,
           });
 
           if (!jwtLoginAttempted && username && password) {
@@ -521,30 +562,13 @@ async function performManagerRequest(
               activeToken = freshToken;
               callRes = await executeSingleRequest(activeToken);
               meta = parseMeta(callRes);
-              if (
-                callRes.response.status === 401 ||
-                callRes.response.status === 403 ||
-                meta.errCode === 'missing_key' ||
-                meta.errCode === 'invalid_key'
-              ) {
-                logExternalPanelHttpError({
-                  scope: 'PanelAdapter',
-                  serverName: server.name,
-                  method,
-                  url: callRes.targetUrlStr,
-                  headers: callRes.headers,
-                  status: callRes.response.status,
-                  responseBody: callRes.rawText,
-                  note: 'Permaneceu 401/403 mesmo após login JWT com usuário/senha',
-                });
-              }
             }
           }
         }
 
         probeHistory.push({
           action,
-          method,
+          method: methodMode,
           status: callRes.response.status,
           url: maskUrlForDiagnostic(callRes.targetUrlStr),
           preview: callRes.json
@@ -552,12 +576,12 @@ async function performManagerRequest(
             : callRes.rawText.slice(0, 600),
         });
 
-        if (
+        const isHardKeyAuthFailure =
           callRes.response.status === 401 ||
-          callRes.response.status === 403 ||
           meta.errCode === 'missing_key' ||
-          meta.errCode === 'invalid_key'
-        ) {
+          meta.errCode === 'invalid_key';
+
+        if (isHardKeyAuthFailure) {
           return {
             ok: false,
             httpStatus: callRes.response.status,
@@ -571,7 +595,22 @@ async function performManagerRequest(
           };
         }
 
-        if (callRes.response.status === 405) {
+        // HTTP 403 pode ocorrer em WAF/ModSecurity por método POST/JSON ou restrição pontual: tentar próximo método/ação
+        if (callRes.response.status === 403 || callRes.response.status === 405) {
+          lastResult = {
+            ok: false,
+            httpStatus: callRes.response.status,
+            actionUsed: action,
+            message:
+              callRes.response.status === 403
+                ? `Acesso bloqueado/proibido no painel externo (HTTP 403 via ${methodMode}).`
+                : `Método ${httpMethod} não permitido (HTTP 405).`,
+            raw: {
+              endpoint: maskUrlForDiagnostic(callRes.targetUrlStr),
+              httpStatus: callRes.response.status,
+              payload: scrubPayloadForDiagnostic(callRes.json ?? callRes.rawText.slice(0, 1200)),
+            },
+          };
           continue;
         }
 
@@ -579,7 +618,7 @@ async function performManagerRequest(
           logExternalPanelHttpError({
             scope: 'PanelAdapter',
             serverName: server.name,
-            method,
+            method: httpMethod,
             url: callRes.targetUrlStr,
             headers: callRes.headers,
             status: callRes.response.status,
@@ -604,6 +643,52 @@ async function performManagerRequest(
           };
           moveToNextAction = true;
           break;
+        }
+
+        if (isWriteOp) {
+          const interpreted = interpretWritePanelResponse(
+            callRes.response.status,
+            callRes.response.headers,
+            callRes.rawText,
+            isQueryActionPath,
+          );
+          if (interpreted.ok) {
+            return {
+              ok: true,
+              httpStatus: interpreted.httpStatus,
+              actionUsed: action,
+              creditsRemaining: interpreted.creditsRemaining,
+              username: interpreted.username,
+              password: interpreted.password,
+              newExpiresAt: interpreted.newExpiresAt,
+              message:
+                interpreted.message !== `HTTP ${callRes.response.status}`
+                  ? interpreted.message
+                  : `Ação "${action}" executada (HTTP ${callRes.response.status}).`,
+              raw: callRes.json ?? callRes.rawText.slice(0, 4000),
+            };
+          }
+          if (interpreted.isBusinessError || interpreted.isRateLimited) {
+            return {
+              ok: false,
+              httpStatus: interpreted.httpStatus,
+              actionUsed: action,
+              message: interpreted.message,
+              raw: callRes.json ?? callRes.rawText.slice(0, 1500),
+            };
+          }
+          lastResult = {
+            ok: false,
+            httpStatus: interpreted.httpStatus,
+            actionUsed: action,
+            message: interpreted.message,
+            raw: callRes.json ?? callRes.rawText.slice(0, 1500),
+          };
+          if (interpreted.isActionUnknown) {
+            moveToNextAction = true;
+            break;
+          }
+          continue;
         }
 
         if (callRes.response.ok && callRes.json === null && isDecoyHtmlResponse(callRes.rawText)) {
@@ -638,7 +723,18 @@ async function performManagerRequest(
           break;
         }
 
-        if (callRes.response.ok && meta.explicitSuccess !== false) {
+        const hasJsonErrorIndicator =
+          meta.explicitSuccess === false ||
+          meta.jsonObj?.ok === false ||
+          meta.jsonObj?.status === false ||
+          meta.jsonObj?.status === 0 ||
+          String(meta.jsonObj?.status || '').toLowerCase() === 'error' ||
+          String(meta.jsonObj?.result || '').toLowerCase() === 'error' ||
+          meta.jsonObj?.result === false ||
+          meta.jsonObj?.error === true ||
+          (typeof meta.jsonObj?.error === 'string' && meta.jsonObj.error.trim().length > 0);
+
+        if (callRes.response.ok && !hasJsonErrorIndicator) {
           const credits =
             extractCreditsFromJson(callRes.json) ??
             (callRes.json === null ? extractCreditsFromHtml(callRes.rawText) : undefined);
@@ -693,7 +789,7 @@ async function performManagerRequest(
       } catch (err) {
         console.error('[PanelAdapter][Network Exception]', {
           server: server.name,
-          method,
+          method: httpMethod,
           url: maskUrlForDiagnostic(baseTargetUrl.toString()),
           error: err instanceof Error ? err.message : String(err),
         });
@@ -1060,26 +1156,71 @@ class RestApiPanelAdapter implements PanelAdapter {
     };
   }
 
+  private hasWebSessionCredentials(server: ServerRecord): boolean {
+    const user = decryptSecret(server.credentials.usernameEnc).trim();
+    const pass = decryptSecret(server.credentials.passwordEnc).trim();
+    return Boolean(user && pass);
+  }
+
+  private buildOriginServerForWebFallback(server: ServerRecord): ServerRecord {
+    try {
+      const parsed = new URL(String(server.url || '').trim());
+      if (parsed.pathname && parsed.pathname !== '/') {
+        return { ...server, url: parsed.origin };
+      }
+    } catch {
+      // ignore
+    }
+    return server;
+  }
+
   async createQuickTest(server: ServerRecord): Promise<PanelCallResult> {
     const custom = server.customActions?.quickTest ? [server.customActions.quickTest] : [];
-    return performManagerRequest(
+    const isXuiOrManager =
+      server.type === 'XUI_ONE' || String(server.url || '').includes('/manager-api');
+    const actions = isXuiOrManager
+      ? [
+          ...custom,
+          'create_test',
+          'generate_test',
+          'quick_test',
+          'create_trial',
+          'trial',
+          'test',
+          'gerar_teste',
+          'criar_teste',
+          'teste_rapido',
+          'teste',
+        ]
+      : [
+          ...custom,
+          'gerar_teste',
+          'criar_teste',
+          'teste_rapido',
+          'teste',
+          'create_test',
+          'generate_test',
+          'quick_test',
+          'test',
+          'trial',
+          'create_trial',
+        ];
+    const res = await performManagerRequest(
       server,
-      [
-        ...custom,
-        'gerar_teste',
-        'criar_teste',
-        'teste_rapido',
-        'teste',
-        'create_test',
-        'generate_test',
-        'quick_test',
-        'test',
-        'trial',
-        'create_trial',
-      ],
+      actions,
       {},
       'POST',
+      { isWriteOperation: true },
     );
+    if (
+      !res.ok &&
+      res.httpStatus !== 401 &&
+      res.httpStatus !== 422 &&
+      this.hasWebSessionCredentials(server)
+    ) {
+      return createQuickTestViaHttp(this.buildOriginServerForWebFallback(server));
+    }
+    return res;
   }
 
   async renewCustomer(
@@ -1087,38 +1228,104 @@ class RestApiPanelAdapter implements PanelAdapter {
     params: { externalId?: string | null; username: string; days: number },
   ): Promise<PanelCallResult> {
     return enqueuePanelOperation(async () => {
+      if (!Number.isFinite(params.days) || params.days < 1 || params.days > 3650) {
+        return {
+          ok: false,
+          httpStatus: 422,
+          message: 'Quantidade de dias inválida para renovação (permitido entre 1 e 3650 dias).',
+        };
+      }
+
       const custom = server.customActions?.renew ? [server.customActions.renew] : [];
       const clientsRoute = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
       const cleanClientsRoute = clientsRoute.replace(/\/$/, '');
+      const months = Math.max(1, Math.round(params.days / 30));
+      const isXuiOrManager =
+        server.type === 'XUI_ONE' || String(server.url || '').includes('/manager-api');
+
       const extra: Record<string, string | number> = {
+        username: params.username,
+        user: params.username,
         client_username: params.username,
         client: params.username,
         days: params.days,
         dias: params.days,
+        months,
       };
       if (params.externalId) {
         extra.id = params.externalId;
         extra.client_id = params.externalId;
+        extra.user_id = params.externalId;
+        extra.line_id = params.externalId;
       }
-      return performManagerRequest(
+
+      const actions = isXuiOrManager
+        ? [
+            ...custom,
+            'renew',
+            'extend_line',
+            'renew_line',
+            'renew_client',
+            'extend',
+            'renew_user',
+            'renovar',
+            'renovar_cliente',
+            'estender',
+            ...(server.clientsPath
+              ? [`${cleanClientsRoute}/{id}/renew`, `${cleanClientsRoute}/renew`]
+              : []),
+            `${cleanClientsRoute}/{id}/renew`,
+            `${cleanClientsRoute}/renew`,
+          ]
+        : [
+            ...custom,
+            ...(server.clientsPath
+              ? [`${cleanClientsRoute}/{id}/renew`, `${cleanClientsRoute}/renew`]
+              : []),
+            'renovar',
+            'renovar_cliente',
+            'estender',
+            'renew',
+            'renew_client',
+            'extend_line',
+            'renew_line',
+            'extend',
+            `${cleanClientsRoute}/{id}/renew`,
+            `${cleanClientsRoute}/renew`,
+          ];
+
+      const res = await performManagerRequest(
         server,
-        [
-          ...custom,
-          ...(server.clientsPath
-            ? [`${cleanClientsRoute}/{id}/renew`, `${cleanClientsRoute}/renew`]
-            : []),
-          'renovar',
-          'renovar_cliente',
-          'estender',
-          'renew',
-          'renew_client',
-          'extend',
-          `${cleanClientsRoute}/{id}/renew`,
-          `${cleanClientsRoute}/renew`,
-        ],
+        actions,
         extra,
         'POST',
+        { isWriteOperation: true },
       );
+
+      if (res.ok) {
+        return res;
+      }
+
+      // Se /manager-api recusar (ex: 403 WAF, endpoint ausente ou ação indisponível na API)
+      // e o servidor possuir usuário/senha de painel web configurados, tentar fluxo autenticado via sessão/CSRF.
+      const isBusinessRejection =
+        res.httpStatus === 422 ||
+        res.httpStatus === 429 ||
+        /créditos?\s+insuficientes|insufficient_credits|invalid_user|not_found|não encontrado/i.test(
+          res.message || '',
+        );
+
+      if (!isBusinessRejection && res.httpStatus !== 401 && this.hasWebSessionCredentials(server)) {
+        const webRes = await renewCustomerViaHttp(
+          this.buildOriginServerForWebFallback(server),
+          params,
+        );
+        if (webRes.ok || webRes.httpStatus === 422 || webRes.httpStatus === 429) {
+          return webRes;
+        }
+      }
+
+      return res;
     });
   }
 
@@ -1127,22 +1334,49 @@ class RestApiPanelAdapter implements PanelAdapter {
     params: { externalId?: string | null; username: string; unblock: boolean },
   ): Promise<PanelCallResult> {
     const custom = server.customActions?.block && !params.unblock ? [server.customActions.block] : [];
+    const isXuiOrManager =
+      server.type === 'XUI_ONE' || String(server.url || '').includes('/manager-api');
     const extra: Record<string, string | number> = {
+      username: params.username,
+      user: params.username,
       client_username: params.username,
       client: params.username,
+      unblock: params.unblock ? 1 : 0,
     };
     if (params.externalId) {
       extra.id = params.externalId;
       extra.client_id = params.externalId;
+      extra.user_id = params.externalId;
+      extra.line_id = params.externalId;
     }
-    return performManagerRequest(
+    const actions = params.unblock
+      ? isXuiOrManager
+        ? ['unblock', 'unblock_line', 'enable_line', 'unblock_client', 'enable', 'desbloquear', 'desbloquear_cliente', 'ativar']
+        : ['desbloquear', 'desbloquear_cliente', 'ativar', 'unblock', 'unblock_client', 'unblock_line', 'enable']
+      : isXuiOrManager
+        ? [...custom, 'block', 'block_line', 'disable_line', 'block_client', 'disable', 'bloquear', 'bloquear_cliente']
+        : [...custom, 'bloquear', 'bloquear_cliente', 'block', 'block_client', 'block_line', 'disable'];
+
+    const res = await performManagerRequest(
       server,
-      params.unblock
-        ? ['desbloquear', 'desbloquear_cliente', 'ativar', 'unblock', 'unblock_client', 'enable']
-        : [...custom, 'bloquear', 'bloquear_cliente', 'block', 'block_client', 'disable'],
+      actions,
       extra,
       'POST',
+      { isWriteOperation: true },
     );
+    if (
+      !res.ok &&
+      res.httpStatus !== 401 &&
+      res.httpStatus !== 422 &&
+      this.hasWebSessionCredentials(server)
+    ) {
+      const webRes = await blockCustomerViaHttp(
+        this.buildOriginServerForWebFallback(server),
+        params,
+      );
+      if (webRes.ok) return webRes;
+    }
+    return res;
   }
 
   async deleteCustomer(
@@ -1150,29 +1384,44 @@ class RestApiPanelAdapter implements PanelAdapter {
     params: { externalId?: string | null; username: string },
   ): Promise<PanelCallResult> {
     const custom = server.customActions?.delete ? [server.customActions.delete] : [];
+    const isXuiOrManager =
+      server.type === 'XUI_ONE' || String(server.url || '').includes('/manager-api');
     const extra: Record<string, string | number> = {
+      username: params.username,
+      user: params.username,
       client_username: params.username,
       client: params.username,
     };
     if (params.externalId) {
       extra.id = params.externalId;
       extra.client_id = params.externalId;
+      extra.user_id = params.externalId;
+      extra.line_id = params.externalId;
     }
-    return performManagerRequest(
+    const actions = isXuiOrManager
+      ? [...custom, 'delete', 'delete_line', 'delete_client', 'remove_client', 'excluir', 'excluir_cliente', 'deletar', 'remover_cliente']
+      : [...custom, 'excluir', 'excluir_cliente', 'deletar', 'remover_cliente', 'delete', 'delete_client', 'delete_line', 'remove_client'];
+
+    const res = await performManagerRequest(
       server,
-      [
-        ...custom,
-        'excluir',
-        'excluir_cliente',
-        'deletar',
-        'remover_cliente',
-        'delete',
-        'delete_client',
-        'remove_client',
-      ],
+      actions,
       extra,
       'POST',
+      { isWriteOperation: true },
     );
+    if (
+      !res.ok &&
+      res.httpStatus !== 401 &&
+      res.httpStatus !== 422 &&
+      this.hasWebSessionCredentials(server)
+    ) {
+      const webRes = await deleteCustomerViaHttp(
+        this.buildOriginServerForWebFallback(server),
+        params,
+      );
+      if (webRes.ok) return webRes;
+    }
+    return res;
   }
 }
 
@@ -1347,6 +1596,9 @@ class WebSessionPanelAdapter implements PanelAdapter {
   }
 
   async createQuickTest(server: ServerRecord): Promise<PanelCallResult> {
+    if (this.shouldUseLightweightHttpRpa(server)) {
+      return createQuickTestViaHttp(server);
+    }
     return PanelConnectorService.createQuickTest(server);
   }
 
@@ -1363,20 +1615,15 @@ class WebSessionPanelAdapter implements PanelAdapter {
     server: ServerRecord,
     params: { externalId?: string | null; username: string; days: number },
   ): Promise<PanelCallResult> {
-    return enqueuePanelOperation(async () => {
-      if (this.shouldUseLightweightHttpRpa(server)) {
-        const httpRpaRes = await renewCustomerViaHttp(server, params);
-        if (httpRpaRes.ok) {
-          return httpRpaRes;
-        }
-      }
-      return PanelConnectorService.renewCustomer(
-        server,
-        params.username,
-        params.days,
-        params.externalId,
-      );
-    });
+    if (this.shouldUseLightweightHttpRpa(server)) {
+      return renewCustomerViaHttp(server, params);
+    }
+    return PanelConnectorService.renewCustomer(
+      server,
+      params.username,
+      params.days,
+      params.externalId,
+    );
   }
 
   async blockCustomer(
@@ -1384,10 +1631,7 @@ class WebSessionPanelAdapter implements PanelAdapter {
     params: { externalId?: string | null; username: string; unblock: boolean },
   ): Promise<PanelCallResult> {
     if (this.shouldUseLightweightHttpRpa(server)) {
-      const httpRes = await blockCustomerViaHttp(server, params);
-      if (httpRes.ok) {
-        return httpRes;
-      }
+      return blockCustomerViaHttp(server, params);
     }
     return PanelConnectorService.blockCustomer(server, params.username, params.unblock, params.externalId);
   }
@@ -1404,6 +1648,9 @@ class WebSessionPanelAdapter implements PanelAdapter {
     server: ServerRecord,
     params: { externalId?: string | null; username: string },
   ): Promise<PanelCallResult> {
+    if (this.shouldUseLightweightHttpRpa(server)) {
+      return deleteCustomerViaHttp(server, params);
+    }
     return PanelConnectorService.deleteCustomer(server, params.username, params.externalId);
   }
 }

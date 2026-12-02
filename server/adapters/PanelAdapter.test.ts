@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import test from 'node:test';
+import express from 'express';
 import {
   clearRpaSessionCache,
   enqueuePanelOperation,
@@ -10,6 +13,7 @@ import {
   parsePlans,
 } from './PanelAdapter.ts';
 import {
+  createQuickTestViaHttp,
   extractApiKeyFromContent,
   extractDataTableConfigFromHtml,
   extractExactCreditsFromPayloads,
@@ -22,7 +26,9 @@ import {
   renewCustomerViaHttp,
 } from './rpaHttp.ts';
 import { extractCreditsFromHtml, parseBrDateTimeToIso, parseHtmlCustomers, parseHtmlPlans, scrubRawMetadata } from './xuiParser.ts';
-import { encryptSecret } from '../crypto.ts';
+import { reconcilePaidPixAndRenew } from '../billingEngine.ts';
+import { encryptSecret, signAccessToken } from '../crypto.ts';
+import { clearCustomerRenewalGuardsForTests, createApiRouter } from '../routes.ts';
 import { getDb, persistStore } from '../store.ts';
 import { createSyncJob, runServerSyncJob } from '../syncWorker.ts';
 import type { ServerRecord } from '../types.ts';
@@ -1476,6 +1482,750 @@ test('extractDataTableConfigFromHtml ignora Select2 get_resellers_simple anterio
   assert.ok(typeof scrubbed.action === 'string');
   assert.ok(!scrubbed.action.includes('secret_pw_123'));
   assert.ok(scrubbed.action.includes('data-pass="[REDACTED]"'));
+});
+
+test('RestApiPanelAdapter.renewCustomer (XUI /manager-api): usa UA realista, GET primeiro, preserva username do cliente e ignora 403 de POST WAF', async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ url: string; method: string; ua: string }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+    const headers = new Headers(init?.headers || {});
+    requests.push({ url, method, ua: headers.get('user-agent') || '' });
+
+    if (url.includes('/manager-api') && method === 'POST') {
+      return new Response('<html><body><h1>Forbidden</h1></body></html>', {
+        status: 403,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    }
+
+    if (url.includes('/manager-api') && method === 'GET' && url.includes('action=renew')) {
+      const parsed = new URL(url);
+      assert.equal(parsed.searchParams.get('username'), 'cliente_tv_01');
+      assert.equal(parsed.searchParams.get('id'), '12100159');
+      assert.equal(parsed.searchParams.get('days'), '30');
+      assert.equal(parsed.searchParams.get('api_key'), 'chave_xui_segura');
+      assert.ok(!headers.get('user-agent')?.includes('PainelSync-Adapter'));
+      return new Response(
+        JSON.stringify({
+          success: true,
+          message: 'Linha renovada com sucesso',
+          exp_date: '2027-03-15 23:59:59',
+          credits: 1,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    return new Response(JSON.stringify({ error: 'unknown_action' }), { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const server: ServerRecord = {
+      id: 'srv_xui_write_get',
+      tenantId: 'tnt_test',
+      name: 'P2',
+      type: 'XUI_ONE',
+      url: 'https://93.184.216.34/manager-api',
+      integrationMode: 'REST_API',
+      sandbox: false,
+      creditsTotal: 10,
+      creditsRemaining: 2,
+      status: 'ONLINE',
+      lastSyncAt: null,
+      credentials: {
+        usernameEnc: encryptSecret('revenda_master'),
+        passwordEnc: encryptSecret('senha_master'),
+        apiKeyEnc: encryptSecret('chave_xui_segura'),
+        proxyEnc: '',
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const adapter = getPanelAdapter(server);
+    const res = await adapter.renovarCliente(server, '12100159', 30, 'cliente_tv_01');
+    assert.equal(res.ok, true);
+    assert.equal(res.creditsRemaining, 1);
+    assert.ok(res.newExpiresAt?.startsWith('2027-03-1'));
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, 'GET');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('RestApiPanelAdapter: faz fallback híbrido para /sys/api.php quando /manager-api bloqueia 403 e rejeita HTTP 200 falso-positivo', async () => {
+  const originalFetch = globalThis.fetch;
+  let mode: 'HYBRID_FALLBACK' | 'DECOY_200' = 'HYBRID_FALLBACK';
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+
+    if (mode === 'DECOY_200') {
+      if (url.includes('/manager-api')) {
+        return new Response(
+          JSON.stringify({ result: 'error', message: 'insufficient_credits' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('<html><body><form id="form-1"><input type="password"/></form></body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    }
+
+    if (url.includes('/manager-api')) {
+      return new Response('<h1>Forbidden</h1>', {
+        status: 403,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    }
+
+    if (url === 'https://93.184.216.34/' || url === 'https://93.184.216.34') {
+      return new Response(
+        '<html><body><form id="form-1"></form><script>var hp_token="1790000000.abcdef1234567890abcdef1234567890";</script></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    if (url === 'https://93.184.216.34/sys/api.php' && method === 'POST') {
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Set-Cookie': 'PHPSESSID=sess_hybrid_ok; Path=/',
+        },
+      });
+    }
+
+    if (url === 'https://93.184.216.34/iptv/clients') {
+      return new Response(
+        `<html><body><header><span>Saldo: 9 Créditos</span></header>
+          <script>
+            window._csrf_token = "csrf_hybrid_123";
+            $('#t').DataTable({ ajax: "/sys/api.php?action=get_clients&reseller=1", columns: [{data:"id"},{data:"display_username"},{data:"exp_date"}] });
+          </script></body></html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    if (url.includes('/sys/api.php') && url.includes('action=renew_client_plus')) {
+      assert.ok(url.includes('_csrf_token=csrf_hybrid_123'));
+      return new Response(JSON.stringify({ success: true, result: 'success' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.includes('/sys/api.php') && url.includes('action=get_clients')) {
+      return new Response(
+        JSON.stringify({
+          recordsTotal: 1,
+          data: [{ id: '12100159', display_username: '913678062', exp_date: '05/04/2027 23:59' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    return new Response(JSON.stringify({ success: false }), { status: 404 });
+  }) as typeof fetch;
+
+  const server: ServerRecord = {
+    id: 'srv_hybrid_write_test',
+    tenantId: 'tnt_test',
+    name: 'P2 Híbrido',
+    type: 'XUI_ONE',
+    url: 'https://93.184.216.34/manager-api',
+    integrationMode: 'REST_API',
+    sandbox: false,
+    creditsTotal: 10,
+    creditsRemaining: 2,
+    status: 'ONLINE',
+    lastSyncAt: null,
+    credentials: {
+      usernameEnc: encryptSecret('vonsantos2016'),
+      passwordEnc: encryptSecret('senha123'),
+      apiKeyEnc: encryptSecret('api_key_bloqueada'),
+      proxyEnc: '',
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  try {
+    const adapter = getPanelAdapter(server);
+    const okRes = await adapter.renovarCliente(server, '12100159', 30, '913678062');
+    assert.equal(okRes.ok, true);
+    assert.ok(okRes.message.includes('/sys/api.php'));
+    assert.equal(okRes.creditsRemaining, 9);
+    assert.ok(okRes.newExpiresAt?.startsWith('2027-04-06') || okRes.newExpiresAt?.startsWith('2027-04-05'));
+
+    mode = 'DECOY_200';
+    const failRes = await adapter.renovarCliente(server, '12100159', 30, '913678062');
+    assert.equal(failRes.ok, false);
+    assert.ok(failRes.message.includes('insufficient_credits'));
+  } finally {
+    clearRpaSessionCache('srv_hybrid_write_test');
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('HTTP_LIGHTWEIGHT_RPA: valida dias inválidos (422), renova após CSRF 419 expirado (1 retry) e executa block/delete/quickTest', async () => {
+  const originalFetch = globalThis.fetch;
+  let renewCalls = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+
+    if (url === 'https://93.184.216.34/' || url === 'https://93.184.216.34') {
+      return new Response(
+        '<html><body><form id="form-1"></form><script>var hp_token="1790000000.abcdef1234567890abcdef1234567890";</script></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    if (url === 'https://93.184.216.34/sys/api.php' && method === 'POST') {
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Set-Cookie': 'PHPSESSID=sess_fresh_999; Path=/',
+        },
+      });
+    }
+
+    if (url === 'https://93.184.216.34/iptv/clients') {
+      return new Response(
+        '<html><body><script>window._csrf_token = "csrf_valid_fresh";</script></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    if (url.includes('/sys/api.php') && url.includes('action=renew_client_plus')) {
+      renewCalls += 1;
+      if (renewCalls === 1) {
+        return new Response(JSON.stringify({ message: 'CSRF token mismatch' }), {
+          status: 419,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      assert.ok(url.includes('_csrf_token=csrf_valid_fresh'));
+      return new Response(JSON.stringify({ success: true, exp_date: '2027-06-01 23:59:59' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.includes('/sys/api.php') && url.includes('action=toggle_block_client')) {
+      return new Response(JSON.stringify({ success: true, blocked: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.includes('/sys/api.php') && url.includes('action=delete_client')) {
+      return new Response(JSON.stringify({ success: true, deleted: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url === 'https://93.184.216.34/api/quick-test' && method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          username: 'teste_rapido_88',
+          password: 'pass88',
+          expiresAt: '2027-01-01T04:00:00Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+  }) as typeof fetch;
+
+  const server: ServerRecord = {
+    id: 'srv_rpa_ops_test',
+    tenantId: 'tnt_test',
+    name: 'Painel Web Ops',
+    type: 'XUI_ONE',
+    url: 'https://93.184.216.34',
+    integrationMode: 'WEB_SESSION',
+    sandbox: false,
+    creditsTotal: 20,
+    creditsRemaining: 10,
+    status: 'ONLINE',
+    lastSyncAt: null,
+    sessionCookie: 'PHPSESSID=sess_stale_000; XSRF-TOKEN=csrf_stale_old',
+    credentials: {
+      usernameEnc: encryptSecret('admin'),
+      passwordEnc: encryptSecret('secret'),
+      apiKeyEnc: '',
+      proxyEnc: '',
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  try {
+    const invalidDays = await renewCustomerViaHttp(server, {
+      externalId: '501',
+      username: 'usr501',
+      days: -5,
+    });
+    assert.equal(invalidDays.ok, false);
+    assert.equal(invalidDays.httpStatus, 422);
+    assert.equal(renewCalls, 0);
+
+    const renewedAfter419 = await renewCustomerViaHttp(server, {
+      externalId: '501',
+      username: 'usr501',
+      days: 30,
+    });
+    assert.equal(renewedAfter419.ok, true);
+    assert.equal(renewCalls, 2);
+
+    const adapter = getPanelAdapter(server);
+    const blocked = await adapter.blockCustomer(server, {
+      externalId: '501',
+      username: 'usr501',
+      unblock: false,
+    });
+    assert.equal(blocked.ok, true);
+
+    const deleted = await adapter.excluirCliente(server, '501', 'usr501');
+    assert.equal(deleted.ok, true);
+
+    const quick = await createQuickTestViaHttp(server);
+    assert.equal(quick.ok, true);
+    assert.equal(quick.username, 'teste_rapido_88');
+  } finally {
+    clearRpaSessionCache('srv_rpa_ops_test');
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Rotas Express (/customers/:id/renew, sync, block, delete): External-First preserva vencimento em falhas, bloqueia duplicatas e não desconta créditos em dobro', async () => {
+  const originalFetch = globalThis.fetch;
+  const db = getDb();
+  const suffix = String(Date.now());
+  const tenantId = `tnt_route_write_${suffix}`;
+  const userId = `usr_route_write_${suffix}`;
+  const serverId = `srv_route_write_${suffix}`;
+  const planId = `pln_route_write_${suffix}`;
+  const customerId = `cus_route_write_${suffix}`;
+
+  let panelMode: 'FAIL_500' | 'SUCCESS' = 'FAIL_500';
+  let externalRenewHits = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+
+    if (url.includes('/manager-api') && url.includes('action=renew')) {
+      externalRenewHits += 1;
+      if (panelMode === 'FAIL_500') {
+        return new Response(JSON.stringify({ success: false, message: 'database_error' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          exp_date: '2027-08-01 23:59:59',
+          credits: 4,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url.includes('/manager-api') && url.includes('action=lines')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: '9988',
+            username: 'usr_route_01',
+            exp_date: '2027-08-01 23:59:59',
+            enabled: 1,
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url.includes('/manager-api') && (url.includes('action=block') || url.includes('action=delete'))) {
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+  }) as typeof fetch;
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant Rota Teste',
+    slug: `rota-${suffix}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: new Date().toISOString(),
+  });
+  db.users.push({
+    id: userId,
+    tenantId,
+    name: 'Admin Teste',
+    email: `admin_${suffix}@teste.com`,
+    passwordHash: 'hash',
+    role: 'TENANT_ADMIN',
+    createdAt: new Date().toISOString(),
+  });
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Servidor Rota XUI',
+    type: 'XUI_ONE',
+    url: 'https://93.184.216.34/manager-api',
+    integrationMode: 'REST_API',
+    sandbox: false,
+    creditsTotal: 10,
+    creditsRemaining: 5,
+    status: 'ONLINE',
+    lastSyncAt: null,
+    credentials: {
+      usernameEnc: encryptSecret('rev'),
+      passwordEnc: encryptSecret('pass'),
+      apiKeyEnc: encryptSecret('key_123'),
+      proxyEnc: '',
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Mensal',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: '30D',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  const initialExpiry = '2026-12-10T12:00:00.000Z';
+  db.customers.push({
+    id: customerId,
+    tenantId,
+    serverId,
+    planId,
+    externalId: '9988',
+    name: 'Cliente Rota Teste',
+    whatsapp: '5571988887777',
+    email: 'cli@teste.com',
+    username: 'usr_route_01',
+    passwordEnc: encryptSecret('1234'),
+    status: 'ACTIVE',
+    expiresAt: initialExpiry,
+    notes: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createApiRouter());
+  const httpServer = http.createServer(app);
+  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+
+  try {
+    clearCustomerRenewalGuardsForTests();
+    const port = (httpServer.address() as AddressInfo).port;
+    const token = signAccessToken({
+      id: userId,
+      tenantId,
+      role: 'TENANT_ADMIN',
+      email: `admin_${suffix}@teste.com`,
+    });
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+
+    // 1. Parâmetros inválidos -> HTTP 400 sem acionar painel
+    const badDaysRes = await originalFetch(`http://127.0.0.1:${port}/api/customers/${customerId}/renew`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ days: -10 }),
+    });
+    assert.equal(badDaysRes.status, 400);
+    assert.equal(externalRenewHits, 0);
+
+    // 2. Falha externa -> HTTP 502, vencimento e créditos preservados, syncError=true
+    const failRes = await originalFetch(`http://127.0.0.1:${port}/api/customers/${customerId}/renew`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ days: 30 }),
+    });
+    assert.equal(failRes.status, 502);
+    const cusAfterFail = db.customers.find((c) => c.id === customerId)!;
+    assert.equal(cusAfterFail.expiresAt, initialExpiry);
+    assert.equal(cusAfterFail.syncError, true);
+    assert.equal(db.servers.find((s) => s.id === serverId)!.creditsRemaining, 5);
+
+    // 3. Renovação confirmada -> HTTP 200, vencimento atualizado e créditos = 4
+    panelMode = 'SUCCESS';
+    const hitsBeforeSuccess = externalRenewHits;
+    const okRes = await originalFetch(`http://127.0.0.1:${port}/api/customers/${customerId}/renew`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'Idempotency-Key': 'idem-key-001' },
+      body: JSON.stringify({ days: 30 }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(cusAfterFail.syncError, false);
+    assert.ok(cusAfterFail.expiresAt.startsWith('2027-08-0'));
+    assert.equal(db.servers.find((s) => s.id === serverId)!.creditsRemaining, 4);
+    assert.equal(externalRenewHits, hitsBeforeSuccess + 1);
+
+    // 4. Prevenção de renovação duplicada (Idempotency-Key -> 200 sem bater no painel; sem chave -> 409)
+    const idemRes = await originalFetch(`http://127.0.0.1:${port}/api/customers/${customerId}/renew`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'Idempotency-Key': 'idem-key-001' },
+      body: JSON.stringify({ days: 30 }),
+    });
+    assert.equal(idemRes.status, 200);
+    const idemJson = (await idemRes.json()) as { deduplicated?: boolean };
+    assert.equal(idemJson.deduplicated, true);
+    assert.equal(externalRenewHits, hitsBeforeSuccess + 1);
+
+    const dupRes = await originalFetch(`http://127.0.0.1:${port}/api/customers/${customerId}/renew`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ days: 30 }),
+    });
+    assert.equal(dupRes.status, 409);
+    assert.equal(externalRenewHits, hitsBeforeSuccess + 1);
+
+    // 5. Sincronização posterior, Bloqueio e Exclusão
+    const syncRes = await originalFetch(`http://127.0.0.1:${port}/api/customers/${customerId}/sync`, {
+      method: 'POST',
+      headers: authHeaders,
+    });
+    assert.equal(syncRes.status, 200);
+
+    const blockRes = await originalFetch(`http://127.0.0.1:${port}/api/customers/${customerId}/block`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ unblock: false }),
+    });
+    assert.equal(blockRes.status, 200);
+    assert.equal(cusAfterFail.status, 'BLOCKED');
+
+    const delRes = await originalFetch(`http://127.0.0.1:${port}/api/customers/${customerId}`, {
+      method: 'DELETE',
+      headers: authHeaders,
+    });
+    assert.equal(delRes.status, 200);
+    assert.ok(cusAfterFail.deletedAt);
+  } finally {
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    clearCustomerRenewalGuardsForTests();
+    db.tenants = db.tenants.filter((t) => t.id !== tenantId);
+    db.users = db.users.filter((u) => u.id !== userId);
+    db.servers = db.servers.filter((s) => s.id !== serverId);
+    db.plans = db.plans.filter((p) => p.id !== planId);
+    db.customers = db.customers.filter((c) => c.id !== customerId);
+    db.logs = db.logs.filter((l) => l.tenantId !== tenantId);
+    persistStore();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('reconcilePaidPixAndRenew: usa PanelAdapter unificado e impede renovação dupla em webhooks repetidos', async () => {
+  const originalFetch = globalThis.fetch;
+  const db = getDb();
+  const suffix = String(Date.now());
+  const tenantId = `tnt_pix_adp_${suffix}`;
+  const serverId = `srv_pix_adp_${suffix}`;
+  const planId = `pln_pix_adp_${suffix}`;
+  const customerId = `cus_pix_adp_${suffix}`;
+  const gatewayId = `gtw_pix_adp_${suffix}`;
+  const chargeId = `pix_pix_adp_${suffix}`;
+  const invoiceId = `inv_pix_adp_${suffix}`;
+  const txid = `TXID_${suffix}`;
+
+  let renewHits = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/manager-api') && url.includes('action=renew')) {
+      renewHits += 1;
+      return new Response(
+        JSON.stringify({ success: true, exp_date: '2027-09-01 23:59:59', credits: 7 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+  }) as typeof fetch;
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant Pix',
+    slug: `pix-${suffix}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: new Date().toISOString(),
+  });
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Servidor Pix XUI',
+    type: 'XUI_ONE',
+    url: 'https://93.184.216.34/manager-api',
+    integrationMode: 'REST_API',
+    sandbox: false,
+    creditsTotal: 10,
+    creditsRemaining: 8,
+    status: 'ONLINE',
+    lastSyncAt: null,
+    credentials: {
+      usernameEnc: encryptSecret('rev'),
+      passwordEnc: encryptSecret('pass'),
+      apiKeyEnc: encryptSecret('key_pix'),
+      proxyEnc: '',
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Mensal',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: '30D',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  db.customers.push({
+    id: customerId,
+    tenantId,
+    serverId,
+    planId,
+    externalId: '3322',
+    name: 'Cliente Pix',
+    whatsapp: '',
+    email: '',
+    username: 'cli_pix',
+    passwordEnc: encryptSecret('1234'),
+    status: 'EXPIRING',
+    expiresAt: '2026-12-05T12:00:00Z',
+    notes: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  db.gateways.push({
+    id: gatewayId,
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    label: 'MP',
+    sandbox: false,
+    active: true,
+    apiKeyEnc: encryptSecret('mp'),
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  db.pixCharges.push({
+    id: chargeId,
+    tenantId,
+    gatewayId,
+    provider: 'MERCADO_PAGO',
+    customerId,
+    txid,
+    amountCents: 3500,
+    brCode: '000201',
+    qrCodeDataUrl: 'data:image/png;base64,AA==',
+    status: 'PENDING',
+    sandbox: false,
+    expiresAt: '2027-01-01T00:00:00Z',
+    paidAt: null,
+    createdAt: new Date().toISOString(),
+  });
+  db.invoices.push({
+    id: invoiceId,
+    tenantId,
+    customerId,
+    customerName: 'Cliente Pix',
+    serverId,
+    planId,
+    pixChargeId: chargeId,
+    txid,
+    amountCents: 3500,
+    stage: 'D_ZERO',
+    dueDate: '2026-12-05T12:00:00Z',
+    brCode: '000201',
+    qrCodeDataUrl: 'data:image/png;base64,AA==',
+    dispatchDateKey: '2026-12-02',
+    status: 'PENDING',
+    paidAt: null,
+    whatsappSent: false,
+    remoteRenewed: false,
+    remoteRenewMessage: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+
+  try {
+    const first = await reconcilePaidPixAndRenew({
+      tenantId,
+      provider: 'MERCADO_PAGO',
+      txid,
+      statusRaw: 'PAID',
+      sandboxFallback: false,
+    });
+    assert.equal(first.reconciled, true);
+    assert.equal(first.remoteRenewed, true);
+    assert.equal(renewHits, 1);
+
+    // Mesmo se um webhook duplicado chegar novamente, não deve renovar outra vez no painel externo
+    const inv = db.invoices.find((i) => i.id === invoiceId)!;
+    inv.status = 'PENDING'; // simula estado parcialmente gravado em webhook concorrente
+    const second = await reconcilePaidPixAndRenew({
+      tenantId,
+      provider: 'MERCADO_PAGO',
+      txid,
+      statusRaw: 'PAID',
+      sandboxFallback: false,
+    });
+    assert.equal(second.remoteRenewed, true);
+    assert.equal(renewHits, 1);
+  } finally {
+    db.tenants = db.tenants.filter((t) => t.id !== tenantId);
+    db.servers = db.servers.filter((s) => s.id !== serverId);
+    db.plans = db.plans.filter((p) => p.id !== planId);
+    db.customers = db.customers.filter((c) => c.id !== customerId);
+    db.gateways = db.gateways.filter((g) => g.id !== gatewayId);
+    db.pixCharges = db.pixCharges.filter((p) => p.id !== chargeId);
+    db.invoices = db.invoices.filter((i) => i.id !== invoiceId);
+    db.logs = db.logs.filter((l) => l.tenantId !== tenantId);
+    persistStore();
+    globalThis.fetch = originalFetch;
+  }
 });
 
 

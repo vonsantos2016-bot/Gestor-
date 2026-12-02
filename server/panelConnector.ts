@@ -11,7 +11,7 @@
 import crypto from 'node:crypto';
 import * as cheerio from 'cheerio';
 import { CookieJar } from 'tough-cookie';
-import { enqueuePanelOperation } from './adapters/rpaHttp.ts';
+import { enqueuePanelOperation, interpretWritePanelResponse } from './adapters/rpaHttp.ts';
 import { decryptSecret } from './crypto.ts';
 import {
   extractCreditsFromHtml,
@@ -1196,6 +1196,7 @@ export class PanelConnectorService {
         ]),
       );
 
+      let lastFailure: { httpStatus: number | null; message: string } | null = null;
       for (const renewUrl of candidateUrls) {
         const step = await this.requestWithSession(server, renewUrl, {
           method: 'POST',
@@ -1208,18 +1209,41 @@ export class PanelConnectorService {
             planId: resolvedPlanExternalId,
           }),
         });
-        if (step.response.ok) {
-          const newExp = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+        const interpreted = interpretWritePanelResponse(
+          step.response.status,
+          step.response.headers,
+          step.bodyText,
+          false,
+        );
+        if (interpreted.ok) {
+          const newExp =
+            interpreted.newExpiresAt ||
+            new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
           return {
             ok: true,
-            httpStatus: step.response.status,
+            httpStatus: interpreted.httpStatus,
             actionUsed: renewUrl,
             message: `Cliente ${username} renovado com sucesso por +${days} dias.`,
             newExpiresAt: newExp,
+            creditsRemaining: interpreted.creditsRemaining,
           };
         }
+        if (interpreted.isRateLimited || interpreted.isBusinessError) {
+          return {
+            ok: false,
+            httpStatus: interpreted.httpStatus,
+            message: interpreted.message,
+          };
+        }
+        if (!interpreted.isHtmlDecoy && step.response.status !== 404) {
+          lastFailure = { httpStatus: interpreted.httpStatus, message: interpreted.message };
+        }
       }
-      return { ok: false, httpStatus: 502, message: 'O painel externo recusou a renovação deste cliente.' };
+      return {
+        ok: false,
+        httpStatus: lastFailure?.httpStatus ?? 502,
+        message: lastFailure?.message || 'O painel externo recusou a renovação deste cliente.',
+      };
     } catch (err) {
       return { ok: false, httpStatus: null, message: this.toFriendlyError(err) };
     }
@@ -1263,10 +1287,16 @@ export class PanelConnectorService {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username, externalId, unblock }),
         });
-        if (step.response.ok) {
+        const interpreted = interpretWritePanelResponse(
+          step.response.status,
+          step.response.headers,
+          step.bodyText,
+          false,
+        );
+        if (interpreted.ok) {
           return {
             ok: true,
-            httpStatus: step.response.status,
+            httpStatus: interpreted.httpStatus,
             message: unblock
               ? `Cliente ${username} desbloqueado com sucesso.`
               : `Cliente ${username} bloqueado com sucesso.`,
@@ -1306,10 +1336,16 @@ export class PanelConnectorService {
     try {
       for (const deleteUrl of candidateDeleteUrls) {
         const step = await this.requestWithSession(server, deleteUrl, { method: 'DELETE' });
-        if (step.response.ok) {
+        const interpreted = interpretWritePanelResponse(
+          step.response.status,
+          step.response.headers,
+          step.bodyText,
+          false,
+        );
+        if (interpreted.ok) {
           return {
             ok: true,
-            httpStatus: step.response.status,
+            httpStatus: interpreted.httpStatus,
             message: `Cliente ${username} excluído no painel externo.`,
           };
         }
@@ -1355,19 +1391,19 @@ export class PanelConnectorService {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ durationHours: 4, username: testUser, password: testPass }),
         });
-        if (step.response.ok) {
-          let json: Record<string, unknown> = {};
-          try {
-            json = JSON.parse(step.bodyText) as Record<string, unknown>;
-          } catch {
-            json = {};
-          }
+        const interpreted = interpretWritePanelResponse(
+          step.response.status,
+          step.response.headers,
+          step.bodyText,
+          false,
+        );
+        if (interpreted.ok) {
           return {
             ok: true,
-            httpStatus: step.response.status,
-            username: typeof json.username === 'string' ? json.username : testUser,
-            password: typeof json.password === 'string' ? json.password : testPass,
-            newExpiresAt: typeof json.expiresAt === 'string' ? json.expiresAt : expiresAt,
+            httpStatus: interpreted.httpStatus,
+            username: interpreted.username || testUser,
+            password: interpreted.password || testPass,
+            newExpiresAt: interpreted.newExpiresAt || expiresAt,
             message: 'Usuário de teste gerado com sucesso no painel externo.',
           };
         }

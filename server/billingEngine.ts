@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { renewRealCustomer } from './panelConnector.ts';
 import { PIX_PROVIDER_META } from './pix.ts';
 import { decryptSecret } from './crypto.ts';
 import { getExternalPanelAdapter } from './adapters/PanelAdapter.ts';
@@ -27,6 +26,8 @@ import {
   formatRenewalReceiptMessage,
   sendWhatsappText,
 } from './whatsapp.ts';
+
+const reconcilingPixChargeLocks = new Set<string>();
 
 const BRT_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Sao_Paulo',
@@ -207,11 +208,25 @@ export async function reconcilePaidPixAndRenew(params: {
         (inv.txid === charge!.txid || inv.pixChargeId === charge!.id),
     ) || null;
 
+  if (reconcilingPixChargeLocks.has(charge.id)) {
+    return {
+      matched: true,
+      reconciled: false,
+      charge,
+      invoice,
+      renewedCustomerName: null,
+      remoteRenewed: invoice?.remoteRenewed ?? false,
+      whatsappReceiptSent: false,
+    };
+  }
+
   let renewedCustomerName: string | null = null;
   let remoteRenewed = invoice?.remoteRenewed ?? false;
   let whatsappReceiptSent = false;
 
   if (isPaid && (charge.status !== 'PAID' || invoice?.status !== 'PAID')) {
+    reconcilingPixChargeLocks.add(charge.id);
+    try {
     const nowIso = new Date().toISOString();
     charge.status = 'PAID';
     charge.paidAt = charge.paidAt || nowIso;
@@ -341,13 +356,18 @@ export async function reconcilePaidPixAndRenew(params: {
       const days = plan?.durationDays || 30;
       let externalExpiresAt: string | undefined;
 
-      if (server && !server.sandbox) {
+      const alreadyRemotelyRenewed = Boolean(invoice?.remoteRenewed);
+
+      if (alreadyRemotelyRenewed) {
+        remoteRenewed = true;
+      } else if (server && !server.sandbox) {
         try {
-          const remoteResult = await renewRealCustomer(
+          const adapter = getExternalPanelAdapter(server);
+          const remoteResult = await adapter.renovarCliente(
             server,
-            customer.username,
-            days,
             customer.externalId,
+            days,
+            customer.username,
           );
           if (remoteResult.ok) {
             remoteRenewed = true;
@@ -403,7 +423,7 @@ export async function reconcilePaidPixAndRenew(params: {
         }
       }
 
-      if (remoteRenewed) {
+      if (remoteRenewed && !alreadyRemotelyRenewed) {
         const baseTime = Math.max(Date.now(), new Date(customer.expiresAt).getTime());
         customer.expiresAt =
           externalExpiresAt || new Date(baseTime + days * 24 * 60 * 60 * 1000).toISOString();
@@ -460,6 +480,9 @@ export async function reconcilePaidPixAndRenew(params: {
     }
 
     persistStore();
+    } finally {
+      reconcilingPixChargeLocks.delete(charge.id);
+    }
   }
 
   addIntegrationLog({

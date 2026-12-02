@@ -20,6 +20,7 @@ import {
   extractCreditsFromJson,
   getByDotPath,
   parseCustomersWithMapping,
+  parseFlexibleExpiry,
   parseHtmlCustomers,
   parseHtmlPlans,
   parsePlans,
@@ -2316,11 +2317,601 @@ export async function inspectPanelWithHttp(
 
 export const inspectPanelWithStealthBrowser = inspectPanelWithHttp;
 
+interface ExtractedWriteEndpoint {
+  url: string;
+  method: 'GET' | 'POST';
+  action?: string;
+  idParam?: string;
+  durationParam?: string;
+}
+
+interface ExtractedWriteConfig {
+  renew?: ExtractedWriteEndpoint;
+  block?: ExtractedWriteEndpoint;
+  delete?: ExtractedWriteEndpoint;
+}
+
+interface InterpretedWriteResponse {
+  ok: boolean;
+  httpStatus: number;
+  message: string;
+  newExpiresAt?: string;
+  creditsRemaining?: number;
+  username?: string;
+  password?: string;
+  isAuthError: boolean;
+  isRateLimited: boolean;
+  isActionUnknown: boolean;
+  isBusinessError: boolean;
+  isHtmlDecoy: boolean;
+}
+
+function extractMessageFromWriteJson(json: unknown): string | null {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return null;
+  const obj = json as Record<string, unknown>;
+  for (const key of ['message', 'msg', 'error', 'erro', 'detail', 'reason']) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  }
+  return null;
+}
+
+export function interpretWritePanelResponse(
+  status: number,
+  headers: Headers,
+  bodyText: string,
+  strictConfirm = true,
+): InterpretedWriteResponse {
+  const ct = (headers.get('content-type') || '').toLowerCase();
+  const trimmed = String(bodyText || '').trim();
+  const lower = trimmed.toLowerCase();
+
+  if (status === 429) {
+    return {
+      ok: false,
+      httpStatus: 429,
+      message: 'HTTP 429: Painel externo limitou temporariamente as requisições.',
+      isAuthError: false,
+      isRateLimited: true,
+      isActionUnknown: false,
+      isBusinessError: false,
+      isHtmlDecoy: false,
+    };
+  }
+
+  if (isCloudflareChallengeBody(status, headers, bodyText)) {
+    return {
+      ok: false,
+      httpStatus: status || 403,
+      message: 'Bloqueio de IP / WAF (Cloudflare) no painel externo.',
+      isAuthError: true,
+      isRateLimited: false,
+      isActionUnknown: false,
+      isBusinessError: false,
+      isHtmlDecoy: true,
+    };
+  }
+
+  if (status === 401 || status === 403 || status === 419 || isLoginHtml(bodyText)) {
+    const json = tryParseJson(bodyText) as Record<string, unknown> | null;
+    const errCode = typeof json?.error === 'string' ? json.error : '';
+    const msg = extractMessageFromWriteJson(json) || `HTTP ${status || 401}: Sessão/CSRF expirado ou acesso negado.`;
+    return {
+      ok: false,
+      httpStatus: status === 200 ? 401 : status || 401,
+      message: msg,
+      isAuthError: true,
+      isRateLimited: false,
+      isActionUnknown: errCode === 'invalid_action' || errCode === 'unknown_action',
+      isBusinessError: false,
+      isHtmlDecoy: isLoginHtml(bodyText),
+    };
+  }
+
+  const isHtml =
+    ct.includes('text/html') ||
+    lower.startsWith('<!doctype') ||
+    lower.startsWith('<html') ||
+    lower.includes('<h1>forbidden</h1>');
+
+  if (isHtml) {
+    return {
+      ok: false,
+      httpStatus: status,
+      message: `Painel retornou página HTML inesperada (HTTP ${status}) em vez de confirmação da operação.`,
+      isAuthError: false,
+      isRateLimited: false,
+      isActionUnknown: status === 404,
+      isBusinessError: false,
+      isHtmlDecoy: true,
+    };
+  }
+
+  const json = tryParseJson(bodyText);
+  if (json && typeof json === 'object' && !Array.isArray(json)) {
+    const obj = json as Record<string, unknown>;
+    const errCode = typeof obj.error === 'string' ? obj.error.trim().toLowerCase() : '';
+    const msgText = extractMessageFromWriteJson(obj);
+    const msgLower = (msgText || '').toLowerCase();
+
+    const isActionUnknown =
+      errCode === 'invalid_action' ||
+      errCode === 'unknown_action' ||
+      errCode === 'action_not_found' ||
+      msgLower.includes('invalid_action') ||
+      msgLower.includes('unknown_action') ||
+      msgLower.includes('action not found') ||
+      msgLower.includes('ação desconhecida');
+
+    const hasExplicitFailure =
+      obj.success === false ||
+      obj.ok === false ||
+      obj.status === false ||
+      obj.status === 0 ||
+      String(obj.status || '').toLowerCase() === 'error' ||
+      String(obj.result || '').toLowerCase() === 'error' ||
+      obj.result === false ||
+      obj.error === true ||
+      Boolean(errCode) ||
+      (typeof obj.erro === 'string' && obj.erro.trim().length > 0);
+
+    if (status < 200 || status >= 300 || hasExplicitFailure) {
+      const isAuthErrCode =
+        errCode === 'missing_key' ||
+        errCode === 'invalid_key' ||
+        errCode === 'unauthorized' ||
+        msgLower.includes('csrf') ||
+        msgLower.includes('sessão expirada') ||
+        msgLower.includes('session expired');
+      return {
+        ok: false,
+        httpStatus: status,
+        message: msgText || `Painel recusou a operação (HTTP ${status}).`,
+        isAuthError: isAuthErrCode,
+        isRateLimited: false,
+        isActionUnknown,
+        isBusinessError: !isAuthErrCode && !isActionUnknown && status >= 200 && status < 500,
+        isHtmlDecoy: false,
+      };
+    }
+
+    const dataSub =
+      obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+        ? (obj.data as Record<string, unknown>)
+        : undefined;
+    const rawExp =
+      obj.new_exp_date ??
+      obj.exp_date ??
+      obj.expires_at ??
+      obj.expiresAt ??
+      obj.vencimento ??
+      dataSub?.exp_date ??
+      dataSub?.expires_at ??
+      dataSub?.expiresAt;
+    const newExpiresAt = rawExp ? parseFlexibleExpiry(rawExp) : undefined;
+    const creditsRemaining = extractCreditsFromJson(obj);
+
+    const hasExplicitPositive =
+      obj.success === true ||
+      obj.ok === true ||
+      obj.status === true ||
+      obj.status === 1 ||
+      String(obj.status || '').toLowerCase() === 'success' ||
+      String(obj.result || '').toLowerCase() === 'success' ||
+      String(obj.result || '').toLowerCase() === 'ok' ||
+      obj.renewed === true ||
+      obj.blocked === true ||
+      obj.unblocked === true ||
+      obj.deleted === true ||
+      Boolean(newExpiresAt) ||
+      Boolean(obj.username && obj.password) ||
+      /sucesso|renovad|renewed|extended|bloquead|desbloquead|excluid|success/i.test(msgLower);
+
+    if (strictConfirm && !hasExplicitPositive) {
+      return {
+        ok: false,
+        httpStatus: status,
+        message: msgText || 'Resposta JSON do painel não confirmou explicitamente a conclusão da operação.',
+        isAuthError: false,
+        isRateLimited: false,
+        isActionUnknown: false,
+        isBusinessError: false,
+        isHtmlDecoy: false,
+      };
+    }
+
+    return {
+      ok: true,
+      httpStatus: status,
+      message: msgText || `Operação confirmada pelo painel (HTTP ${status}).`,
+      newExpiresAt,
+      creditsRemaining,
+      username: typeof obj.username === 'string' ? obj.username : typeof dataSub?.username === 'string' ? dataSub.username : undefined,
+      password: typeof obj.password === 'string' ? obj.password : typeof dataSub?.password === 'string' ? dataSub.password : undefined,
+      isAuthError: false,
+      isRateLimited: false,
+      isActionUnknown: false,
+      isBusinessError: false,
+      isHtmlDecoy: false,
+    };
+  }
+
+  // Resposta texto não JSON (ex: "ok", "success")
+  if (status >= 200 && status < 300) {
+    if (!strictConfirm || /^(ok|success|true|1|renovado)$/i.test(trimmed)) {
+      return {
+        ok: true,
+        httpStatus: status,
+        message: trimmed || `HTTP ${status}`,
+        isAuthError: false,
+        isRateLimited: false,
+        isActionUnknown: false,
+        isBusinessError: false,
+        isHtmlDecoy: false,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    httpStatus: status,
+    message: trimmed.slice(0, 200) || `HTTP ${status}: Resposta inválida do painel externo.`,
+    isAuthError: false,
+    isRateLimited: false,
+    isActionUnknown: status === 404 || status === 405,
+    isBusinessError: false,
+    isHtmlDecoy: false,
+  };
+}
+
+export function extractPanelWriteConfigFromHtml(
+  html: string,
+  pageUrl: string,
+): ExtractedWriteConfig {
+  const result: ExtractedWriteConfig = {};
+  if (!html || typeof html !== 'string') return result;
+
+  let scriptTexts = '';
+  try {
+    const $ = cheerio.load(html);
+    $('script').each((_, el) => {
+      const t = $(el).html();
+      if (t) scriptTexts += `\n${t}`;
+    });
+  } catch {
+    scriptTexts = html;
+  }
+  if (!scriptTexts) scriptTexts = html;
+
+  const findAjaxNearSelector = (
+    selectorHint: RegExp,
+    actionHint: RegExp,
+  ): ExtractedWriteEndpoint | undefined => {
+    const actionMatch = scriptTexts.match(actionHint);
+    const sliceStart =
+      actionMatch?.index !== undefined
+        ? Math.max(0, actionMatch.index - 500)
+        : (() => {
+            const selMatch = scriptTexts.match(selectorHint);
+            return selMatch?.index !== undefined ? Math.max(0, selMatch.index - 100) : -1;
+          })();
+    if (sliceStart < 0) return undefined;
+
+    const snippet = scriptTexts.slice(sliceStart, sliceStart + 1800);
+    const urlMatch = snippet.match(/\burl\s*:\s*["'`]([^"'`]+)["'`]/i);
+    const typeMatch = snippet.match(/\b(?:type|method)\s*:\s*["'](GET|POST)["']/i);
+    const actMatch = snippet.match(/\baction\s*[:=]\s*["']([^"']+)["']/i);
+    if (!urlMatch?.[1] && !actMatch?.[1]) return undefined;
+
+    try {
+      const resolvedUrl = urlMatch?.[1]
+        ? new URL(urlMatch[1].trim(), pageUrl).toString()
+        : new URL('/sys/api.php', pageUrl).toString();
+      const idParamMatch = snippet.match(/\b(client_id|user_id|line_id|id)\s*:/i);
+      const durParamMatch = snippet.match(/\b(months|meses|days|dias)\s*:/i);
+      return {
+        url: resolvedUrl,
+        method: typeMatch?.[1]?.toUpperCase() === 'POST' ? 'POST' : 'GET',
+        action: actMatch?.[1]?.trim(),
+        idParam: idParamMatch?.[1],
+        durationParam: durParamMatch?.[1],
+      };
+    } catch {
+      return undefined;
+    }
+  };
+
+  result.renew = findAjaxNearSelector(
+    /\.btrenewplus|\.btrenew\b/i,
+    /action\s*[:=]\s*["'](renew_client_plus|renew_client|extend_client)["']/i,
+  );
+  result.block = findAjaxNearSelector(
+    /\.btblock\b/i,
+    /action\s*[:=]\s*["'](toggle_block_client|block_client|toggle_block)["']/i,
+  );
+  result.delete = findAjaxNearSelector(
+    /\.btdelete|\.btremove/i,
+    /action\s*[:=]\s*["'](delete_client|remove_client)["']/i,
+  );
+
+  return result;
+}
+
+async function ensureAuthenticatedClientsSession(params: {
+  server: ServerRecord;
+  baseUrl: string;
+  clientsPath: string;
+  loginEntryUrl: string;
+  session: HttpSessionState;
+  forceFetchClients?: boolean;
+}): Promise<{
+  ok: boolean;
+  httpStatus: number | null;
+  authError?: string;
+  clientsHtml: string;
+  clientsFinalUrl: string;
+  writeConfig: ExtractedWriteConfig;
+}> {
+  const { server, baseUrl, clientsPath, loginEntryUrl, session, forceFetchClients } = params;
+  const clientsTargetUrl = resolveCandidateEndpoint(baseUrl, clientsPath);
+
+  if (!session.bearerToken && !server.sessionCookie) {
+    const auth = await authenticateHttpRpa({
+      server,
+      baseUrl,
+      loginEntryUrl,
+      session,
+      probedDetails: [],
+      probedUrlSet: new Set<string>(),
+      capturedJsonPayloads: [],
+      htmlSnapshots: [],
+    });
+    if (!auth.ok) {
+      return {
+        ok: false,
+        httpStatus: auth.httpStatus ?? 401,
+        authError: auth.authError || 'Falha na autenticação HTTP no painel externo.',
+        clientsHtml: '',
+        clientsFinalUrl: clientsTargetUrl,
+        writeConfig: {},
+      };
+    }
+  }
+
+  let clientsHtml = '';
+  let clientsFinalUrl = clientsTargetUrl;
+  let lastStatus: number | null = 200;
+
+  if (forceFetchClients || !session.csrfToken) {
+    try {
+      let page = await fetchHttpWithSession(
+        clientsTargetUrl,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'text/html,application/json,*/*;q=0.8',
+            Referer: baseUrl,
+          },
+        },
+        session,
+        3,
+        server,
+      );
+      lastStatus = page.response.status;
+      if (page.response.status === 401 || page.response.status === 403 || isLoginHtml(page.bodyText)) {
+        server.sessionCookie = undefined;
+        const freshSession = await createHttpSessionState(server, baseUrl);
+        const reAuth = await authenticateHttpRpa({
+          server,
+          baseUrl,
+          loginEntryUrl,
+          session: freshSession,
+          probedDetails: [],
+          probedUrlSet: new Set<string>(),
+          capturedJsonPayloads: [],
+          htmlSnapshots: [],
+        });
+        if (!reAuth.ok) {
+          return {
+            ok: false,
+            httpStatus: reAuth.httpStatus ?? 401,
+            authError: reAuth.authError || 'Sessão expirada e falha ao reautenticar no painel externo.',
+            clientsHtml: '',
+            clientsFinalUrl: clientsTargetUrl,
+            writeConfig: {},
+          };
+        }
+        session.jar = freshSession.jar;
+        session.bearerToken = freshSession.bearerToken;
+        if (freshSession.csrfToken) session.csrfToken = freshSession.csrfToken;
+        page = await fetchHttpWithSession(
+          clientsTargetUrl,
+          {
+            method: 'GET',
+            headers: {
+              Accept: 'text/html,application/json,*/*;q=0.8',
+              Referer: baseUrl,
+            },
+          },
+          session,
+          3,
+          server,
+        );
+        lastStatus = page.response.status;
+      }
+
+      if (page.response.status === 401 || page.response.status === 403 || isLoginHtml(page.bodyText)) {
+        return {
+          ok: false,
+          httpStatus: page.response.status === 200 ? 401 : page.response.status,
+          authError: `Sessão não autorizada (HTTP ${page.response.status}) ao acessar ${clientsPath}.`,
+          clientsHtml: page.bodyText,
+          clientsFinalUrl: page.finalUrl,
+          writeConfig: {},
+        };
+      }
+
+      clientsHtml = page.bodyText || '';
+      clientsFinalUrl = page.finalUrl;
+      const freshCsrf = extractCsrfTokenFromHtml(clientsHtml);
+      if (freshCsrf) session.csrfToken = freshCsrf;
+    } catch (err) {
+      return {
+        ok: false,
+        httpStatus: lastStatus,
+        authError: err instanceof Error ? err.message : 'Erro de rede ao validar sessão no painel externo.',
+        clientsHtml: '',
+        clientsFinalUrl: clientsTargetUrl,
+        writeConfig: {},
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    httpStatus: lastStatus,
+    clientsHtml,
+    clientsFinalUrl,
+    writeConfig: clientsHtml ? extractPanelWriteConfigFromHtml(clientsHtml, clientsFinalUrl) : {},
+  };
+}
+
+async function lookupCustomerInPanelSession(params: {
+  server: ServerRecord;
+  baseUrl: string;
+  clientsPath: string;
+  clientsHtml: string;
+  clientsFinalUrl: string;
+  session: HttpSessionState;
+  externalId?: string | null;
+  username: string;
+}): Promise<{ customer?: ParsedExternalCustomer; creditsRemaining?: number }> {
+  const { server, baseUrl, clientsPath, clientsHtml, clientsFinalUrl, session, externalId, username } = params;
+  const targetUser = username.trim().toLowerCase();
+  const targetId = externalId ? String(externalId).trim() : '';
+
+  const matchRow = (list: ParsedExternalCustomer[]): ParsedExternalCustomer | undefined =>
+    list.find(
+      (c) =>
+        (targetId && c.externalId === targetId) ||
+        (targetUser && c.username.toLowerCase() === targetUser),
+    );
+
+  // 1. Tentar via DataTables XHR (se presente em clientsHtml)
+  const dtConfig = clientsHtml ? extractDataTableConfigFromHtml(clientsHtml, clientsFinalUrl) : null;
+  if (dtConfig) {
+    try {
+      const dtParams = buildDataTableParams(dtConfig, 1, 0, Math.min(dtConfig.pageLength, 50), session.csrfToken);
+      if (targetUser || targetId) {
+        dtParams.set('search[value]', targetUser || targetId);
+      }
+      let reqUrl = dtConfig.ajaxUrl;
+      const init: RequestInit = {
+        method: dtConfig.method,
+        headers: {
+          Accept: 'application/json, text/javascript, */*; q=0.01',
+          'X-Requested-With': 'XMLHttpRequest',
+          Referer: clientsFinalUrl,
+        },
+      };
+      if (dtConfig.method === 'GET') {
+        const u = new URL(dtConfig.ajaxUrl);
+        dtParams.forEach((v, k) => u.searchParams.set(k, v));
+        reqUrl = u.toString();
+      } else {
+        (init.headers as Record<string, string>)['Content-Type'] =
+          'application/x-www-form-urlencoded; charset=UTF-8';
+        init.body = dtParams.toString();
+      }
+      const step = await fetchHttpWithSession(reqUrl, init, session, 3, server);
+      const json = tryParseJson(step.bodyText);
+      if (step.response.ok && json) {
+        const parsed = parseCustomersWithMapping(json, server.fieldMapping).customers;
+        const found = matchRow(parsed);
+        if (found) {
+          return {
+            customer: found,
+            creditsRemaining: extractCreditsFromJson(json) ?? (clientsHtml ? extractCreditsFromHtml(clientsHtml) : undefined),
+          };
+        }
+      }
+    } catch {
+      // fallback below
+    }
+  }
+
+  // 2. Fallback HTML direto ou endpoints REST derivados
+  if (clientsHtml) {
+    const htmlParsed = parseHtmlCustomers(clientsHtml).customers;
+    const foundHtml = matchRow(htmlParsed);
+    if (foundHtml) {
+      return {
+        customer: foundHtml,
+        creditsRemaining: extractCreditsFromHtml(clientsHtml),
+      };
+    }
+  }
+
+  for (const clientUrl of deriveInternalRouteApiCandidates(baseUrl, clientsPath)) {
+    try {
+      const step = await fetchHttpWithSession(clientUrl, { method: 'GET' }, session, 3, server);
+      if (!step.response.ok) continue;
+      const json = tryParseJson(step.bodyText);
+      const list =
+        json !== null
+          ? parseCustomersWithMapping(json, server.fieldMapping).customers
+          : parseHtmlCustomers(step.bodyText).customers;
+      const found = matchRow(list);
+      if (found) {
+        return {
+          customer: found,
+          creditsRemaining: json !== null ? extractCreditsFromJson(json) : extractCreditsFromHtml(step.bodyText),
+        };
+      }
+    } catch {
+      // continue
+    }
+  }
+
+  return {};
+}
+
+async function persistHttpSessionState(
+  server: ServerRecord,
+  session: HttpSessionState,
+  baseUrl: string,
+): Promise<void> {
+  const serializedCookies = await session.jar.getCookieString(baseUrl);
+  if (session.bearerToken) {
+    server.sessionCookie = `Bearer ${session.bearerToken}`;
+  } else if (serializedCookies) {
+    server.sessionCookie = serializedCookies;
+  }
+  persistStore();
+}
+
 export async function renewCustomerViaHttp(
   server: ServerRecord,
   params: { externalId?: string | null; username: string; days: number },
-): Promise<{ ok: boolean; httpStatus: number | null; actionUsed?: string; message: string; newExpiresAt?: string }> {
+): Promise<{
+  ok: boolean;
+  httpStatus: number | null;
+  actionUsed?: string;
+  message: string;
+  newExpiresAt?: string;
+  creditsRemaining?: number;
+}> {
   return enqueuePanelOperation(async () => {
+    if (!Number.isFinite(params.days) || params.days < 1 || params.days > 3650) {
+      return {
+        ok: false,
+        httpStatus: 422,
+        message: 'Quantidade de dias inválida para renovação (permitido entre 1 e 3650 dias).',
+      };
+    }
+
     const cleanBaseUrl = String(server.url || '').trim().replace(/\/$/, '');
     const ssrf = await validatePublicHttpsUrl(cleanBaseUrl);
     if (!ssrf.valid || !ssrf.normalizedUrl) {
@@ -2345,58 +2936,48 @@ export async function renewCustomerViaHttp(
     const capturedJsonPayloads: CapturedJsonEntry[] = [];
     const htmlSnapshots: string[] = [];
 
-    const hasExistingSession = Boolean(session.bearerToken || server.sessionCookie);
-    if (!hasExistingSession) {
-      const auth = await authenticateHttpRpa({
-        server,
-        baseUrl,
-        loginEntryUrl,
-        session,
-        probedDetails,
-        probedUrlSet,
-        capturedJsonPayloads,
-        htmlSnapshots,
-      });
-      if (!auth.ok) {
-        return {
-          ok: false,
-          httpStatus: auth.httpStatus ?? 401,
-          message: auth.authError || 'Falha na autenticação HTTP para renovação.',
-        };
-      }
+    const authSession = await ensureAuthenticatedClientsSession({
+      server,
+      baseUrl,
+      clientsPath,
+      loginEntryUrl,
+      session,
+      forceFetchClients: false,
+    });
+    if (!authSession.ok) {
+      return {
+        ok: false,
+        httpStatus: authSession.httpStatus ?? 401,
+        message: authSession.authError || 'Falha na autenticação HTTP para renovação.',
+      };
     }
+
+    let clientsHtml = authSession.clientsHtml;
+    let clientsFinalUrl = authSession.clientsFinalUrl;
+    let writeConfig = authSession.writeConfig;
 
     let resolvedExternalId = params.externalId ? String(params.externalId).trim() : '';
     let resolvedPlanExternalId: string | undefined;
 
     if (!resolvedExternalId && params.username) {
-      for (const clientUrl of deriveInternalRouteApiCandidates(baseUrl, clientsPath)) {
-        try {
-          const step = await fetchHttpWithSession(clientUrl, { method: 'GET' }, session);
-          if (!step.response.ok) continue;
-          const json = tryParseJson(step.bodyText);
-          const list =
-            json !== null
-              ? parseCustomersWithMapping(json, server.fieldMapping).customers
-              : parseHtmlCustomers(step.bodyText).customers;
-          const matched = list.find(
-            (c) => c.username.toLowerCase() === params.username.trim().toLowerCase(),
-          );
-          if (matched) {
-            if (matched.externalId) resolvedExternalId = matched.externalId;
-            if (matched.planExternalId) resolvedPlanExternalId = matched.planExternalId;
-            break;
-          }
-        } catch {
-          // continue
-        }
-      }
+      const lookup = await lookupCustomerInPanelSession({
+        server,
+        baseUrl,
+        clientsPath,
+        clientsHtml,
+        clientsFinalUrl,
+        session,
+        externalId: params.externalId,
+        username: params.username,
+      });
+      if (lookup.customer?.externalId) resolvedExternalId = lookup.customer.externalId;
+      if (lookup.customer?.planExternalId) resolvedPlanExternalId = lookup.customer.planExternalId;
     }
 
     if (server.configPath || !resolvedPlanExternalId) {
       for (const cfgUrl of deriveInternalRouteApiCandidates(baseUrl, configPath)) {
         try {
-          const step = await fetchHttpWithSession(cfgUrl, { method: 'GET' }, session);
+          const step = await fetchHttpWithSession(cfgUrl, { method: 'GET' }, session, 3, server);
           if (!step.response.ok) continue;
           const json = tryParseJson(step.bodyText);
           if (json !== null) {
@@ -2416,65 +2997,312 @@ export async function renewCustomerViaHttp(
     const idOrUser = encodeURIComponent(resolvedExternalId || params.username);
     const months = Math.max(1, Math.round(params.days / 30));
 
-    // Tentar obter _csrf_token da página de clientes caso o painel use /sys/api.php
-    if (!session.csrfToken && resolvedExternalId) {
+    const refreshSessionAndCsrfOnce = async (): Promise<boolean> => {
+      server.sessionCookie = undefined;
+      const freshSession = await createHttpSessionState(server, baseUrl);
+      const reAuth = await authenticateHttpRpa({
+        server,
+        baseUrl,
+        loginEntryUrl,
+        session: freshSession,
+        probedDetails,
+        probedUrlSet,
+        capturedJsonPayloads,
+        htmlSnapshots,
+      });
+      if (!reAuth.ok) return false;
+      session.jar = freshSession.jar;
+      session.bearerToken = freshSession.bearerToken;
+      if (freshSession.csrfToken) session.csrfToken = freshSession.csrfToken;
+      const refreshedClients = await ensureAuthenticatedClientsSession({
+        server,
+        baseUrl,
+        clientsPath,
+        loginEntryUrl,
+        session,
+        forceFetchClients: true,
+      });
+      if (refreshedClients.clientsHtml) {
+        clientsHtml = refreshedClients.clientsHtml;
+        clientsFinalUrl = refreshedClients.clientsFinalUrl;
+        writeConfig = refreshedClients.writeConfig;
+      }
+      return refreshedClients.ok;
+    };
+
+    const verifyPostRenewExpiry = async (
+      initialExpiry?: string,
+      initialCredits?: number,
+    ): Promise<{ expiresAt?: string; creditsRemaining?: number }> => {
+      if (initialExpiry && initialCredits !== undefined) {
+        return { expiresAt: initialExpiry, creditsRemaining: initialCredits };
+      }
       try {
-        let clientsPage = await fetchHttpWithSession(
-          resolveCandidateEndpoint(baseUrl, clientsPath),
-          { method: 'GET', headers: { Accept: 'text/html,*/*;q=0.8' } },
-          session,
-          3,
+        const refreshed = await lookupCustomerInPanelSession({
           server,
-        );
-        if (clientsPage.response.status === 401 || clientsPage.response.status === 403 || isLoginHtml(clientsPage.bodyText)) {
-          server.sessionCookie = undefined;
-          const freshSession = await createHttpSessionState(server, baseUrl);
-          const reAuth = await authenticateHttpRpa({
-            server,
-            baseUrl,
-            loginEntryUrl,
-            session: freshSession,
-            probedDetails,
-            probedUrlSet,
-            capturedJsonPayloads,
-            htmlSnapshots,
-          });
-          if (reAuth.ok) {
-            session.jar = freshSession.jar;
-            session.bearerToken = freshSession.bearerToken;
-            if (freshSession.csrfToken) session.csrfToken = freshSession.csrfToken;
-            clientsPage = await fetchHttpWithSession(
-              resolveCandidateEndpoint(baseUrl, clientsPath),
-              { method: 'GET', headers: { Accept: 'text/html,*/*;q=0.8' } },
-              session,
-              3,
-              server,
-            );
-          }
-        }
-        if (clientsPage.bodyText && !isLoginHtml(clientsPage.bodyText)) {
-          const freshCsrf = extractCsrfTokenFromHtml(clientsPage.bodyText);
-          if (freshCsrf) session.csrfToken = freshCsrf;
-        }
+          baseUrl,
+          clientsPath,
+          clientsHtml,
+          clientsFinalUrl,
+          session,
+          externalId: resolvedExternalId || params.externalId,
+          username: params.username,
+        });
+        return {
+          expiresAt: initialExpiry || refreshed.customer?.expiresAt,
+          creditsRemaining: initialCredits ?? refreshed.creditsRemaining,
+        };
       } catch {
-        // ignore
+        return { expiresAt: initialExpiry, creditsRemaining: initialCredits };
+      }
+    };
+
+    let lastFailure: { httpStatus: number | null; message: string } | null = null;
+    let reauthenticated = false;
+
+    // 1. /manager-api (apenas quando houver API Key / Bearer Token ou URL explícita /manager-api)
+    if (session.bearerToken || baseUrl.includes('/manager-api')) {
+      const managerUrls = [
+        `${baseUrl}/manager-api?action=renew&username=${encodeURIComponent(params.username)}&days=${params.days}`,
+        `${baseUrl}/manager-api?action=extend_line&username=${encodeURIComponent(params.username)}&days=${params.days}`,
+        `${baseUrl}/manager-api?action=renew_line&username=${encodeURIComponent(params.username)}&days=${params.days}`,
+        `${baseUrl}/manager-api?action=extend&username=${encodeURIComponent(params.username)}&days=${params.days}`,
+      ];
+      for (const mUrl of managerUrls) {
+        try {
+          const u = new URL(mUrl);
+          if (resolvedExternalId) {
+            u.searchParams.set('id', resolvedExternalId);
+            u.searchParams.set('user_id', resolvedExternalId);
+            u.searchParams.set('line_id', resolvedExternalId);
+          }
+          const getStep = await fetchHttpWithSession(
+            u.toString(),
+            {
+              method: 'GET',
+              headers: {
+                Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+                'X-Requested-With': 'XMLHttpRequest',
+                Referer: clientsFinalUrl,
+              },
+            },
+            session,
+            3,
+            server,
+          );
+          const interpreted = interpretWritePanelResponse(
+            getStep.response.status,
+            getStep.response.headers,
+            getStep.bodyText,
+            true,
+          );
+          if (interpreted.ok) {
+            await persistHttpSessionState(server, session, baseUrl);
+            const verified = await verifyPostRenewExpiry(
+              interpreted.newExpiresAt,
+              interpreted.creditsRemaining,
+            );
+            return {
+              ok: true,
+              httpStatus: interpreted.httpStatus,
+              actionUsed: maskUrlForDiagnostic(getStep.finalUrl),
+              message: `Cliente ${params.username} renovado instantaneamente via /manager-api por +${params.days} dias.`,
+              newExpiresAt:
+                verified.expiresAt ||
+                new Date(Date.now() + params.days * 24 * 60 * 60 * 1000).toISOString(),
+              creditsRemaining: verified.creditsRemaining,
+            };
+          }
+          if (interpreted.isRateLimited || interpreted.isBusinessError) {
+            return {
+              ok: false,
+              httpStatus: interpreted.httpStatus,
+              message: interpreted.message,
+            };
+          }
+          if (!interpreted.isHtmlDecoy) {
+            lastFailure = { httpStatus: interpreted.httpStatus, message: interpreted.message };
+          }
+        } catch {
+          // continue
+        }
       }
     }
 
-    const candidateRenewUrls = Array.from(
+    // 2. Fluxo nativo /sys/api.php (com CSRF + Referer + X-Requested-With; GET + POST form-urlencoded)
+    const hasSysApiPanel =
+      Boolean(session.csrfToken) ||
+      Boolean(writeConfig.renew?.url.includes('sys/api.php')) ||
+      clientsHtml.includes('sys/api.php');
+
+    if (hasSysApiPanel) {
+      if (!session.csrfToken) {
+        const refreshed = await ensureAuthenticatedClientsSession({
+          server,
+          baseUrl,
+          clientsPath,
+          loginEntryUrl,
+          session,
+          forceFetchClients: true,
+        });
+        if (!refreshed.ok) {
+          return {
+            ok: false,
+            httpStatus: refreshed.httpStatus ?? 401,
+            message: refreshed.authError || 'Não foi possível obter CSRF atualizado para renovação.',
+          };
+        }
+        clientsHtml = refreshed.clientsHtml;
+        clientsFinalUrl = refreshed.clientsFinalUrl;
+        writeConfig = refreshed.writeConfig;
+      }
+
+      if (!resolvedExternalId) {
+        return {
+          ok: false,
+          httpStatus: 422,
+          message: `ID externo do cliente "${params.username}" não localizado no painel para renovação.`,
+        };
+      }
+
+      const sysActions = Array.from(
+        new Set(
+          [
+            writeConfig.renew?.action,
+            'renew_client_plus',
+            'renew_client',
+            'extend_client',
+          ].filter((a): a is string => Boolean(a)),
+        ),
+      );
+      const sysBaseUrl = writeConfig.renew?.url || `${baseUrl}/sys/api.php`;
+
+      for (const sysAction of sysActions) {
+        const methodsToTry: Array<'GET' | 'POST'> =
+          writeConfig.renew?.method === 'POST' ? ['POST', 'GET'] : ['GET', 'POST'];
+
+        let moveToNextAction = false;
+        for (const method of methodsToTry) {
+          const buildSysRequest = () => {
+            const csrf = session.csrfToken || '';
+            const queryOrForm = new URLSearchParams({
+              action: sysAction,
+              client_id: resolvedExternalId,
+              user_id: resolvedExternalId,
+              id: resolvedExternalId,
+              months: String(months),
+              days: String(params.days),
+              ...(resolvedPlanExternalId ? { package_id: resolvedPlanExternalId } : {}),
+              ...(csrf ? { _csrf_token: csrf } : {}),
+            });
+            if (method === 'GET') {
+              const u = new URL(sysBaseUrl);
+              queryOrForm.forEach((v, k) => u.searchParams.set(k, v));
+              return {
+                url: u.toString(),
+                init: {
+                  method: 'GET',
+                  headers: {
+                    Accept: 'application/json, text/javascript, */*; q=0.01',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    Referer: clientsFinalUrl,
+                  },
+                } as RequestInit,
+              };
+            }
+            return {
+              url: sysBaseUrl,
+              init: {
+                method: 'POST',
+                headers: {
+                  Accept: 'application/json, text/javascript, */*; q=0.01',
+                  'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                  'X-Requested-With': 'XMLHttpRequest',
+                  Referer: clientsFinalUrl,
+                  Origin: baseUrl,
+                },
+                body: queryOrForm.toString(),
+              } as RequestInit,
+            };
+          };
+
+          try {
+            let req = buildSysRequest();
+            let step = await fetchHttpWithSession(req.url, req.init, session, 3, server);
+            let interpreted = interpretWritePanelResponse(
+              step.response.status,
+              step.response.headers,
+              step.bodyText,
+              true,
+            );
+
+            if (interpreted.isAuthError && !reauthenticated) {
+              reauthenticated = true;
+              const okRefresh = await refreshSessionAndCsrfOnce();
+              if (okRefresh) {
+                req = buildSysRequest();
+                step = await fetchHttpWithSession(req.url, req.init, session, 3, server);
+                interpreted = interpretWritePanelResponse(
+                  step.response.status,
+                  step.response.headers,
+                  step.bodyText,
+                  true,
+                );
+              }
+            }
+
+            if (interpreted.ok) {
+              await persistHttpSessionState(server, session, baseUrl);
+              const verified = await verifyPostRenewExpiry(
+                interpreted.newExpiresAt,
+                interpreted.creditsRemaining,
+              );
+              return {
+                ok: true,
+                httpStatus: interpreted.httpStatus,
+                actionUsed: maskUrlForDiagnostic(step.finalUrl),
+                message: `Cliente ${params.username} renovado instantaneamente via /sys/api.php por +${params.days} dias.`,
+                newExpiresAt:
+                  verified.expiresAt ||
+                  new Date(Date.now() + params.days * 24 * 60 * 60 * 1000).toISOString(),
+                creditsRemaining: verified.creditsRemaining,
+              };
+            }
+
+            if (interpreted.isRateLimited || interpreted.isBusinessError) {
+              return {
+                ok: false,
+                httpStatus: interpreted.httpStatus,
+                message: interpreted.message,
+              };
+            }
+
+            lastFailure = { httpStatus: interpreted.httpStatus, message: interpreted.message };
+            if (interpreted.isAuthError) {
+              return {
+                ok: false,
+                httpStatus: interpreted.httpStatus,
+                message: interpreted.message,
+              };
+            }
+            if (interpreted.isActionUnknown) {
+              moveToNextAction = true;
+              break;
+            }
+          } catch (err) {
+            lastFailure = {
+              httpStatus: null,
+              message: err instanceof Error ? err.message : 'Erro de rede ao renovar via /sys/api.php.',
+            };
+          }
+        }
+        if (moveToNextAction) continue;
+      }
+    }
+
+    // 3. Endpoints REST SPA / customizados
+    const candidateRestRenewUrls = Array.from(
       new Set([
-        `${baseUrl}/manager-api?action=renew&username=${encodeURIComponent(params.username)}&days=${params.days}`,
-        `${baseUrl}/manager-api?action=extend_line&username=${encodeURIComponent(params.username)}&days=${params.days}`,
-        `${baseUrl}/manager-api?action=extend&username=${encodeURIComponent(params.username)}&days=${params.days}`,
-        `${baseUrl}/manager-api?action=renew_line&username=${encodeURIComponent(params.username)}&days=${params.days}`,
-        `${baseUrl}/manager-api?action=prolong&username=${encodeURIComponent(params.username)}&days=${params.days}`,
-        `${baseUrl}/manager-api?action=renew`,
-        `${baseUrl}/manager-api?action=extend_line`,
-        ...(resolvedExternalId && session.csrfToken
-          ? [
-              `${baseUrl}/sys/api.php?action=renew_client_plus&client_id=${encodeURIComponent(resolvedExternalId)}&months=${months}&_csrf_token=${encodeURIComponent(session.csrfToken)}`,
-            ]
-          : []),
         ...(server.customActions?.renew
           ? [resolveCandidateEndpoint(baseUrl, server.customActions.renew)]
           : []),
@@ -2489,153 +3317,76 @@ export async function renewCustomerViaHttp(
       ]),
     );
 
-    let reauthenticated = false;
-
-    for (const renewUrl of candidateRenewUrls) {
+    for (const renewUrl of candidateRestRenewUrls) {
       try {
-        if (renewUrl.includes('/manager-api') || renewUrl.includes('/sys/api.php?action=renew_client_plus')) {
-          try {
-            const getStep = await fetchHttpWithSession(
-              renewUrl,
-              {
-                method: 'GET',
-                headers: {
-                  Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
-                  'X-Requested-With': 'XMLHttpRequest',
-                  Referer: resolveCandidateEndpoint(baseUrl, clientsPath),
-                },
-              },
-              session,
-              3,
-              server,
-            );
-            if (getStep.response.ok) {
-              const jsonBody = tryParseJson(getStep.bodyText);
-              const isSuccess =
-                jsonBody &&
-                typeof jsonBody === 'object' &&
-                !Array.isArray(jsonBody) &&
-                ((jsonBody as Record<string, unknown>).success === true ||
-                  (jsonBody as Record<string, unknown>).status === true ||
-                  (jsonBody as Record<string, unknown>).result === 'success' ||
-                  (jsonBody as Record<string, unknown>).ok === true);
-              if (isSuccess) {
-                const serializedCookies = await session.jar.getCookieString(baseUrl);
-                if (session.bearerToken) {
-                  server.sessionCookie = `Bearer ${session.bearerToken}`;
-                } else if (serializedCookies) {
-                  server.sessionCookie = serializedCookies;
-                }
-                persistStore();
-                const viaLabel = renewUrl.includes('/manager-api') ? '/manager-api' : '/sys/api.php';
-                return {
-                  ok: true,
-                  httpStatus: getStep.response.status,
-                  actionUsed: maskUrlForDiagnostic(getStep.finalUrl),
-                  message: `Cliente ${params.username} renovado instantaneamente via ${viaLabel} por +${params.days} dias.`,
-                  newExpiresAt: new Date(Date.now() + params.days * 24 * 60 * 60 * 1000).toISOString(),
-                };
-              }
-            }
-          } catch {
-            // continue to POST
-          }
-          if (renewUrl.includes('/sys/api.php?action=renew_client_plus')) {
-            continue;
-          }
-        }
-
-        let step = await fetchHttpWithSession(
-          renewUrl,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
-            },
-            body: JSON.stringify({
-              days: params.days,
-              dias: params.days,
-              username: params.username,
-              externalId: resolvedExternalId || params.externalId || undefined,
-              planId: resolvedPlanExternalId,
-            }),
+        const makePostInit = (): RequestInit => ({
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+            'X-Requested-With': 'XMLHttpRequest',
+            Referer: clientsFinalUrl,
+            Origin: baseUrl,
           },
-          session,
+          body: JSON.stringify({
+            days: params.days,
+            dias: params.days,
+            months,
+            username: params.username,
+            externalId: resolvedExternalId || params.externalId || undefined,
+            planId: resolvedPlanExternalId,
+          }),
+        });
+
+        let step = await fetchHttpWithSession(renewUrl, makePostInit(), session, 3, server);
+        let interpreted = interpretWritePanelResponse(
+          step.response.status,
+          step.response.headers,
+          step.bodyText,
+          false,
         );
 
-        if ((step.response.status === 401 || step.response.status === 403) && !reauthenticated) {
+        if (interpreted.isAuthError && !reauthenticated) {
           reauthenticated = true;
-          server.sessionCookie = undefined;
-          const freshSession = await createHttpSessionState(server, baseUrl);
-          const reAuth = await authenticateHttpRpa({
-            server,
-            baseUrl,
-            loginEntryUrl,
-            session: freshSession,
-            probedDetails,
-            probedUrlSet,
-            capturedJsonPayloads,
-            htmlSnapshots,
-          });
-          if (reAuth.ok) {
-            session.jar = freshSession.jar;
-            session.bearerToken = freshSession.bearerToken;
-            if (freshSession.csrfToken) session.csrfToken = freshSession.csrfToken;
-            step = await fetchHttpWithSession(
-              renewUrl,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
-                },
-                body: JSON.stringify({
-                  days: params.days,
-                  dias: params.days,
-                  username: params.username,
-                  externalId: resolvedExternalId || params.externalId || undefined,
-                  planId: resolvedPlanExternalId,
-                }),
-              },
-              session,
+          const okRefresh = await refreshSessionAndCsrfOnce();
+          if (okRefresh) {
+            step = await fetchHttpWithSession(renewUrl, makePostInit(), session, 3, server);
+            interpreted = interpretWritePanelResponse(
+              step.response.status,
+              step.response.headers,
+              step.bodyText,
+              false,
             );
           }
         }
 
-        if (step.response.ok) {
-          const ct = (step.response.headers.get('content-type') || '').toLowerCase();
-          const trimmedBody = step.bodyText.trim().toLowerCase();
-          const isHtmlCatchAll =
-            ct.includes('text/html') ||
-            trimmedBody.startsWith('<!doctype') ||
-            trimmedBody.startsWith('<html');
-          if (isHtmlCatchAll) {
-            continue;
-          }
-
-          const jsonBody = tryParseJson(step.bodyText);
-          if (jsonBody && typeof jsonBody === 'object' && !Array.isArray(jsonBody)) {
-            const obj = jsonBody as Record<string, unknown>;
-            if (obj.success === false || obj.ok === false || typeof obj.error === 'string') {
-              continue;
-            }
-          }
-
-          const serializedCookies = await session.jar.getCookieString(baseUrl);
-          if (session.bearerToken) {
-            server.sessionCookie = `Bearer ${session.bearerToken}`;
-          } else if (serializedCookies) {
-            server.sessionCookie = serializedCookies;
-          }
-          persistStore();
+        if (interpreted.ok) {
+          await persistHttpSessionState(server, session, baseUrl);
+          const verified = await verifyPostRenewExpiry(
+            interpreted.newExpiresAt,
+            interpreted.creditsRemaining,
+          );
           return {
             ok: true,
-            httpStatus: step.response.status,
+            httpStatus: interpreted.httpStatus,
             actionUsed: maskUrlForDiagnostic(step.finalUrl),
             message: `Cliente ${params.username} renovado via HTTP leve por +${params.days} dias.`,
-            newExpiresAt: new Date(Date.now() + params.days * 24 * 60 * 60 * 1000).toISOString(),
+            newExpiresAt:
+              verified.expiresAt ||
+              new Date(Date.now() + params.days * 24 * 60 * 60 * 1000).toISOString(),
+            creditsRemaining: verified.creditsRemaining,
           };
+        }
+
+        if (interpreted.isRateLimited || interpreted.isBusinessError) {
+          return {
+            ok: false,
+            httpStatus: interpreted.httpStatus,
+            message: interpreted.message,
+          };
+        }
+        if (!interpreted.isHtmlDecoy && step.response.status !== 404) {
+          lastFailure = { httpStatus: interpreted.httpStatus, message: interpreted.message };
         }
       } catch {
         // try next
@@ -2644,8 +3395,8 @@ export async function renewCustomerViaHttp(
 
     return {
       ok: false,
-      httpStatus: 502,
-      message: 'O painel externo recusou a renovação via RPA HTTP.',
+      httpStatus: lastFailure?.httpStatus ?? 502,
+      message: lastFailure?.message || 'O painel externo recusou a renovação via RPA HTTP.',
     };
   });
 }
@@ -2662,115 +3413,438 @@ export async function blockCustomerViaHttp(
     }
     const baseUrl = ssrf.normalizedUrl.replace(/\/$/, '');
     const clientsPath = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
+    const cleanClientsPath = clientsPath.replace(/\/$/, '');
     const session = await createHttpSessionState(server, baseUrl);
     const loginEntryUrl = server.rpaConfig?.loginUrl?.trim()
       ? resolveCandidateEndpoint(baseUrl, server.rpaConfig.loginUrl.trim())
       : baseUrl;
 
-    if (!session.bearerToken && !server.sessionCookie) {
-      const auth = await authenticateHttpRpa({
+    const authSession = await ensureAuthenticatedClientsSession({
+      server,
+      baseUrl,
+      clientsPath,
+      loginEntryUrl,
+      session,
+      forceFetchClients: false,
+    });
+    if (!authSession.ok) {
+      return {
+        ok: false,
+        httpStatus: authSession.httpStatus ?? 401,
+        message: authSession.authError || 'Falha de autenticação HTTP ao bloquear/desbloquear.',
+      };
+    }
+
+    let userId = params.externalId ? String(params.externalId).trim() : '';
+    if (!userId && params.username) {
+      const lookup = await lookupCustomerInPanelSession({
         server,
         baseUrl,
-        loginEntryUrl,
+        clientsPath,
+        clientsHtml: authSession.clientsHtml,
+        clientsFinalUrl: authSession.clientsFinalUrl,
         session,
-        probedDetails: [],
-        probedUrlSet: new Set<string>(),
-        capturedJsonPayloads: [],
-        htmlSnapshots: [],
+        username: params.username,
       });
-      if (!auth.ok) {
-        return {
-          ok: false,
-          httpStatus: auth.httpStatus ?? 401,
-          message: auth.authError || 'Falha de autenticação HTTP ao bloquear/desbloquear.',
-        };
+      if (lookup.customer?.externalId) userId = lookup.customer.externalId;
+    }
+
+    // 1. /manager-api se tiver Bearer/API key explícita
+    if (session.bearerToken || baseUrl.includes('/manager-api')) {
+      const actionCandidates = params.unblock
+        ? ['unblock', 'unblock_line', 'enable_line']
+        : ['block', 'block_line', 'disable_line'];
+      for (const act of actionCandidates) {
+        try {
+          const u = new URL(`${baseUrl}/manager-api`);
+          u.searchParams.set('action', act);
+          u.searchParams.set('username', params.username);
+          if (userId) {
+            u.searchParams.set('id', userId);
+            u.searchParams.set('user_id', userId);
+          }
+          const step = await fetchHttpWithSession(
+            u.toString(),
+            {
+              method: 'GET',
+              headers: {
+                Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+                'X-Requested-With': 'XMLHttpRequest',
+                Referer: authSession.clientsFinalUrl,
+              },
+            },
+            session,
+            3,
+            server,
+          );
+          const interpreted = interpretWritePanelResponse(step.response.status, step.response.headers, step.bodyText, true);
+          if (interpreted.ok) {
+            await persistHttpSessionState(server, session, baseUrl);
+            return {
+              ok: true,
+              httpStatus: interpreted.httpStatus,
+              actionUsed: maskUrlForDiagnostic(step.finalUrl),
+              message: params.unblock
+                ? `Cliente ${params.username} desbloqueado via /manager-api.`
+                : `Cliente ${params.username} bloqueado via /manager-api.`,
+            };
+          }
+        } catch {
+          // continue
+        }
       }
     }
 
-    const userId = params.externalId ? String(params.externalId).trim() : '';
-    if (!userId) {
-      return { ok: false, httpStatus: 400, message: 'ID externo do cliente não disponível para /sys/api.php.' };
-    }
+    // 2. /sys/api.php?action=toggle_block_client
+    const hasSysApi = Boolean(session.csrfToken) || authSession.clientsHtml.includes('sys/api.php');
+    if (hasSysApi) {
+      if (!userId) {
+        return { ok: false, httpStatus: 422, message: 'ID externo do cliente não disponível para /sys/api.php.' };
+      }
+      if (!session.csrfToken) {
+        await ensureAuthenticatedClientsSession({
+          server,
+          baseUrl,
+          clientsPath,
+          loginEntryUrl,
+          session,
+          forceFetchClients: true,
+        });
+      }
+      if (!session.csrfToken) {
+        return { ok: false, httpStatus: 401, message: 'Token CSRF não disponível para /sys/api.php.' };
+      }
 
-    if (!session.csrfToken) {
-      try {
-        let page = await fetchHttpWithSession(
-          resolveCandidateEndpoint(baseUrl, clientsPath),
-          { method: 'GET', headers: { Accept: 'text/html,*/*;q=0.8' } },
+      for (const method of ['GET', 'POST'] as const) {
+        const qs = new URLSearchParams({
+          action: authSession.writeConfig.block?.action || 'toggle_block_client',
+          user_id: userId,
+          client_id: userId,
+          _csrf_token: session.csrfToken,
+        });
+        const url = method === 'GET'
+          ? `${baseUrl}/sys/api.php?${qs.toString()}`
+          : `${baseUrl}/sys/api.php`;
+        const step = await fetchHttpWithSession(
+          url,
+          {
+            method,
+            headers: {
+              Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+              'X-Requested-With': 'XMLHttpRequest',
+              Referer: authSession.clientsFinalUrl,
+              ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Origin: baseUrl } : {}),
+            },
+            ...(method === 'POST' ? { body: qs.toString() } : {}),
+          },
           session,
           3,
           server,
         );
-        if (page.response.status === 401 || page.response.status === 403 || isLoginHtml(page.bodyText)) {
-          server.sessionCookie = undefined;
-          const freshSession = await createHttpSessionState(server, baseUrl);
-          const reAuth = await authenticateHttpRpa({
-            server,
-            baseUrl,
-            loginEntryUrl,
-            session: freshSession,
-            probedDetails: [],
-            probedUrlSet: new Set<string>(),
-            capturedJsonPayloads: [],
-            htmlSnapshots: [],
-          });
-          if (reAuth.ok) {
-            session.jar = freshSession.jar;
-            session.bearerToken = freshSession.bearerToken;
-            if (freshSession.csrfToken) session.csrfToken = freshSession.csrfToken;
-            page = await fetchHttpWithSession(
-              resolveCandidateEndpoint(baseUrl, clientsPath),
-              { method: 'GET', headers: { Accept: 'text/html,*/*;q=0.8' } },
-              session,
-              3,
-              server,
-            );
-          }
+        const interpreted = interpretWritePanelResponse(step.response.status, step.response.headers, step.bodyText, true);
+        if (interpreted.ok) {
+          await persistHttpSessionState(server, session, baseUrl);
+          return {
+            ok: true,
+            httpStatus: interpreted.httpStatus,
+            actionUsed: maskUrlForDiagnostic(step.finalUrl),
+            message: params.unblock
+              ? `Cliente ${params.username} desbloqueado via /sys/api.php.`
+              : `Cliente ${params.username} bloqueado via /sys/api.php.`,
+          };
         }
-        if (page.bodyText && !isLoginHtml(page.bodyText)) {
-          const foundCsrf = extractCsrfTokenFromHtml(page.bodyText);
-          if (foundCsrf) session.csrfToken = foundCsrf;
+        if (interpreted.isBusinessError || interpreted.isRateLimited) {
+          return { ok: false, httpStatus: interpreted.httpStatus, message: interpreted.message };
         }
-      } catch {
-        // ignore
       }
     }
 
-    if (!session.csrfToken) {
-      return { ok: false, httpStatus: 400, message: 'Token CSRF não disponível para /sys/api.php.' };
-    }
-
-    const toggleUrl = `${baseUrl}/sys/api.php?action=toggle_block_client&user_id=${encodeURIComponent(userId)}&_csrf_token=${encodeURIComponent(session.csrfToken)}`;
-    const step = await fetchHttpWithSession(
-      toggleUrl,
-      {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
-          'X-Requested-With': 'XMLHttpRequest',
-          Referer: resolveCandidateEndpoint(baseUrl, clientsPath),
-        },
-      },
-      session,
-      3,
-      server,
+    // 3. Fallback REST
+    const idOrUser = encodeURIComponent(userId || params.username);
+    const segment = params.unblock ? 'unblock' : 'block';
+    const restCandidates = Array.from(
+      new Set([
+        ...(server.customActions?.block && !params.unblock
+          ? [resolveCandidateEndpoint(baseUrl, server.customActions.block)]
+          : []),
+        `${baseUrl}${cleanClientsPath}/${idOrUser}/${segment}`,
+        `${baseUrl}/api${cleanClientsPath}/${idOrUser}/${segment}`,
+        `${baseUrl}/api/clients/${idOrUser}/${segment}`,
+      ]),
     );
-    const json = tryParseJson(step.bodyText) as Record<string, unknown> | null;
-    if (step.response.ok && json && (json.result === 'success' || json.success === true)) {
-      return {
-        ok: true,
-        httpStatus: step.response.status,
-        actionUsed: maskUrlForDiagnostic(step.finalUrl),
-        message: params.unblock
-          ? `Cliente ${params.username} desbloqueado via /sys/api.php.`
-          : `Cliente ${params.username} bloqueado via /sys/api.php.`,
-      };
+    for (const actionUrl of restCandidates) {
+      try {
+        const step = await fetchHttpWithSession(
+          actionUrl,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+              'X-Requested-With': 'XMLHttpRequest',
+              Referer: authSession.clientsFinalUrl,
+            },
+            body: JSON.stringify({ username: params.username, externalId: userId || undefined, unblock: params.unblock }),
+          },
+          session,
+          3,
+          server,
+        );
+        const interpreted = interpretWritePanelResponse(step.response.status, step.response.headers, step.bodyText, false);
+        if (interpreted.ok) {
+          await persistHttpSessionState(server, session, baseUrl);
+          return {
+            ok: true,
+            httpStatus: interpreted.httpStatus,
+            actionUsed: maskUrlForDiagnostic(step.finalUrl),
+            message: params.unblock
+              ? `Cliente ${params.username} desbloqueado com sucesso.`
+              : `Cliente ${params.username} bloqueado com sucesso.`,
+          };
+        }
+      } catch {
+        // next
+      }
     }
 
     return {
       ok: false,
-      httpStatus: step.response.status,
-      message: 'Endpoint /sys/api.php?action=toggle_block_client não confirmou a operação.',
+      httpStatus: 502,
+      message: 'Não foi possível alterar o status do cliente no painel externo via HTTP leve.',
+    };
+  });
+}
+
+export async function deleteCustomerViaHttp(
+  server: ServerRecord,
+  params: { externalId?: string | null; username: string },
+): Promise<{ ok: boolean; httpStatus: number | null; actionUsed?: string; message: string }> {
+  return enqueuePanelOperation(async () => {
+    const cleanBaseUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const ssrf = await validatePublicHttpsUrl(cleanBaseUrl);
+    if (!ssrf.valid || !ssrf.normalizedUrl) {
+      return { ok: false, httpStatus: null, message: ssrf.error || 'URL bloqueada pela proteção SSRF.' };
+    }
+    const baseUrl = ssrf.normalizedUrl.replace(/\/$/, '');
+    const clientsPath = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
+    const cleanClientsPath = clientsPath.replace(/\/$/, '');
+    const session = await createHttpSessionState(server, baseUrl);
+    const loginEntryUrl = server.rpaConfig?.loginUrl?.trim()
+      ? resolveCandidateEndpoint(baseUrl, server.rpaConfig.loginUrl.trim())
+      : baseUrl;
+
+    const authSession = await ensureAuthenticatedClientsSession({
+      server,
+      baseUrl,
+      clientsPath,
+      loginEntryUrl,
+      session,
+      forceFetchClients: false,
+    });
+    if (!authSession.ok) {
+      return {
+        ok: false,
+        httpStatus: authSession.httpStatus ?? 401,
+        message: authSession.authError || 'Falha de autenticação HTTP ao excluir cliente.',
+      };
+    }
+
+    let userId = params.externalId ? String(params.externalId).trim() : '';
+    if (!userId && params.username) {
+      const lookup = await lookupCustomerInPanelSession({
+        server,
+        baseUrl,
+        clientsPath,
+        clientsHtml: authSession.clientsHtml,
+        clientsFinalUrl: authSession.clientsFinalUrl,
+        session,
+        username: params.username,
+      });
+      if (lookup.customer?.externalId) userId = lookup.customer.externalId;
+    }
+
+    if (session.csrfToken && userId) {
+      for (const actionName of [authSession.writeConfig.delete?.action || 'delete_client', 'remove_client']) {
+        for (const method of ['GET', 'POST'] as const) {
+          const qs = new URLSearchParams({
+            action: actionName,
+            user_id: userId,
+            client_id: userId,
+            id: userId,
+            _csrf_token: session.csrfToken,
+          });
+          const url = method === 'GET' ? `${baseUrl}/sys/api.php?${qs.toString()}` : `${baseUrl}/sys/api.php`;
+          try {
+            const step = await fetchHttpWithSession(
+              url,
+              {
+                method,
+                headers: {
+                  Accept: 'application/json, text/javascript, */*; q=0.01',
+                  'X-Requested-With': 'XMLHttpRequest',
+                  Referer: authSession.clientsFinalUrl,
+                  ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Origin: baseUrl } : {}),
+                },
+                ...(method === 'POST' ? { body: qs.toString() } : {}),
+              },
+              session,
+              3,
+              server,
+            );
+            const interpreted = interpretWritePanelResponse(step.response.status, step.response.headers, step.bodyText, true);
+            if (interpreted.ok) {
+              await persistHttpSessionState(server, session, baseUrl);
+              return {
+                ok: true,
+                httpStatus: interpreted.httpStatus,
+                actionUsed: maskUrlForDiagnostic(step.finalUrl),
+                message: `Cliente ${params.username} excluído no painel externo.`,
+              };
+            }
+            if (interpreted.isActionUnknown) break;
+          } catch {
+            // continue
+          }
+        }
+      }
+    }
+
+    const idOrUser = encodeURIComponent(userId || params.username);
+    const deleteUrls = Array.from(
+      new Set([
+        ...(server.customActions?.delete ? [resolveCandidateEndpoint(baseUrl, server.customActions.delete)] : []),
+        `${baseUrl}${cleanClientsPath}/${idOrUser}`,
+        `${baseUrl}/api${cleanClientsPath}/${idOrUser}`,
+        `${baseUrl}/api/clients/${idOrUser}`,
+      ]),
+    );
+    for (const delUrl of deleteUrls) {
+      try {
+        const step = await fetchHttpWithSession(
+          delUrl,
+          {
+            method: 'DELETE',
+            headers: {
+              Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+              'X-Requested-With': 'XMLHttpRequest',
+              Referer: authSession.clientsFinalUrl,
+            },
+          },
+          session,
+          3,
+          server,
+        );
+        const interpreted = interpretWritePanelResponse(step.response.status, step.response.headers, step.bodyText, false);
+        if (interpreted.ok) {
+          await persistHttpSessionState(server, session, baseUrl);
+          return {
+            ok: true,
+            httpStatus: interpreted.httpStatus,
+            actionUsed: maskUrlForDiagnostic(step.finalUrl),
+            message: `Cliente ${params.username} excluído no painel externo.`,
+          };
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    return {
+      ok: false,
+      httpStatus: 502,
+      message: 'Painel externo recusou a exclusão via HTTP leve.',
+    };
+  });
+}
+
+export async function createQuickTestViaHttp(
+  server: ServerRecord,
+): Promise<{
+  ok: boolean;
+  httpStatus: number | null;
+  actionUsed?: string;
+  username?: string;
+  password?: string;
+  newExpiresAt?: string;
+  message: string;
+}> {
+  return enqueuePanelOperation(async () => {
+    const cleanBaseUrl = String(server.url || '').trim().replace(/\/$/, '');
+    const ssrf = await validatePublicHttpsUrl(cleanBaseUrl);
+    if (!ssrf.valid || !ssrf.normalizedUrl) {
+      return { ok: false, httpStatus: null, message: ssrf.error || 'URL bloqueada pela proteção SSRF.' };
+    }
+    const baseUrl = ssrf.normalizedUrl.replace(/\/$/, '');
+    const clientsPath = normalizeOptionalRoutePath(server.clientsPath) || '/iptv/clients';
+    const session = await createHttpSessionState(server, baseUrl);
+    const loginEntryUrl = server.rpaConfig?.loginUrl?.trim()
+      ? resolveCandidateEndpoint(baseUrl, server.rpaConfig.loginUrl.trim())
+      : baseUrl;
+
+    const authSession = await ensureAuthenticatedClientsSession({
+      server,
+      baseUrl,
+      clientsPath,
+      loginEntryUrl,
+      session,
+      forceFetchClients: false,
+    });
+    if (!authSession.ok) {
+      return {
+        ok: false,
+        httpStatus: authSession.httpStatus ?? 401,
+        message: authSession.authError || 'Falha de autenticação HTTP ao gerar teste rápido.',
+      };
+    }
+
+    const candidates = Array.from(
+      new Set([
+        ...(server.customActions?.quickTest ? [resolveCandidateEndpoint(baseUrl, server.customActions.quickTest)] : []),
+        `${baseUrl}/api/quick-test`,
+        `${baseUrl}/api/test`,
+        `${baseUrl}/quick-test`,
+      ]),
+    );
+    for (const url of candidates) {
+      try {
+        const step = await fetchHttpWithSession(
+          url,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+              'X-Requested-With': 'XMLHttpRequest',
+              Referer: authSession.clientsFinalUrl,
+            },
+            body: JSON.stringify({ durationHours: 4 }),
+          },
+          session,
+          3,
+          server,
+        );
+        const interpreted = interpretWritePanelResponse(step.response.status, step.response.headers, step.bodyText, false);
+        if (interpreted.ok) {
+          await persistHttpSessionState(server, session, baseUrl);
+          return {
+            ok: true,
+            httpStatus: interpreted.httpStatus,
+            actionUsed: maskUrlForDiagnostic(step.finalUrl),
+            username: interpreted.username,
+            password: interpreted.password,
+            newExpiresAt: interpreted.newExpiresAt,
+            message: 'Usuário de teste gerado com sucesso no painel externo.',
+          };
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    return {
+      ok: false,
+      httpStatus: 502,
+      message: 'Painel externo não respondeu ao endpoint de teste rápido.',
     };
   });
 }

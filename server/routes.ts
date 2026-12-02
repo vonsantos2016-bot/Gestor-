@@ -199,6 +199,16 @@ function sanitizeServer(server: ServerRecord) {
 }
 
 const processingCustomerLocks = new Set<string>();
+const recentCustomerRenewals = new Map<
+  string,
+  { timestampMs: number; days: number; idempotencyKey?: string; expiresAt: string }
+>();
+const RENEWAL_DEDUP_WINDOW_MS = 45_000;
+
+export function clearCustomerRenewalGuardsForTests(): void {
+  processingCustomerLocks.clear();
+  recentCustomerRenewals.clear();
+}
 
 function sanitizeCustomer(customer: Customer) {
   return {
@@ -2038,7 +2048,7 @@ export function createApiRouter(): express.Router {
     res.json({ item: sanitizeCustomer(customer) });
   });
 
-  // POST /api/customers/:id/renew (External-First + Lock contra cliques duplos)
+  // POST /api/customers/:id/renew (External-First + Lock contra cliques duplos e duplicação)
   router.post('/customers/:id/renew', async (req: AuthenticatedRequest, res) => {
     const start = Date.now();
     const tenantId = req.auth!.tenantId;
@@ -2052,6 +2062,18 @@ export function createApiRouter(): express.Router {
       return;
     }
 
+    let daysToAdd = 30;
+    if (req.body?.days !== undefined && req.body?.days !== null && req.body?.days !== '') {
+      const parsedDays = Number(req.body.days);
+      if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 3650) {
+        res.status(400).json({
+          error: 'Parâmetro "days" inválido. Informe um número inteiro entre 1 e 3650 dias.',
+        });
+        return;
+      }
+      daysToAdd = parsedDays;
+    }
+
     if (processingCustomerLocks.has(customer.id)) {
       res.status(409).json({
         error: 'Operação já em andamento para este cliente. Aguarde a conclusão antes de tentar novamente.',
@@ -2059,11 +2081,38 @@ export function createApiRouter(): express.Router {
       return;
     }
 
+    const idempotencyKeyHeader = String(
+      req.headers['idempotency-key'] || req.body?.idempotencyKey || '',
+    ).trim();
+    const recent = recentCustomerRenewals.get(customer.id);
+    if (recent && Date.now() - recent.timestampMs < RENEWAL_DEDUP_WINDOW_MS) {
+      if (idempotencyKeyHeader && recent.idempotencyKey === idempotencyKeyHeader) {
+        const dedupLog = addIntegrationLog({
+          tenantId,
+          action: 'RENEW_CUSTOMER',
+          engine: 'IDEMPOTENCY_GUARD',
+          status: 'SUCCESS',
+          summary: `Renovação idempotente de "${customer.name}" (+${recent.days} dias) já processada.`,
+          durationMs: Date.now() - start,
+          sandbox: false,
+          errorScreenshot: null,
+          metadata: { customerId: customer.id, deduplicated: true, operator: req.auth?.email || null },
+        });
+        res.status(200).json({ item: sanitizeCustomer(customer), deduplicated: true, log: dedupLog });
+        return;
+      }
+      if (recent.days === daysToAdd) {
+        res.status(409).json({
+          error: `Renovação duplicada bloqueada: "${customer.name}" já foi renovado (+${daysToAdd}d) há poucos segundos.`,
+        });
+        return;
+      }
+    }
+
     processingCustomerLocks.add(customer.id);
     try {
       const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
       const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
-      const daysToAdd = Number.parseInt(String(req.body?.days || 30), 10) || 30;
       const payloadBefore = JSON.stringify({
         status: customer.status,
         expiresAt: customer.expiresAt,
@@ -2091,6 +2140,7 @@ export function createApiRouter(): express.Router {
 
       // 1. Execução Externa (External-First): aborta sem alterar vencimento local se o painel externo falhar
       let externalExpiresAt: string | undefined;
+      let panelReportedCredits = false;
       if (server && !server.sandbox) {
         const adapter = getExternalPanelAdapter(server);
         const result = await adapter.renovarCliente(
@@ -2120,16 +2170,20 @@ export function createApiRouter(): express.Router {
               payloadBefore,
             },
           });
-          res.status(502).json({ error: result.message, log });
+          const statusCode =
+            result.httpStatus === 400 || result.httpStatus === 422 ? result.httpStatus : 502;
+          res.status(statusCode).json({ error: result.message, log });
           return;
         }
         externalExpiresAt = result.newExpiresAt;
         if (result.creditsRemaining !== undefined) {
+          panelReportedCredits = true;
           server.creditsRemaining = result.creditsRemaining;
+          server.updatedAt = new Date().toISOString();
         }
       }
 
-      // 2. Confirmação e Sync local
+      // 2. Confirmação e Sync local (somente após resposta positiva do painel externo)
       const nowIso = new Date().toISOString();
       const baseDate = Math.max(Date.now(), new Date(customer.expiresAt).getTime());
       customer.expiresAt =
@@ -2139,10 +2193,21 @@ export function createApiRouter(): express.Router {
       customer.lastSyncedAt = nowIso;
       customer.updatedAt = nowIso;
 
-      if (server && !server.sandbox && server.creditsRemaining >= 1 && server.integrationMode !== 'REST_API') {
-        server.creditsRemaining = Math.round((server.creditsRemaining - 1) * 100) / 100;
+      if (server && !server.sandbox && !panelReportedCredits && server.creditsRemaining >= 1) {
+        const creditsSpent = Math.max(1, Math.round(daysToAdd / 30));
+        server.creditsRemaining = Math.max(
+          0,
+          Math.round((server.creditsRemaining - creditsSpent) * 100) / 100,
+        );
         server.updatedAt = nowIso;
       }
+
+      recentCustomerRenewals.set(customer.id, {
+        timestampMs: Date.now(),
+        days: daysToAdd,
+        idempotencyKey: idempotencyKeyHeader || undefined,
+        expiresAt: customer.expiresAt,
+      });
 
       persistStore();
 

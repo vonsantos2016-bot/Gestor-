@@ -13,7 +13,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, getAccessToken } from '../lib/api';
 import type {
   GatewayItem,
   PixCharge,
@@ -95,7 +95,7 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
   }, [loadGateways, onNotify]);
 
   const handleConnectMercadoPagoOAuth = () => {
-    const token = localStorage.getItem('topgestor_token') || localStorage.getItem('access_token') || '';
+    const token = getAccessToken() || '';
     const connectUrl = `/api/gateway/mercadopago/connect?tenantId=${tenant.id}&token=${encodeURIComponent(token)}`;
     window.location.href = connectUrl;
   };

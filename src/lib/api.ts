@@ -39,6 +39,10 @@ export function setSessionTokens(accessToken: string | null, refreshToken: strin
   memoryRefreshToken = refreshToken;
 }
 
+export function getAccessToken(): string | null {
+  return memoryAccessToken;
+}
+
 export function clearSessionTokens(): void {
   memoryAccessToken = null;
   memoryRefreshToken = null;

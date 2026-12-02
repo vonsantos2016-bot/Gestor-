@@ -1,4 +1,5 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
+import fs from 'node:fs';
+import path from 'node:path';
 import * as cheerio from 'cheerio';
 import { CookieJar } from 'tough-cookie';
 import { decryptSecret } from '../crypto.ts';
@@ -23,6 +24,7 @@ import {
   scrubPayloadForDiagnostic,
 } from './xuiParser.ts';
 import type { ParsedExternalCustomer, ParsedExternalPlan } from './xuiParser.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 export const RPA_HTTP_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -69,8 +71,7 @@ export interface LightweightRpaInspectionResult {
 }
 
 // ============================================================================
-// Sequential Queue (1 sync/renewal at a time) — avoids RAM spikes on concurrent
-// Pix webhooks or parallel server sync requests. Re-entrant via AsyncLocalStorage.
+// Sequential Queue (1 sync/renewal at a time) — avoids RAM spikes.
 // ============================================================================
 
 const queueContext = new AsyncLocalStorage<{ active: boolean }>();
@@ -83,7 +84,6 @@ export function getPanelQueueStats(): { active: number; pending: number } {
 }
 
 export function enqueuePanelOperation<T>(task: () => Promise<T>): Promise<T> {
-  // Prevent nested deadlocks when a queued sync job calls adapter sub-methods
   if (queueContext.getStore()?.active) {
     return task();
   }
@@ -107,11 +107,6 @@ export function enqueuePanelOperation<T>(task: () => Promise<T>): Promise<T> {
   return next;
 }
 
-// ============================================================================
-// Short-lived inspection cache so testConnection / fetchPlans / fetchCustomersBatch
-// inside a single sync run share one lightweight HTTP session.
-// ============================================================================
-
 const INSPECTION_CACHE_TTL_MS = 15_000;
 const inspectionCache = new Map<
   string,
@@ -122,12 +117,11 @@ const inspectionCache = new Map<
   }
 >();
 
-export function clearRpaSessionCache(serverId: string): void {
+export function clearStealthRpaCache(serverId: string): void {
   inspectionCache.delete(serverId);
 }
 
-// Backwards-compatible alias
-export const clearStealthRpaCache = clearRpaSessionCache;
+export const clearRpaSessionCache = clearStealthRpaCache;
 
 function pruneExpiredCache(): void {
   const now = Date.now();
@@ -173,7 +167,7 @@ function parseSetCookiesIntoJar(jar: CookieJar, headers: Headers, url: string): 
           try {
             await jar.setCookie(firstPart, url);
           } catch {
-            // ignore malformed cookie fragment
+            // ignore
           }
         }
       }
@@ -205,7 +199,7 @@ async function createHttpSessionState(server: ServerRecord, baseUrl: string): Pr
         try {
           await jar.setCookie(pair, baseUrl);
         } catch {
-          // ignore invalid stored cookie
+          // ignore
         }
       }
     }
@@ -318,7 +312,7 @@ function extractEmbeddedSpaJson(html: string): unknown[] {
       }
     });
   } catch {
-    // ignore malformed script tags
+    // ignore
   }
   return results;
 }
@@ -437,7 +431,6 @@ async function authenticateHttpRpa(params: {
   let lastHtml = '';
   let lastStatus: number | null = null;
 
-  // 1. Fetch login entry page to acquire initial cookies / CSRF / form fields
   try {
     const entryStep = await fetchHttpWithSession(
       loginEntryUrl,
@@ -481,7 +474,6 @@ async function authenticateHttpRpa(params: {
       }
     }
 
-    // If API Key alone is configured without username/password, proceed with Bearer auth
     if (session.bearerToken && (!username || !password)) {
       return { ok: true, httpStatus: lastStatus, lastHtml, lastUrl };
     }
@@ -496,7 +488,6 @@ async function authenticateHttpRpa(params: {
       };
     }
 
-    // 2. If traditional HTML form with password input exists, submit form first
     if (entryJson === null && entryStep.bodyText) {
       const $ = cheerio.load(entryStep.bodyText);
       const form = $('form').first();
@@ -583,19 +574,6 @@ async function authenticateHttpRpa(params: {
           if (htmlSnapshots.length < 4) htmlSnapshots.push(postStep.bodyText.slice(0, 80_000));
           return { ok: true, httpStatus: lastStatus, lastHtml: postStep.bodyText, lastUrl };
         }
-
-        if (explicitLoginErr || postStep.response.status === 401 || postStep.response.status === 403) {
-          logExternalPanelHttpError({
-            scope: 'PanelConnectorService',
-            serverName: server.name,
-            method: 'POST',
-            url: lastUrl,
-            headers: postStep.sentHeaders,
-            status: postStep.response.status,
-            responseBody: postStep.bodyText,
-            note: 'Falha ao autenticar formulário HTTP RPA',
-          });
-        }
       }
     }
   } catch (err) {
@@ -603,11 +581,6 @@ async function authenticateHttpRpa(params: {
     if (msg.includes('SSRF_BLOCKED')) {
       return { ok: false, httpStatus: null, authError: msg, lastUrl };
     }
-  }
-
-  // 3. SPA / JSON login endpoints (JWT Bearer + Set-Cookie)
-  if (!username || !password) {
-    return { ok: Boolean(session.bearerToken), httpStatus: lastStatus, lastHtml, lastUrl };
   }
 
   const customLogin = server.rpaConfig?.loginUrl?.trim()
@@ -685,19 +658,9 @@ async function authenticateHttpRpa(params: {
         }
       } else if (status === 401 || status === 403) {
         explicitAuthError = 'Usuário ou senha incorretos ao autenticar no painel externo.';
-        logExternalPanelHttpError({
-          scope: 'PanelConnectorService',
-          serverName: server.name,
-          method: 'POST',
-          url: loginStep.finalUrl,
-          headers: loginStep.sentHeaders,
-          status,
-          responseBody: loginStep.bodyText,
-          note: 'Erro 401/403 no login JSON HTTP RPA',
-        });
       }
     } catch {
-      // probe next login endpoint
+      // try next
     }
   }
 
@@ -755,35 +718,6 @@ async function executeLightweightHttpInspection(
     ? resolveCandidateEndpoint(baseUrl, server.rpaConfig.loginUrl.trim())
     : baseUrl;
 
-  for (const target of [loginEntryUrl, configTargetUrl, clientsTargetUrl]) {
-    const check = await validatePublicHttpsUrl(target);
-    if (!check.valid) {
-      return {
-        ok: false,
-        httpStatus: null,
-        actionUsed: 'HTTP_LIGHTWEIGHT_RPA',
-        message: check.error || `URL bloqueada pela proteção SSRF (${target}).`,
-        customers: [],
-        detectedFields: [],
-        plans: [],
-        infoDiagnostic: {
-          engine: 'HTTP_LIGHTWEIGHT_RPA',
-          currentUrl: target,
-          clientsTargetUrl,
-          configTargetUrl,
-          visibleText: '',
-          interceptedApiUrls: [],
-          interceptedApiDetails: [],
-          creditsExtracted: null,
-          creditsSource: 'ssrf_blocked',
-          screenshotDataUrl: null,
-        },
-        clientsRawSample: null,
-        plansRawSample: null,
-      };
-    }
-  }
-
   const session = await createHttpSessionState(server, baseUrl);
   const probedDetails: ProbedEndpointDetail[] = [];
   const probedUrlSet = new Set<string>();
@@ -800,32 +734,6 @@ async function executeLightweightHttpInspection(
     capturedJsonPayloads,
     htmlSnapshots,
   });
-
-  if (!authRes.ok && authRes.cloudflareBlocked) {
-    return {
-      ok: false,
-      httpStatus: authRes.httpStatus ?? 403,
-      actionUsed: 'HTTP_LIGHTWEIGHT_RPA',
-      message: authRes.authError || 'Bloqueio Cloudflare.',
-      customers: [],
-      detectedFields: [],
-      plans: [],
-      infoDiagnostic: {
-        engine: 'HTTP_LIGHTWEIGHT_RPA',
-        currentUrl: authRes.lastUrl,
-        clientsTargetUrl,
-        configTargetUrl,
-        visibleText: extractVisibleTextSummary(authRes.lastHtml || ''),
-        interceptedApiUrls: Array.from(probedUrlSet),
-        interceptedApiDetails: probedDetails,
-        creditsExtracted: null,
-        creditsSource: 'cloudflare_blocked',
-        screenshotDataUrl: null,
-      },
-      clientsRawSample: null,
-      plansRawSample: null,
-    };
-  }
 
   if (!authRes.ok) {
     return {
@@ -941,7 +849,6 @@ async function executeLightweightHttpInspection(
     }
   };
 
-  // 1. Query configurable Planos/Config route (default: /store/config) + internal JSON equivalents
   let bestPlans: ParsedExternalPlan[] = [];
   let plansRawSample: unknown = null;
   let configHtml = '';
@@ -995,7 +902,6 @@ async function executeLightweightHttpInspection(
     }
   }
 
-  // 2. Query configurable Clientes route (default: /iptv/clients) + internal JSON equivalents
   let bestCustomers: ParsedExternalCustomer[] = [];
   let bestDetectedFields: string[] = [];
   let clientsRawSample: unknown = null;
@@ -1063,7 +969,6 @@ async function executeLightweightHttpInspection(
     }
   }
 
-  // 3. Query profile/dashboard endpoints if exact credits weren't found yet
   let creditInfo = extractExactCreditsFromPayloads(capturedJsonPayloads, htmlSnapshots);
   if (creditInfo.credits === undefined) {
     const profileCandidates = Array.from(
@@ -1192,6 +1097,8 @@ export async function inspectPanelWithHttp(
   return promise;
 }
 
+export const inspectPanelWithStealthBrowser = inspectPanelWithHttp;
+
 export async function renewCustomerViaHttp(
   server: ServerRecord,
   params: { externalId?: string | null; username: string; days: number },
@@ -1264,7 +1171,7 @@ export async function renewCustomerViaHttp(
             break;
           }
         } catch {
-          // continue checking derived routes
+          // continue
         }
       }
     }
@@ -1402,7 +1309,7 @@ export async function renewCustomerViaHttp(
           };
         }
       } catch {
-        // try next endpoint
+        // try next
       }
     }
 
@@ -1413,3 +1320,5 @@ export async function renewCustomerViaHttp(
     };
   });
 }
+
+export const renewCustomerViaStealthBrowser = renewCustomerViaHttp;

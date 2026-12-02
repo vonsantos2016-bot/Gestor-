@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as cheerio from 'cheerio';
 import { CookieJar } from 'tough-cookie';
-import { decryptSecret } from '../crypto.ts';
+import { decryptSecret, encryptSecret } from '../crypto.ts';
 import {
   extractTokenFromLoginResponse,
   logExternalPanelHttpError,
@@ -17,6 +17,7 @@ import type { ServerRecord } from '../types.ts';
 import {
   extractCreditsFromHtml,
   extractCreditsFromJson,
+  getByDotPath,
   parseCustomersWithMapping,
   parseHtmlCustomers,
   parseHtmlPlans,
@@ -208,11 +209,88 @@ async function createHttpSessionState(server: ServerRecord, baseUrl: string): Pr
   return { jar, bearerToken };
 }
 
+function extractApiKeyFromContent(text: string, json?: unknown): string | null {
+  if (json && typeof json === 'object') {
+    const found =
+      getByDotPath(json, 'api_key') ||
+      getByDotPath(json, 'apiKey') ||
+      getByDotPath(json, 'key') ||
+      getByDotPath(json, 'token') ||
+      getByDotPath(json, 'access_token') ||
+      getByDotPath(json, 'user_info.api_key') ||
+      getByDotPath(json, 'data.api_key');
+    if (typeof found === 'string' && found.trim().length >= 6) {
+      return found.trim();
+    }
+  }
+  if (!text) return null;
+  const patterns = [
+    /['"]?api_key['"]?\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /['"]?apiKey['"]?\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /['"]?api-key['"]?\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /['"]?key['"]?\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /['"]?token['"]?\s*[:=]\s*['"]([a-zA-Z0-9_\-\.\/]{8,})['"]/i,
+    /api_key=([a-zA-Z0-9_\-\.\/]{8,})/i,
+    /apiKey=([a-zA-Z0-9_\-\.\/]{8,})/i,
+  ];
+  for (const pat of patterns) {
+    const m = text.match(pat);
+    if (m && m[1] && m[1].length >= 8) {
+      return m[1].trim();
+    }
+  }
+  try {
+    const $ = cheerio.load(text);
+    const metaKey = $('meta[name="api-key"], meta[name="apiKey"], meta[name="api_key"]').attr('content');
+    if (metaKey && metaKey.trim().length >= 8) return metaKey.trim();
+    const inputKey = $('input[name="api_key"], input[name="apiKey"], input[id*="api_key" i]').val();
+    if (typeof inputKey === 'string' && inputKey.trim().length >= 8) return inputKey.trim();
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function ensureApiKeyQueryAndHeaders(
+  urlStr: string,
+  session: HttpSessionState,
+  headers: Headers,
+): string {
+  const apiKey = session.bearerToken;
+  if (apiKey) {
+    if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${apiKey}`);
+    if (!headers.has('X-API-Key')) headers.set('X-API-Key', apiKey);
+    if (!headers.has('x-api-key')) headers.set('x-api-key', apiKey);
+    if (!headers.has('x-access-token')) headers.set('x-access-token', apiKey);
+
+    if (
+      urlStr.includes('/manager-api') ||
+      urlStr.includes('api.php') ||
+      (urlStr.includes('action=') && !urlStr.includes('/api/'))
+    ) {
+      try {
+        const u = new URL(urlStr);
+        if (!u.searchParams.has('api_key')) {
+          u.searchParams.set('api_key', apiKey);
+        }
+        return u.toString();
+      } catch {
+        const sep = urlStr.includes('?') ? '&' : '?';
+        if (!urlStr.includes('api_key=')) {
+          return `${urlStr}${sep}api_key=${encodeURIComponent(apiKey)}`;
+        }
+      }
+    }
+  }
+  return urlStr;
+}
+
 async function fetchHttpWithSession(
   initialUrl: string,
   init: RequestInit,
   session: HttpSessionState,
   maxRedirects = 5,
+  server?: ServerRecord,
 ): Promise<{ response: Response; finalUrl: string; bodyText: string; sentHeaders: Headers }> {
   let currentUrl = String(initialUrl || '').trim();
   let currentMethod = (init.method || 'GET').toUpperCase();
@@ -232,17 +310,8 @@ async function fetchHttpWithSession(
     if (!headers.has('Accept-Language')) {
       headers.set('Accept-Language', 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7');
     }
-    if (session.bearerToken) {
-      if (!headers.has('Authorization')) {
-        headers.set('Authorization', `Bearer ${session.bearerToken}`);
-      }
-      if (!headers.has('X-API-Key')) {
-        headers.set('X-API-Key', session.bearerToken);
-      }
-      if (!headers.has('x-access-token')) {
-        headers.set('x-access-token', session.bearerToken);
-      }
-    }
+    currentUrl = ensureApiKeyQueryAndHeaders(currentUrl, session, headers);
+
     const jarCookie = await session.jar.getCookieString(currentUrl);
     if (jarCookie) {
       headers.set('Cookie', jarCookie);
@@ -280,6 +349,14 @@ async function fetchHttpWithSession(
     }
 
     const bodyText = await response.text();
+    if (!session.bearerToken && server && bodyText) {
+      const foundKey = extractApiKeyFromContent(bodyText, tryParseJson(bodyText));
+      if (foundKey) {
+        session.bearerToken = foundKey;
+        server.credentials.apiKeyEnc = encryptSecret(foundKey);
+        persistStore();
+      }
+    }
     return { response, finalUrl: currentUrl, bodyText, sentHeaders: headers };
   }
 
@@ -855,6 +932,9 @@ async function executeLightweightHttpInspection(
 
   const planCandidateUrls = Array.from(
     new Set([
+      `${baseUrl}/manager-api?action=packages`,
+      `${baseUrl}/manager-api?action=config`,
+      `${baseUrl}/manager-api?action=plans`,
       ...deriveInternalRouteApiCandidates(baseUrl, configPath),
       ...(server.customActions?.plans
         ? [resolveCandidateEndpoint(baseUrl, server.customActions.plans)]
@@ -911,6 +991,8 @@ async function executeLightweightHttpInspection(
 
   const clientCandidateUrls = Array.from(
     new Set([
+      `${baseUrl}/manager-api?action=lines`,
+      `${baseUrl}/manager-api?action=clients`,
       ...deriveInternalRouteApiCandidates(baseUrl, clientsPath),
       ...(server.rpaConfig?.clientsPageUrl
         ? [resolveCandidateEndpoint(baseUrl, server.rpaConfig.clientsPageUrl)]
@@ -974,6 +1056,8 @@ async function executeLightweightHttpInspection(
     const profileCandidates = Array.from(
       new Set(
         [
+          `${baseUrl}/manager-api?action=user_info`,
+          `${baseUrl}/manager-api?action=me`,
           server.customActions?.info
             ? resolveCandidateEndpoint(baseUrl, server.customActions.info)
             : null,
@@ -1199,6 +1283,13 @@ export async function renewCustomerViaHttp(
     const idOrUser = encodeURIComponent(resolvedExternalId || params.username);
     const candidateRenewUrls = Array.from(
       new Set([
+        `${baseUrl}/manager-api?action=renew&username=${encodeURIComponent(params.username)}&days=${params.days}`,
+        `${baseUrl}/manager-api?action=extend_line&username=${encodeURIComponent(params.username)}&days=${params.days}`,
+        `${baseUrl}/manager-api?action=extend&username=${encodeURIComponent(params.username)}&days=${params.days}`,
+        `${baseUrl}/manager-api?action=renew_line&username=${encodeURIComponent(params.username)}&days=${params.days}`,
+        `${baseUrl}/manager-api?action=prolong&username=${encodeURIComponent(params.username)}&days=${params.days}`,
+        `${baseUrl}/manager-api?action=renew`,
+        `${baseUrl}/manager-api?action=extend_line`,
         ...(server.customActions?.renew
           ? [resolveCandidateEndpoint(baseUrl, server.customActions.renew)]
           : []),

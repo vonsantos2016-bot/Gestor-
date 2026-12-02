@@ -265,6 +265,7 @@ export interface WhatsappBotSession {
   whatsappNormalized: string;
   pausedUntil: string | null;
   lastTestCreatedAt: string | null;
+  sessionClosedAt?: string | null;
   lastInteractionAt: string;
 }
 

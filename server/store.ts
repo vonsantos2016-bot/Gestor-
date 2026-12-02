@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
 import { encryptSecret } from './crypto.ts';
 import { normalizeOptionalRoutePath } from './panelAuthHelpers.ts';
@@ -84,6 +85,7 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
 
 let state: DatabaseState = loadInitialState();
 let pgPool: Pool | null = null;
+let supabaseClient: SupabaseClient | null = null;
 let pgSyncInFlight = false;
 let pgSyncQueued = false;
 
@@ -200,7 +202,7 @@ function writeLocalStoreFile(): void {
 }
 
 async function flushToPostgres(): Promise<void> {
-  if (!pgPool) return;
+  if (!pgPool && !supabaseClient) return;
   if (pgSyncInFlight) {
     pgSyncQueued = true;
     return;
@@ -209,13 +211,29 @@ async function flushToPostgres(): Promise<void> {
   try {
     do {
       pgSyncQueued = false;
-      const snapshot = JSON.stringify(state);
-      await pgPool.query(
-        `INSERT INTO painelsync_store (id, payload, updated_at)
-         VALUES ('main', $1::jsonb, NOW())
-         ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-        [snapshot],
-      );
+      if (pgPool) {
+        const snapshot = JSON.stringify(state);
+        await pgPool.query(
+          `INSERT INTO painelsync_store (id, payload, updated_at)
+           VALUES ('main', $1::jsonb, NOW())
+           ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+          [snapshot],
+        );
+      } else if (supabaseClient) {
+        const { error } = await supabaseClient
+          .from('painelsync_store')
+          .upsert(
+            {
+              id: 'main',
+              payload: state,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'id' },
+          );
+        if (error) {
+          throw new Error(error.message);
+        }
+      }
     } while (pgSyncQueued);
   } catch (err) {
     console.error('Supabase/PostgreSQL sync error:', err instanceof Error ? err.message : err);
@@ -224,60 +242,97 @@ async function flushToPostgres(): Promise<void> {
   }
 }
 
-export async function initStore(): Promise<{ mode: 'postgres' | 'json' }> {
+export async function initStore(): Promise<{ mode: 'postgres' | 'supabase' | 'json' }> {
   const databaseUrl = process.env.DATABASE_URL?.trim();
-  if (!databaseUrl) {
-    return { mode: 'json' };
-  }
+  const supabaseUrl = process.env.SUPABASE_URL?.trim();
+  const supabaseKey = process.env.SUPABASE_KEY?.trim();
 
-  try {
-    const isLocalHost =
-      databaseUrl.includes('localhost') ||
-      databaseUrl.includes('127.0.0.1') ||
-      process.env.PGSSLMODE === 'disable';
+  if (databaseUrl) {
+    try {
+      const isLocalHost =
+        databaseUrl.includes('localhost') ||
+        databaseUrl.includes('127.0.0.1') ||
+        process.env.PGSSLMODE === 'disable';
 
-    pgPool = new Pool({
-      connectionString: databaseUrl,
-      ssl: isLocalHost ? false : { rejectUnauthorized: false },
-      max: 5,
-      connectionTimeoutMillis: 5000,
-    });
+      pgPool = new Pool({
+        connectionString: databaseUrl,
+        ssl: isLocalHost ? false : { rejectUnauthorized: false },
+        max: 5,
+        connectionTimeoutMillis: 5000,
+      });
 
-    await pgPool.query(`
-      CREATE TABLE IF NOT EXISTS painelsync_store (
-        id TEXT PRIMARY KEY,
-        payload JSONB NOT NULL,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      await pgPool.query(`
+        CREATE TABLE IF NOT EXISTS painelsync_store (
+          id TEXT PRIMARY KEY,
+          payload JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+
+      const res = await pgPool.query<{ payload: Partial<DatabaseState> }>(
+        `SELECT payload FROM painelsync_store WHERE id = 'main' LIMIT 1`,
       );
-    `);
 
-    const res = await pgPool.query<{ payload: Partial<DatabaseState> }>(
-      `SELECT payload FROM painelsync_store WHERE id = 'main' LIMIT 1`,
-    );
+      if (res.rows.length > 0 && res.rows[0].payload) {
+        const hydrated = normalizeParsedState(res.rows[0].payload);
+        Object.assign(state, hydrated);
+        writeLocalStoreFile();
+      } else {
+        await flushToPostgres();
+      }
 
-    if (res.rows.length > 0 && res.rows[0].payload) {
-      const hydrated = normalizeParsedState(res.rows[0].payload);
-      Object.assign(state, hydrated);
-      writeLocalStoreFile();
-    } else {
-      await flushToPostgres();
+      console.log('PainelSync storage connected to PostgreSQL successfully.');
+      return { mode: 'postgres' };
+    } catch (err) {
+      console.error(
+        'Failed to connect DATABASE_URL; trying SUPABASE_URL/local fallback:',
+        err instanceof Error ? err.message : err,
+      );
+      pgPool = null;
     }
-
-    console.log('PainelSync storage connected to PostgreSQL successfully.');
-    return { mode: 'postgres' };
-  } catch (err) {
-    console.error(
-      'Failed to connect DATABASE_URL; falling back to local data/store.json:',
-      err instanceof Error ? err.message : err,
-    );
-    pgPool = null;
-    return { mode: 'json' };
   }
+
+  if (supabaseUrl && supabaseKey) {
+    try {
+      supabaseClient = createClient(supabaseUrl, supabaseKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+
+      const { data, error } = await supabaseClient
+        .from('painelsync_store')
+        .select('payload')
+        .eq('id', 'main')
+        .maybeSingle();
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      if (data?.payload) {
+        const hydrated = normalizeParsedState(data.payload as Partial<DatabaseState>);
+        Object.assign(state, hydrated);
+        writeLocalStoreFile();
+      } else {
+        await flushToPostgres();
+      }
+
+      console.log('PainelSync storage connected to Supabase API successfully.');
+      return { mode: 'supabase' };
+    } catch (err) {
+      console.error(
+        'Failed to connect SUPABASE_URL/SUPABASE_KEY; falling back to local data/store.json:',
+        err instanceof Error ? err.message : err,
+      );
+      supabaseClient = null;
+    }
+  }
+
+  return { mode: 'json' };
 }
 
 export function persistStore(): void {
   writeLocalStoreFile();
-  if (pgPool) {
+  if (pgPool || supabaseClient) {
     void flushToPostgres();
   }
 }

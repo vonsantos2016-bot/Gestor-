@@ -383,7 +383,7 @@ test('WhatsApp message formatters interpolate senha, servidor, link_pagamento, a
   assert.ok(receipt.includes('+30 dias'));
 });
 
-test('processWhatsappChatbotMessage handles menu, PIX renewal, access data, 30d trial cooldown, and 4h operator handoff', async () => {
+test('processWhatsappChatbotMessage enforces pre-collection silence, removes free trial option, handles menu/PIX/access/close/handoff', async () => {
   const db = getDb();
   const tenantId = newId('tnt');
   const serverId = newId('srv');
@@ -504,6 +504,14 @@ test('processWhatsappChatbotMessage handles menu, PIX renewal, access data, 30d 
     updatedAt: now,
   });
 
+  // Contato não cadastrado também deve ficar em silêncio absoluto (nunca enviar menu antes de cobrança)
+  const unknownSilentRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5511977776666@s.whatsapp.net',
+    incomingText: 'oi',
+  });
+  assert.equal(unknownSilentRes.ignored, true);
+
   const menuRes = await processWhatsappChatbotMessage({
     tenantId,
     remoteJid,
@@ -511,6 +519,7 @@ test('processWhatsappChatbotMessage handles menu, PIX renewal, access data, 30d 
   });
   assert.equal(menuRes.action, 'MENU');
   assert.ok(menuRes.replyText?.includes('1 — Renovar Assinatura'));
+  assert.ok(!menuRes.replyText?.includes('Gerar Teste Grátis'));
   assert.ok(menuRes.replyText?.includes('9 — Encerrar Atendimento'));
 
   const pixRes = await processWhatsappChatbotMessage({
@@ -531,19 +540,37 @@ test('processWhatsappChatbotMessage handles menu, PIX renewal, access data, 30d 
   assert.ok(accessRes.replyText?.includes('carlos_tv'));
   assert.ok(accessRes.replyText?.includes('senha_bot_123'));
 
-  const trial1 = await processWhatsappChatbotMessage({
+  // Opção 3 não gera mais teste automático; cai no menu sem opção de teste
+  const option3Res = await processWhatsappChatbotMessage({
     tenantId,
     remoteJid,
     incomingText: '3',
   });
-  assert.equal(trial1.action, 'FREE_TRIAL');
+  assert.equal(option3Res.action, 'MENU');
+  assert.ok(!option3Res.replyText?.includes('Teste Grátis'));
 
-  const trial2 = await processWhatsappChatbotMessage({
+  // Encerrar atendimento (opção 9) deve fechar sessão até novo ciclo de cobrança
+  const closeRes = await processWhatsappChatbotMessage({
     tenantId,
     remoteJid,
-    incomingText: '3',
+    incomingText: '9',
   });
-  assert.equal(trial2.action, 'FREE_TRIAL_BLOCKED');
+  assert.equal(closeRes.action, 'CLOSE_SESSION');
+
+  const afterCloseRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: 'oi',
+  });
+  assert.equal(afterCloseRes.ignored, true);
+  assert.ok(afterCloseRes.reason?.startsWith('SESSION_CLOSED'));
+
+  // Simular nova cobrança disparada posteriormente para desbloquear próximo ciclo
+  const nextCycleTime = new Date(Date.now() + 5000).toISOString();
+  const inv = db.invoices.find((i) => i.customerId === customerId && i.whatsappSent);
+  if (inv) {
+    inv.updatedAt = nextCycleTime;
+  }
 
   const handoff = await processWhatsappChatbotMessage({
     tenantId,

@@ -88,8 +88,10 @@ let pgSyncInFlight = false;
 let pgSyncQueued = false;
 
 const BAK_STORE_PATH = path.join(DATA_DIR, 'store.json.bak');
+const TMP_PERSISTENT_BACKUP_PATH = path.resolve('/tmp', 'painelsync_store_backup.json');
 
 function loadInitialState(): DatabaseState {
+  // 1. Try store.json
   try {
     if (fs.existsSync(STORE_PATH)) {
       const raw = fs.readFileSync(STORE_PATH, 'utf8');
@@ -103,6 +105,7 @@ function loadInitialState(): DatabaseState {
       if (hasData) {
         try {
           fs.writeFileSync(BAK_STORE_PATH, raw, 'utf8');
+          fs.writeFileSync(TMP_PERSISTENT_BACKUP_PATH, raw, 'utf8');
         } catch {
           // ignore
         }
@@ -113,7 +116,7 @@ function loadInitialState(): DatabaseState {
     // ignore parse error
   }
 
-  // Tentar restaurar do backup store.json.bak se store.json estiver vazio ou corrompido
+  // 2. Try store.json.bak
   try {
     if (fs.existsSync(BAK_STORE_PATH)) {
       const rawBak = fs.readFileSync(BAK_STORE_PATH, 'utf8');
@@ -126,6 +129,7 @@ function loadInitialState(): DatabaseState {
       ) {
         try {
           fs.writeFileSync(STORE_PATH, rawBak, 'utf8');
+          fs.writeFileSync(TMP_PERSISTENT_BACKUP_PATH, rawBak, 'utf8');
         } catch {
           // ignore
         }
@@ -134,6 +138,33 @@ function loadInitialState(): DatabaseState {
     }
   } catch {
     // ignore bak error
+  }
+
+  // 3. Try /tmp/painelsync_store_backup.json (survives container redeploy / git push)
+  try {
+    if (fs.existsSync(TMP_PERSISTENT_BACKUP_PATH)) {
+      const rawTmp = fs.readFileSync(TMP_PERSISTENT_BACKUP_PATH, 'utf8');
+      const parsedTmp = JSON.parse(rawTmp) as Partial<DatabaseState>;
+      const normalizedTmp = normalizeParsedState(parsedTmp);
+      if (
+        (normalizedTmp.tenants?.length || 0) > 0 ||
+        (normalizedTmp.servers?.length || 0) > 0 ||
+        (normalizedTmp.customers?.length || 0) > 0
+      ) {
+        try {
+          if (!fs.existsSync(DATA_DIR)) {
+            fs.mkdirSync(DATA_DIR, { recursive: true });
+          }
+          fs.writeFileSync(STORE_PATH, rawTmp, 'utf8');
+          fs.writeFileSync(BAK_STORE_PATH, rawTmp, 'utf8');
+        } catch {
+          // ignore
+        }
+        return normalizedTmp;
+      }
+    }
+  } catch {
+    // ignore tmp error
   }
 
   return createEmptyState();
@@ -154,6 +185,7 @@ function writeLocalStoreFile(): void {
     if (hasData) {
       try {
         fs.writeFileSync(BAK_STORE_PATH, jsonStr, 'utf8');
+        fs.writeFileSync(TMP_PERSISTENT_BACKUP_PATH, jsonStr, 'utf8');
       } catch {
         // ignore
       }
@@ -733,3 +765,25 @@ export function seedWorkspaceForSuperAdmin(tenant: Tenant, owner: User): void {
 
   persistStore();
 }
+
+export function exportStateJson(): string {
+  return JSON.stringify(state, null, 2);
+}
+
+export function importStateJson(jsonStr: string): boolean {
+  try {
+    const parsed = JSON.parse(jsonStr) as Partial<DatabaseState>;
+    const normalized = normalizeParsedState(parsed);
+    const hasData =
+      (normalized.tenants?.length || 0) > 0 ||
+      (normalized.servers?.length || 0) > 0 ||
+      (normalized.customers?.length || 0) > 0;
+    if (!hasData) return false;
+    state = normalized;
+    persistStore();
+    return true;
+  } catch {
+    return false;
+  }
+}
+

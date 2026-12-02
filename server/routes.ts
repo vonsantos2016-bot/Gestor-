@@ -59,7 +59,9 @@ import {
   computeEffectiveCustomerStatus,
   createDiagnosticErrorScreenshotSvg,
   ensureTenantWhatsappConfig,
+  exportStateJson,
   getDb,
+  importStateJson,
   isCustomerNotDeleted,
   newId,
   persistStore,
@@ -4275,6 +4277,25 @@ export function createApiRouter(): express.Router {
         },
       },
     });
+  });
+
+  // GET /api/admin/system/export-backup
+  router.get('/admin/system/export-backup', requireSuperAdmin, (_req: AuthenticatedRequest, res) => {
+    const backupJson = exportStateJson();
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename=painelsync-backup-${new Date().toISOString().slice(0, 10)}.json`);
+    res.send(backupJson);
+  });
+
+  // POST /api/admin/system/import-backup
+  router.post('/admin/system/import-backup', requireSuperAdmin, (req: AuthenticatedRequest, res) => {
+    const jsonStr = typeof req.body?.backupJson === 'string' ? req.body.backupJson : JSON.stringify(req.body);
+    const success = importStateJson(jsonStr);
+    if (!success) {
+      res.status(400).json({ error: 'Arquivo de backup inválido ou sem dados suficientes.' });
+      return;
+    }
+    res.json({ success: true, message: 'Backup restaurado com sucesso!' });
   });
 
   return router;

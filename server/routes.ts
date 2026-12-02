@@ -2898,9 +2898,16 @@ export function createApiRouter(): express.Router {
       res.status(400).json({ error: 'Parâmetros tenantId e token obrigatórios para conexão OAuth.' });
       return;
     }
-    const decoded = verifyAccessToken(token);
+    let decoded = verifyAccessToken(token);
+    if (!decoded) {
+      // Fallback: if query token wasn't passed, check Authorization header if available
+      const authHeader = req.headers.authorization || '';
+      if (authHeader.startsWith('Bearer ')) {
+        decoded = verifyAccessToken(authHeader.slice(7).trim());
+      }
+    }
     if (!decoded || decoded.tenantId !== tenantId) {
-      res.status(401).json({ error: 'Token de autenticação inválido para o tenant.' });
+      res.status(401).json({ error: 'Token de autenticação inválido ou ausente para o tenant.' });
       return;
     }
 

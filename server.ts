@@ -11,7 +11,7 @@ import { initStore } from './server/store.ts';
 async function startServer() {
   await initStore();
   const app = express();
-  const PORT = Number.parseInt(process.env.PORT || '3000', 10);
+  const PORT = Number(process.env.PORT) || 80;
 
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
@@ -42,7 +42,7 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, allowedHosts: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);

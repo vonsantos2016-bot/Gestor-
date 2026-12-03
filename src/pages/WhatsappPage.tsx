@@ -23,6 +23,7 @@ import { api } from '../lib/api';
 import type {
   BaileysSessionStatus,
   BaileysSessionSummary,
+  BotTriggerRule,
   CollectionSequenceResult,
   InvoiceItem,
   InvoiceStage,
@@ -102,6 +103,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [instanceName, setInstanceName] = useState('atendimento-principal');
   const [active, setActive] = useState(false);
   const [autoCollectionEnabled, setAutoCollectionEnabled] = useState(true);
+  const [botTriggerRule, setBotTriggerRule] = useState<BotTriggerRule>('AFTER_COLLECTION_OR_EXACT_MATCH');
   const [billingMessageTemplate, setBillingMessageTemplate] = useState('');
   const [renewalReceiptTemplate, setRenewalReceiptTemplate] = useState('');
   const [reminderDaysBefore, setReminderDaysBefore] = useState(3);
@@ -228,11 +230,17 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         setInstanceName(c.instanceName || 'atendimento-principal');
         setActive(c.active);
         setAutoCollectionEnabled(c.autoCollectionEnabled !== false);
+        setBotTriggerRule(c.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH');
         setBillingMessageTemplate(c.billingMessageTemplate);
         setRenewalReceiptTemplate(c.renewalReceiptTemplate || '');
         setReminderDaysBefore(c.reminderDaysBefore);
         setAntiBanLevel(c.antiBanLevel || 'REINFORCED');
-        if (c.botWelcomeMessage) setBotWelcomeMessage(c.botWelcomeMessage);
+        if (c.botWelcomeMessage) {
+          setBotWelcomeMessage({
+            ...c.botWelcomeMessage,
+            text: c.botWelcomeMessage.text.replace(/\n*5\s*✨[^\n]*/gi, '').trim(),
+          });
+        }
         if (c.botOption1Renew) setBotOption1Renew(c.botOption1Renew);
         if (c.botOption2Data) setBotOption2Data(c.botOption2Data);
         if (c.botOption3Trial) setBotOption3Trial(c.botOption3Trial);
@@ -381,34 +389,26 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   };
 
   const toggleOption5Ai = () => {
-    const nextState = !botAiEnabled;
-    setBotAiEnabled(nextState);
-    if (nextState) {
-      setBotWelcomeMessage((prev) => {
-        if (/5\s*✨|ajuda para integrar/i.test(prev.text)) return prev;
-        const option5Line = '5 ✨ Ajuda para Integrar Painel / Gateway';
-        const zeroMatch = prev.text.match(/\n(?=0\s*[—\-–])/);
-        const nextText =
-          zeroMatch && zeroMatch.index !== undefined
-            ? `${prev.text.slice(0, zeroMatch.index)}\n${option5Line}${prev.text.slice(zeroMatch.index)}`
-            : `${prev.text.trimEnd()}\n${option5Line}`;
-        return { ...prev, text: nextText };
-      });
-    }
+    setBotAiEnabled((prev) => !prev);
   };
 
   const saveWhatsappSettings = async () => {
     setSaving(true);
     try {
+      const cleanWelcomeMessage = {
+        ...botWelcomeMessage,
+        text: botWelcomeMessage.text.replace(/\n*5\s*✨[^\n]*/gi, '').trim(),
+      };
       const res = await api.updateWhatsappConfig({
         instanceName,
         active,
         autoCollectionEnabled,
+        botTriggerRule,
         billingMessageTemplate,
         renewalReceiptTemplate,
         reminderDaysBefore,
         antiBanLevel,
-        botWelcomeMessage,
+        botWelcomeMessage: cleanWelcomeMessage,
         botOption1Renew,
         botOption2Data,
         botOption3Trial,
@@ -848,176 +848,280 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
 
       {connectionCard}
 
-      {/* Native Baileys Chatbot & Human Support Alerts */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        <div className="flex items-start justify-between gap-4">
+      <form onSubmit={handleSubmit} className="space-y-6">
+        {/* Card 2: Configuração Geral do Chatbot, Blindagem Anti-Ban, Templates & Cobranças */}
+        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <div className="flex items-start gap-2.5">
             <Bot className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" />
             <div>
-              <h3 className="font-display text-sm font-bold text-slate-900">
-                Chatbot de Autoatendimento Nativo (Baileys)
+              <h3 className="font-display text-base font-bold text-slate-900">
+                Chatbot de Autoatendimento Nativo (Baileys) & Cobranças
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Ativo automaticamente assim que seu WhatsApp estiver conectado — sem precisar de
-                webhook externo. Opções disponíveis para seus clientes: <strong>1</strong>{' '}
-                Renovar/PIX, <strong>2</strong> Meus Dados de Acesso, <strong>3</strong> Teste
-                Grátis (1 por número a cada {botTrialBlockDays} dias)
-                {botAiEnabled ? (
-                  <>
-                    , <strong>5 ✨</strong> Assistente IA de Suporte
-                  </>
-                ) : null}
-                , <strong>0</strong> Falar com Atendente (pausa o bot por 4h).
+                Menu principal sempre ativo com as opções: <strong>1</strong> Renovar/PIX,{' '}
+                <strong>2</strong> Meus Dados de Acesso, <strong>3</strong> Teste Grátis (1 por
+                número a cada {botTrialBlockDays} dias), <strong>0</strong> Falar com Atendente e{' '}
+                <strong>9</strong> Encerrar Atendimento.
+                {botAiEnabled
+                  ? ' A Opção 5 ✨ está ativa e é anexada automaticamente ao final do menu.'
+                  : ''}
               </p>
             </div>
           </div>
-        </div>
 
-        {openAlerts.length > 0 && (
-          <div className="pt-3 border-t border-slate-100 space-y-2">
-            <p className="text-xs font-semibold text-amber-800 flex items-center gap-1.5">
-              <BellRing className="w-3.5 h-3.5" />
-              Solicitações de Atendente Humano (Opção 0):
-            </p>
-            <div className="divide-y divide-amber-100 border border-amber-200 rounded-lg bg-amber-50/60">
-              {openAlerts.map((alert) => (
-                <div
-                  key={alert.id}
-                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-                >
-                  <div>
-                    <p className="font-semibold text-slate-900">
-                      {alert.customerName}{' '}
-                      <span className="font-mono text-slate-500">({alert.whatsappNormalized})</span>
-                    </p>
-                    <p className="text-slate-600">{alert.message}</p>
+          {openAlerts.length > 0 && (
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <p className="text-xs font-semibold text-amber-800 flex items-center gap-1.5">
+                <BellRing className="w-3.5 h-3.5" />
+                Solicitações de Atendente Humano (Opção 0):
+              </p>
+              <div className="divide-y divide-amber-100 border border-amber-200 rounded-lg bg-amber-50/60">
+                {openAlerts.map((alert) => (
+                  <div
+                    key={alert.id}
+                    className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <p className="font-semibold text-slate-900">
+                        {alert.customerName}{' '}
+                        <span className="font-mono text-slate-500">({alert.whatsappNormalized})</span>
+                      </p>
+                      <p className="text-slate-600">{alert.message}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={resolvingId === alert.id}
+                      onClick={() => void handleResolveAlert(alert.id)}
+                      className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50"
+                    >
+                      {resolvingId === alert.id ? 'Retomando...' : 'Marcar como Atendido / Retomar Bot'}
+                    </button>
                   </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Configuração Geral do Chatbot e Sessão */}
+          <div className="pt-4 border-t border-slate-100 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Identificação da Sessão
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={instanceName}
+                  onChange={(e) => setInstanceName(e.target.value)}
+                  placeholder="atendimento-principal"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Dias de Antecedência da Cobrança (D-{reminderDaysBefore})
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={15}
+                  value={reminderDaysBefore}
+                  onChange={(e) => setReminderDaysBefore(Number.parseInt(e.target.value, 10) || 3)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={active}
+                  onChange={(e) => setActive(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-blue-700"
+                />
+                <span className="text-sm text-slate-700">
+                  Ativar Chatbot e envios via WhatsApp Baileys (autoatendimento, cobranças e loja)
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoCollectionEnabled}
+                  onChange={(e) => setAutoCollectionEnabled(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-blue-700"
+                />
+                <span className="text-sm text-slate-700">
+                  Permitir disparos automáticos da régua (D-{reminderDaysBefore}, D-1, D-0, D+1 e D+3)
+                </span>
+              </label>
+            </div>
+
+            {/* Regras de Disparo do Chatbot */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <label className="block text-xs font-semibold text-slate-900">
+                Regras de Disparo do Chatbot
+              </label>
+              <p className="text-[11px] text-slate-600">
+                Define quando o chatbot responde às mensagens recebidas no WhatsApp conectado.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                {[
+                  {
+                    id: 'AFTER_COLLECTION_OR_EXACT_MATCH',
+                    label: 'Após cobrança + Combinação exata [Recomendado]',
+                    desc: 'Responde clientes após cobrança ou quem enviar oi, menu, 1, 2, 3, 0 ou 9',
+                  },
+                  {
+                    id: 'AFTER_COLLECTION_ONLY',
+                    label: 'Somente após cobrança',
+                    desc: 'Silêncio para contatos sem cobrança ativa (exceto Opção 5 se ativa)',
+                  },
+                  {
+                    id: 'ALWAYS_ACTIVE',
+                    label: 'Sempre ativo (Qualquer mensagem)',
+                    desc: 'Responde qualquer mensagem recebida no privado com o menu ou fallback',
+                  },
+                ].map((rule) => {
+                  const selected = botTriggerRule === rule.id;
+                  return (
+                    <button
+                      key={rule.id}
+                      type="button"
+                      onClick={() => setBotTriggerRule(rule.id as BotTriggerRule)}
+                      className={`p-3 text-left rounded-lg border transition-all ${
+                        selected
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                          : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <p className="text-xs font-bold">{rule.label}</p>
+                      <p className={`text-[10px] mt-0.5 ${selected ? 'text-slate-300' : 'text-slate-500'}`}>
+                        {rule.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Nível de Blindagem Anti-Banimento */}
+            <div className="p-4 rounded-xl bg-blue-50/60 border border-blue-200 space-y-2">
+              <label className="block text-xs font-semibold text-blue-900">
+                Nível de Blindagem Anti-Banimento (Baileys)
+              </label>
+              <p className="text-[11px] text-blue-700">
+                Regula o tempo de leitura simulada, digitação progressiva e espaçamento da fila de mensagens para máxima segurança contra bloqueios do WhatsApp.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                {[
+                  { id: 'MODERATE', label: 'Moderado', desc: 'Respostas mais rápidas (foco em velocidade)' },
+                  { id: 'REINFORCED', label: 'Reforçado [Recomendado]', desc: 'Simulação de leitura, digitação natural e fila FIFO' },
+                  { id: 'MAX_SECURITY', label: 'Máxima Segurança', desc: 'Delays estendidos e respiro prolongado entre mensagens' },
+                ].map((lvl) => {
+                  const selected = antiBanLevel === lvl.id;
+                  return (
+                    <button
+                      key={lvl.id}
+                      type="button"
+                      onClick={() => setAntiBanLevel(lvl.id as any)}
+                      className={`p-3 text-left rounded-lg border transition-all ${
+                        selected
+                          ? 'bg-blue-700 text-white border-blue-700 shadow-sm'
+                          : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <p className="text-xs font-bold">{lvl.label}</p>
+                      <p className={`text-[10px] mt-0.5 ${selected ? 'text-blue-100' : 'text-slate-500'}`}>{lvl.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Editor de Falas, Menus e Mídias do Chatbot */}
+          <div className="pt-4 border-t border-slate-100 space-y-4">
+            <div className="space-y-1">
+              <h4 className="font-display text-xs font-bold text-slate-900">
+                Templates das Mensagens do Chatbot (1, 2, 3, 0, 9 e Cobranças)
+              </h4>
+              <p className="text-xs text-slate-600">
+                Personalize todas as respostas enviadas pelo robô em tempo real. Suporta Spintax (<code className="font-mono text-blue-700">{'{Olá|Oi|Tudo bem?}'}</code>) e envio de áudio PTT ou imagem.
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 pb-2">
+                <span className="text-[11px] font-medium text-slate-500">Variáveis disponíveis:</span>
+                {[
+                  '{{nome}}',
+                  '{{usuario}}',
+                  '{{senha}}',
+                  '{{servidor}}',
+                  '{{plano}}',
+                  '{{valor}}',
+                  '{{vencimento}}',
+                  '{{pix_copia_cola}}',
+                  '{{link_pagamento}}',
+                  '{{dias}}',
+                ].map((v) => (
                   <button
+                    key={v}
                     type="button"
-                    disabled={resolvingId === alert.id}
-                    onClick={() => void handleResolveAlert(alert.id)}
-                    className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50"
+                    onClick={() => void handleCopy(v, `Variável ${v} copiada!`)}
+                    className="px-2 py-0.5 text-[11px] font-mono text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors"
+                    title="Clique para copiar"
                   >
-                    {resolvingId === alert.id ? 'Retomando...' : 'Marcar como Atendido / Retomar Bot'}
+                    {v}
                   </button>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
-        )}
 
-        <div className="pt-4 border-t border-slate-100 space-y-4">
-          <div className="p-4 rounded-xl bg-blue-50/60 border border-blue-200 space-y-2">
-            <label className="block text-xs font-semibold text-blue-900">
-              Nível de Blindagem Anti-Banimento (Baileys)
-            </label>
-            <p className="text-[11px] text-blue-700">
-              Regula o tempo de leitura simulada, digitação progressiva e espaçamento da fila de mensagens para máxima segurança contra bloqueios do WhatsApp.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-              {[
-                { id: 'MODERATE', label: 'Moderado', desc: 'Respostas mais rápidas (foco em velocidade)' },
-                { id: 'REINFORCED', label: 'Reforçado [Recomendado]', desc: 'Simulação de leitura, digitação natural e fila FIFO' },
-                { id: 'MAX_SECURITY', label: 'Máxima Segurança', desc: 'Delays estendidos e respiro prolongado entre mensagens' },
-              ].map((lvl) => {
-                const selected = antiBanLevel === lvl.id;
-                return (
-                  <button
-                    key={lvl.id}
-                    type="button"
-                    onClick={() => setAntiBanLevel(lvl.id as any)}
-                    className={`p-3 text-left rounded-lg border transition-all ${
-                      selected
-                        ? 'bg-blue-700 text-white border-blue-700 shadow-sm'
-                        : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <p className="text-xs font-bold">{lvl.label}</p>
-                    <p className={`text-[10px] mt-0.5 ${selected ? 'text-blue-100' : 'text-slate-500'}`}>{lvl.desc}</p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <h4 className="font-display text-xs font-bold text-slate-900">
-              Editor de Falas, Menus e Mídias do Chatbot
-            </h4>
-            <p className="text-xs text-slate-600">
-              Personalize todas as respostas enviadas pelo robô em tempo real. Suporta Spintax (<code className="font-mono text-blue-700">{'{Olá|Oi|Tudo bem?}'}</code>) e envio de áudio PTT ou imagem.
-            </p>
-            <div className="flex flex-wrap items-center gap-1.5 pt-1 pb-2">
-              <span className="text-[11px] font-medium text-slate-500">Variáveis disponíveis:</span>
-              {[
-                '{{nome}}',
-                '{{usuario}}',
-                '{{senha}}',
-                '{{servidor}}',
-                '{{plano}}',
-                '{{valor}}',
-                '{{vencimento}}',
-                '{{pix_copia_cola}}',
-                '{{link_pagamento}}',
-                '{{dias}}',
-              ].map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() => void handleCopy(v, `Variável ${v} copiada!`)}
-                  className="px-2 py-0.5 text-[11px] font-mono text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors"
-                  title="Clique para copiar"
-                >
-                  {v}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {renderBotEditor(
-              'Menu Principal / Boas-vindas',
-              'Exibida quando o cliente envia mensagem pela primeira vez ou solicita o menu.',
-              botWelcomeMessage,
-              setBotWelcomeMessage,
-            )}
-            {renderBotEditor(
-              'Opção 1 — Renovar / PIX',
-              'Mensagem enviada ao solicitar renovação e gerar o PIX automático.',
-              botOption1Renew,
-              setBotOption1Renew,
-            )}
-            {renderBotEditor(
-              'Opção 2 — Meus Dados de Acesso',
-              'Mensagem com os dados da conta, usuário, senha, servidor e vencimento.',
-              botOption2Data,
-              setBotOption2Data,
-            )}
-            {renderBotEditor(
-              'Opção 3 — Teste Grátis (Entrega)',
-              'Mensagem enviada após criar o teste na manager-api com usuário, senha, plano e vencimento.',
-              botOption3Trial,
-              setBotOption3Trial,
-            )}
-            {renderBotEditor(
-              'Opção 3 — Aviso de Teste Já Utilizado (Trava Anti-Abuso)',
-              `Enviada se o número já solicitou teste grátis nos últimos ${botTrialBlockDays} dias.`,
-              botOption3TrialBlocked,
-              setBotOption3TrialBlocked,
-            )}
-            {renderBotEditor(
-              'Opção 0 — Falar com Atendente',
-              'Mensagem de transferência e aviso de pausa de 4 horas no bot.',
-              botOption0Handoff,
-              setBotOption0Handoff,
-            )}
-            {renderBotEditor(
-              'Opção 9 — Encerrar Atendimento',
-              'Mensagem de encerramento de sessão e despedida.',
-              botOption9Close,
-              setBotOption9Close,
-            )}
-            <div className="md:col-span-2">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {renderBotEditor(
+                'Menu Principal / Boas-vindas',
+                'Exibida quando o cliente envia oi/menu. (Se a Opção 5 ✨ estiver ativa, ela é anexada automaticamente no final).',
+                botWelcomeMessage,
+                setBotWelcomeMessage,
+              )}
+              {renderBotEditor(
+                'Opção 1 — Renovar / PIX',
+                'Mensagem enviada ao solicitar renovação e gerar o PIX automático.',
+                botOption1Renew,
+                setBotOption1Renew,
+              )}
+              {renderBotEditor(
+                'Opção 2 — Meus Dados de Acesso',
+                'Mensagem com os dados da conta, usuário, senha, servidor e vencimento.',
+                botOption2Data,
+                setBotOption2Data,
+              )}
+              {renderBotEditor(
+                'Opção 3 — Teste Grátis (Entrega)',
+                'Mensagem enviada após criar o teste na manager-api com usuário, senha, plano e vencimento.',
+                botOption3Trial,
+                setBotOption3Trial,
+              )}
+              {renderBotEditor(
+                'Opção 3 — Aviso de Teste Já Utilizado (Trava Anti-Abuso)',
+                `Enviada se o número já solicitou teste grátis nos últimos ${botTrialBlockDays} dias.`,
+                botOption3TrialBlocked,
+                setBotOption3TrialBlocked,
+              )}
+              {renderBotEditor(
+                'Opção 0 — Falar com Atendente',
+                'Mensagem de transferência e aviso de pausa de 4 horas no bot.',
+                botOption0Handoff,
+                setBotOption0Handoff,
+              )}
+              {renderBotEditor(
+                'Opção 9 — Encerrar Atendimento',
+                'Mensagem de encerramento de sessão e despedida.',
+                botOption9Close,
+                setBotOption9Close,
+              )}
               {renderBotEditor(
                 'Opção Inválida / Fallback',
                 'Enviada quando o cliente digita algo fora das opções do menu.',
@@ -1025,159 +1129,202 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                 setBotFallback,
               )}
             </div>
-          </div>
 
-          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-            <div>
-              <h4 className="font-semibold text-xs text-slate-900">
-                Configuração da Opção 3 — Teste Grátis (Integração manager-api)
-              </h4>
-              <p className="text-[11px] text-slate-500">
-                Usa automaticamente a URL e a Chave do painel/pessoal já configuradas no servidor do cliente (ou primeiro servidor online) para gerar o teste via <code className="font-mono text-slate-700">/manager-api</code>.
-              </p>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
               <div>
-                <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                  Parâmetro <code className="font-mono">action</code> de teste
-                </label>
-                <input
-                  type="text"
-                  value={botTrialActionName}
-                  onChange={(e) => setBotTrialActionName(e.target.value)}
-                  placeholder="create_test"
-                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                />
+                <h4 className="font-semibold text-xs text-slate-900">
+                  Configuração da Opção 3 — Teste Grátis (Integração manager-api)
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Usa automaticamente a URL e a Chave do painel/pessoal já configuradas no servidor do cliente (ou primeiro servidor online) para gerar o teste via <code className="font-mono text-slate-700">/manager-api</code>.
+                </p>
               </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                  ID do Pacote / Plano de Teste (opcional)
-                </label>
-                <input
-                  type="text"
-                  value={botTrialPackageId}
-                  onChange={(e) => setBotTrialPackageId(e.target.value)}
-                  placeholder="Ex: 1 (deixe vazio se padrão)"
-                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                  Dias de bloqueio por número
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={365}
-                  value={botTrialBlockDays}
-                  onChange={(e) =>
-                    setBotTrialBlockDays(Math.max(1, Number.parseInt(e.target.value, 10) || 30))
-                  }
-                  className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-indigo-50/50 border border-indigo-200 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <Sparkles className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <h4 className="font-semibold text-xs text-indigo-950">
-                    Opção 5 (5 ✨) — Assistente IA de Suporte e Integração
-                  </h4>
-                  <p className="text-[11px] text-indigo-800 mt-0.5">
-                    Exibe a opção <strong>5 ✨ Ajuda para Integrar Painel / Gateway</strong> no menu principal e responde dúvidas técnicas passo a passo com leitura de prints (Gemini Vision em RAM). Acesso livre e ilimitado para o número conectado/admin; Tenants liberados na Gestão de Tenants respeitam a cota diária abaixo.
-                  </p>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Parâmetro <code className="font-mono">action</code> de teste
+                  </label>
+                  <input
+                    type="text"
+                    value={botTrialActionName}
+                    onChange={(e) => setBotTrialActionName(e.target.value)}
+                    placeholder="create_test"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    ID do Pacote / Plano de Teste (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={botTrialPackageId}
+                    onChange={(e) => setBotTrialPackageId(e.target.value)}
+                    placeholder="Ex: 1 (deixe vazio se padrão)"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Dias de bloqueio por número
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={botTrialBlockDays}
+                    onChange={(e) =>
+                      setBotTrialBlockDays(Math.max(1, Number.parseInt(e.target.value, 10) || 30))
+                    }
+                    className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                  />
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-xs font-semibold text-indigo-950">
-                  {botAiEnabled ? 'Ativa' : 'Desativada'}
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={botAiEnabled}
-                  aria-label="Ativar ou Desativar Opção 5 Assistente IA"
-                  onClick={toggleOption5Ai}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors ${
-                    botAiEnabled ? 'bg-indigo-700' : 'bg-slate-300'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
-                      botAiEnabled ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
               <div>
-                <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                  Sessão / Número Baileys Principal
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Template da Mensagem de Cobrança Automática
                 </label>
-                <select
-                  value={botAiPrimarySessionTenantId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setBotAiPrimarySessionTenantId(nextId);
-                    const matched = baileysSessions.find((s) => s.tenantId === nextId);
-                    if (matched?.phoneNumber) {
-                      setBotAiPrimaryPhoneNumber(matched.phoneNumber);
-                    }
-                  }}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
-                >
-                  <option value="CURRENT">
-                    Sessão atual ({baileysSession.phoneNumber ? `+${baileysSession.phoneNumber}` : instanceName})
-                  </option>
-                  {baileysSessions.map((s) => (
-                    <option key={s.tenantId} value={s.tenantId}>
-                      {s.instanceName} {s.phoneNumber ? `(+${s.phoneNumber})` : ''} · {s.status}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                  Número(s) Extra(s) do Admin/Dono (sem cota)
-                </label>
-                <input
-                  type="text"
-                  value={botAiAdminNumbers}
-                  onChange={(e) => setBotAiAdminNumbers(e.target.value)}
-                  placeholder="Ex: 5571999999999, 5511988887777"
-                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                <textarea
+                  rows={3}
+                  value={billingMessageTemplate}
+                  onChange={(e) => setBillingMessageTemplate(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                 />
-                <p className="text-[10px] text-slate-500 mt-1">
-                  O próprio número conectado no Baileys já possui acesso Admin automático.
+                <p className="mt-1 text-[11px] text-slate-500 font-mono">
+                  Variáveis: {'{{nome}}'}, {'{{usuario}}'}, {'{{senha}}'}, {'{{servidor}}'},{' '}
+                  {'{{plano}}'}, {'{{valor}}'}, {'{{vencimento}}'}, {'{{dias}}'},{' '}
+                  {'{{pix_copia_cola}}'}, {'{{link_pagamento}}'}
                 </p>
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                  Limite Diário de Mensagens IA por Tenant
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Template do Comprovante de Renovação (Webhook Pix Pago)
                 </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={1000}
-                  value={botAiDailyLimit}
-                  onChange={(e) =>
-                    setBotAiDailyLimit(
-                      Math.max(1, Math.min(1000, Number.parseInt(e.target.value, 10) || 30)),
-                    )
-                  }
-                  className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                <textarea
+                  rows={3}
+                  value={renewalReceiptTemplate}
+                  onChange={(e) => setRenewalReceiptTemplate(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                 />
+                <p className="mt-1 text-[11px] text-slate-500 font-mono">
+                  Variáveis: {'{{nome}}'}, {'{{usuario}}'}, {'{{plano}}'}, {'{{valor}}'},{' '}
+                  {'{{vencimento}}'}, {'{{dias}}'}, {'{{txid}}'}
+                </p>
               </div>
             </div>
+          </div>
+        </section>
 
+        {/* Card 3: Módulo Opcional Separado — Opção 5 (Assistente IA) */}
+        <section className="bg-white border border-indigo-200 rounded-xl p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-200 flex items-center justify-center shrink-0">
+                <Sparkles className="w-4 h-4 text-indigo-700" />
+              </div>
+              <div>
+                <h3 className="font-display text-sm font-bold text-indigo-950">
+                  Módulo Opcional: Opção 5 (5 ✨) — Assistente IA de Suporte e Integração
+                </h3>
+                <p className="text-xs text-indigo-800 mt-0.5">
+                  Recurso 100% independente do chatbot principal. Quando ativo, apenas anexa{' '}
+                  <strong>5 ✨ Ajuda para Integrar Painel / Gateway</strong> ao final do Menu
+                  Principal e responde dúvidas técnicas com leitura de prints (Gemini Vision).
+                  Quando desativado, as opções <strong>1, 2, 3, 0 e 9</strong> continuam operando normalmente.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs font-semibold text-indigo-950">
+                {botAiEnabled ? 'Ativa' : 'Desativada'}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={botAiEnabled}
+                aria-label="Ativar ou Desativar Opção 5 Assistente IA"
+                onClick={toggleOption5Ai}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors ${
+                  botAiEnabled ? 'bg-indigo-700' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                    botAiEnabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                Sessão / Número Baileys Principal
+              </label>
+              <select
+                value={botAiPrimarySessionTenantId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setBotAiPrimarySessionTenantId(nextId);
+                  const matched = baileysSessions.find((s) => s.tenantId === nextId);
+                  if (matched?.phoneNumber) {
+                    setBotAiPrimaryPhoneNumber(matched.phoneNumber);
+                  }
+                }}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+              >
+                <option value="CURRENT">
+                  Sessão atual ({baileysSession.phoneNumber ? `+${baileysSession.phoneNumber}` : instanceName})
+                </option>
+                {baileysSessions.map((s) => (
+                  <option key={s.tenantId} value={s.tenantId}>
+                    {s.instanceName} {s.phoneNumber ? `(+${s.phoneNumber})` : ''} · {s.status}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                Número(s) Extra(s) do Admin/Dono (sem cota)
+              </label>
+              <input
+                type="text"
+                value={botAiAdminNumbers}
+                onChange={(e) => setBotAiAdminNumbers(e.target.value)}
+                placeholder="Ex: 5571999999999, 5511988887777"
+                className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                O próprio número conectado no Baileys já possui acesso Admin automático.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                Limite Diário de Mensagens IA por Tenant
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={1000}
+                value={botAiDailyLimit}
+                onChange={(e) =>
+                  setBotAiDailyLimit(
+                    Math.max(1, Math.min(1000, Number.parseInt(e.target.value, 10) || 30)),
+                  )
+                }
+                className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {renderBotEditor(
               'Opção 5 — Mensagem de Acesso Não Liberado',
               'Enviada quando o número não pertence a um Tenant ativo com Suporte IA liberado (nem ao Admin).',
@@ -1186,161 +1333,55 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
             )}
 
             {renderBotEditor(
-              'Opção 5 — Mensagem Inicial de Entrada no Modo IA',
-              'Primeira pergunta ou saudação enviada quando o usuário digita 5 ou solicita ajuda com painel/gateway (padrão: "Em que posso te ajudar hoje?").',
+              'Opção 5 — Saudação Inicial no Modo IA',
+              'Primeira pergunta enviada quando o usuário digita 5 ou solicita ajuda com painel/gateway.',
               botAiWelcomeMessage,
               setBotAiWelcomeMessage,
             )}
+          </div>
 
-            <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="font-semibold text-xs text-slate-900">
-                    Contexto / Base de Conhecimento da IA (System Instruction)
-                  </h4>
-                  <p className="text-[11px] text-slate-500">
-                    Pré-preenchido automaticamente com todos os gateways, campos OAuth/PIX, painéis REST (/manager-api) e Web Session RPA do PainelSync.
-                  </p>
-                </div>
-                {defaultAiSystemContext && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBotAiSystemContext(defaultAiSystemContext);
-                      onNotify('success', 'Base de conhecimento padrão do PainelSync restaurada no editor.');
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Restaurar Base PainelSync
-                  </button>
-                )}
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-semibold text-xs text-slate-900">
+                  Contexto / Base de Conhecimento da IA (System Instruction)
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Pré-preenchido automaticamente com todos os gateways, campos OAuth/PIX, painéis REST (/manager-api) e Web Session RPA do PainelSync.
+                </p>
               </div>
-              <textarea
-                rows={7}
-                value={botAiSystemContext}
-                onChange={(e) => setBotAiSystemContext(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
-              />
+              {defaultAiSystemContext && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBotAiSystemContext(defaultAiSystemContext);
+                    onNotify('success', 'Base de conhecimento padrão do PainelSync restaurada no editor.');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Restaurar Base PainelSync
+                </button>
+              )}
             </div>
-          </div>
-
-          <div className="pt-2 flex justify-end">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void saveWhatsappSettings()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {saving ? 'Salvando...' : 'Salvar Falas e Teste do Chatbot'}
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <form
-        onSubmit={handleSubmit}
-        className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
-      >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Identificação da Sessão
-            </label>
-            <input
-              type="text"
-              required
-              value={instanceName}
-              onChange={(e) => setInstanceName(e.target.value)}
-              placeholder="atendimento-principal"
-              className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+            <textarea
+              rows={6}
+              value={botAiSystemContext}
+              onChange={(e) => setBotAiSystemContext(e.target.value)}
+              className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
             />
           </div>
+        </section>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Dias de Antecedência (D-{reminderDaysBefore})
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={15}
-              value={reminderDaysBefore}
-              onChange={(e) => setReminderDaysBefore(Number.parseInt(e.target.value, 10) || 3)}
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1">
-            Template da Mensagem de Cobrança Automática
-          </label>
-          <textarea
-            rows={3}
-            value={billingMessageTemplate}
-            onChange={(e) => setBillingMessageTemplate(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-          />
-          <p className="mt-1 text-xs text-slate-500 font-mono">
-            Variáveis: {'{{nome}}'}, {'{{usuario}}'}, {'{{senha}}'}, {'{{servidor}}'},{' '}
-            {'{{plano}}'}, {'{{valor}}'}, {'{{vencimento}}'}, {'{{dias}}'},{' '}
-            {'{{pix_copia_cola}}'}, {'{{link_pagamento}}'}
-          </p>
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1">
-            Template do Comprovante de Renovação (Enviado após Webhook Pix Pago)
-          </label>
-          <textarea
-            rows={2}
-            value={renewalReceiptTemplate}
-            onChange={(e) => setRenewalReceiptTemplate(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-          />
-          <p className="mt-1 text-xs text-slate-500 font-mono">
-            Variáveis: {'{{nome}}'}, {'{{usuario}}'}, {'{{plano}}'}, {'{{valor}}'},{' '}
-            {'{{vencimento}}'}, {'{{dias}}'}, {'{{txid}}'}
-          </p>
-        </div>
-
-        <div className="space-y-2 pt-1">
-          <label className="flex items-center gap-2.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={active}
-              onChange={(e) => setActive(e.target.checked)}
-              className="w-4 h-4 rounded border-slate-300 text-blue-700"
-            />
-            <span className="text-sm text-slate-700">
-              Ativar envios e chatbot via WhatsApp Baileys (credenciais, cobranças, loja e menu)
-            </span>
-          </label>
-
-          <label className="flex items-center gap-2.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoCollectionEnabled}
-              onChange={(e) => setAutoCollectionEnabled(e.target.checked)}
-              className="w-4 h-4 rounded border-slate-300 text-blue-700"
-            />
-            <span className="text-sm text-slate-700">
-              Permitir disparos automáticos nos horários comerciais (D-{reminderDaysBefore}, D-1,
-              D-0, D+1 e D+3)
-            </span>
-          </label>
-        </div>
-
-        <div className="pt-4 border-t border-slate-100 flex justify-end">
+        {/* Botão Único Unificado de Salvamento */}
+        <div className="flex justify-end">
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50"
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg shadow-sm transition-colors disabled:opacity-50"
           >
             <Save className="w-4 h-4" />
-            {saving ? 'Salvando...' : 'Salvar Configuração'}
+            {saving ? 'Salvando...' : 'Salvar Todas as Configurações'}
           </button>
         </div>
       </form>

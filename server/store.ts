@@ -630,6 +630,7 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
       instanceName: 'principal',
       active: false,
       autoCollectionEnabled: true,
+      botTriggerRule: 'AFTER_COLLECTION_OR_EXACT_MATCH',
       billingMessageTemplate:
         'Olá {{nome}}, seu acesso no plano {{plano}} vence em {{vencimento}}. Utilize o código Pix abaixo para renovar automaticamente por +{{dias}} dias.',
       renewalReceiptTemplate: DEFAULT_RENEWAL_RECEIPT_TEMPLATE,
@@ -690,11 +691,24 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
     persistStore();
   } else {
     if (existing.antiBanLevel === undefined) existing.antiBanLevel = 'REINFORCED';
+    if (existing.botTriggerRule === undefined) {
+      existing.botTriggerRule = 'AFTER_COLLECTION_OR_EXACT_MATCH';
+    }
     if (existing.renewalReceiptTemplate === undefined) {
       existing.renewalReceiptTemplate = DEFAULT_RENEWAL_RECEIPT_TEMPLATE;
     }
     if (existing.autoCollectionEnabled === undefined) {
       existing.autoCollectionEnabled = true;
+    }
+    if (!existing.botWelcomeMessage || !existing.botWelcomeMessage.text?.trim()) {
+      existing.botWelcomeMessage = { text: DEFAULT_BOT_WELCOME_TEMPLATE, mediaType: 'text' };
+    } else {
+      const cleanedWelcome = existing.botWelcomeMessage.text.replace(/\n*5\s*✨[^\n]*/gi, '').trim();
+      const hasMainOptions = /1\s*[—\-–]/.test(cleanedWelcome) && /2\s*[—\-–]/.test(cleanedWelcome);
+      existing.botWelcomeMessage = {
+        ...existing.botWelcomeMessage,
+        text: hasMainOptions ? cleanedWelcome : DEFAULT_BOT_WELCOME_TEMPLATE,
+      };
     }
     if (
       !existing.botOption2Data ||

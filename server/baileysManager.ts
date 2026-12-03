@@ -597,10 +597,9 @@ export async function connectBaileysSession(
         const hasImage = Boolean(m?.imageMessage);
 
         if (isFromMeSelfChat) {
-          if (!aiActiveOnSession) continue;
           const trimmed = incomingText.trim();
           const isExplicitSelfTrigger =
-            /^(menu|5(\s*✨.*)?|ia|ajuda\s+painel|integrar\s+painel|suporte\s*ia|assistente\s*ia|ajuda\s+gateway|integrar\s+gateway)$/i.test(
+            /^(menu|oi|olá|ola|start|ajuda|help|teste|1|2|3|0|9|sair|voltar|5(\s*✨.*)?|ia|ajuda\s+painel|integrar\s+painel|suporte\s*ia|assistente\s*ia|ajuda\s+gateway|integrar\s+gateway)$/i.test(
               trimmed,
             );
           if (!chatInAiMode && !isExplicitSelfTrigger) {

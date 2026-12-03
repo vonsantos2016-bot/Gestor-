@@ -476,9 +476,12 @@ test('processWhatsappChatbotMessage enforces pre-collection silence, removes fre
     updatedAt: now,
   });
 
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.botTriggerRule = 'AFTER_COLLECTION_ONLY';
+
   const remoteJid = '5511988887777@s.whatsapp.net';
 
-  // Antes da cobrança ser enviada, o bot deve permanecer em silêncio (ignored: true)
+  // Antes da cobrança ser enviada (no modo AFTER_COLLECTION_ONLY), o bot deve permanecer em silêncio (ignored: true)
   const silentRes = await processWhatsappChatbotMessage({
     tenantId,
     remoteJid,
@@ -626,6 +629,197 @@ test('processWhatsappChatbotMessage enforces pre-collection silence, removes fre
     text: 'Oi',
   });
   assert.equal(wppSend.delivered, false);
+});
+
+test('Chatbot works 100% decoupled when Option 5 is OFF and annexes Option 5 cleanly when ON', async (t) => {
+  const db = getDb();
+  const tenantId = newId('tnt');
+  const serverId = newId('srv');
+  const planId = newId('pln');
+  const gatewayId = newId('gtw');
+  const customerId = newId('cus');
+  const now = new Date().toISOString();
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId);
+    db.servers = db.servers.filter((item) => item.id !== serverId);
+    db.plans = db.plans.filter((item) => item.id !== planId);
+    db.gateways = db.gateways.filter((item) => item.id !== gatewayId);
+    db.customers = db.customers.filter((item) => item.id !== customerId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((item) => item.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((item) => item.tenantId !== tenantId);
+  });
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant Desacoplado',
+    slug: `dec-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2027-01-01T00:00:00Z',
+    createdAt: now,
+  });
+
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Servidor Principal',
+    type: 'XUI_ONE',
+    url: 'https://sandbox-dec.exemplo.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 50,
+    creditsRemaining: 50,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: {
+      usernameEnc: encryptSecret('admin'),
+      passwordEnc: encryptSecret('pass'),
+      apiKeyEnc: encryptSecret('key'),
+      proxyEnc: '',
+    },
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Mensal',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: 'MENSAL',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.gateways.push({
+    id: gatewayId,
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    label: 'MP Decoupled',
+    sandbox: true,
+    active: true,
+    apiKeyEnc: encryptSecret('mp_key'),
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.customers.push({
+    id: customerId,
+    tenantId,
+    serverId,
+    planId,
+    name: 'Maria Cliente',
+    whatsapp: '5511977771111',
+    email: 'maria@exemplo.com',
+    username: 'maria_tv',
+    passwordEnc: encryptSecret('maria123'),
+    status: 'ACTIVE',
+    expiresAt: '2027-01-20T15:00:00Z',
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.active = true;
+  wpp.botAiEnabled = false;
+  wpp.botTriggerRule = 'AFTER_COLLECTION_OR_EXACT_MATCH';
+
+  const leadJid = '5511966662222@s.whatsapp.net';
+  const customerJid = '5511977771111@s.whatsapp.net';
+
+  // Random unrelated message from non-customer is ignored under AFTER_COLLECTION_OR_EXACT_MATCH
+  const noiseRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: leadJid,
+    incomingText: 'bom preço tem aí?',
+  });
+  assert.equal(noiseRes.ignored, true);
+
+  // Exact match 'oi' returns complete menu WITHOUT Option 5 when Option 5 switch is OFF
+  const menuRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: leadJid,
+    incomingText: 'oi',
+  });
+  assert.equal(menuRes.action, 'MENU');
+  assert.ok(menuRes.replyText?.includes('1 — Renovar Assinatura / Gerar PIX'));
+  assert.ok(menuRes.replyText?.includes('2 — Meus Dados de Acesso'));
+  assert.ok(menuRes.replyText?.includes('3 — Teste Grátis'));
+  assert.ok(menuRes.replyText?.includes('0 — Falar com Atendente'));
+  assert.ok(menuRes.replyText?.includes('9 — Encerrar Atendimento'));
+  assert.ok(!menuRes.replyText?.includes('5 ✨'));
+
+  // Typing '5' when Option 5 is OFF returns fallback without crashing or entering AI mode
+  const fiveOffRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: leadJid,
+    incomingText: '5',
+  });
+  assert.equal(fiveOffRes.action, 'FALLBACK');
+  assert.ok(fiveOffRes.replyText?.includes('Opção inválida'));
+
+  // Lead without collection can still generate Free Trial via Option 3
+  const leadTrialRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: leadJid,
+    incomingText: '3',
+  });
+  assert.equal(leadTrialRes.action, 'FREE_TRIAL');
+  assert.ok(leadTrialRes.replyText?.includes('Acesso liberado com sucesso!'));
+
+  // Registered customer can still use Option 1 and Option 2 even with Option 5 OFF
+  const custPix = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: customerJid,
+    incomingText: '1',
+    baseHostUrl: 'https://painelsync.exemplo.com',
+  });
+  assert.equal(custPix.action, 'RENEW_PIX');
+
+  const custData = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: customerJid,
+    incomingText: '2',
+  });
+  assert.equal(custData.action, 'ACCESS_DATA');
+  assert.ok(custData.replyText?.includes('maria_tv'));
+
+  // Closing with '9' and reopening with 'menu' works with Option 5 OFF
+  const closeRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: customerJid,
+    incomingText: '9',
+  });
+  assert.equal(closeRes.action, 'CLOSE_SESSION');
+
+  const reopenRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: customerJid,
+    incomingText: 'menu',
+  });
+  assert.equal(reopenRes.action, 'MENU');
+  assert.ok(reopenRes.replyText?.includes('1 — Renovar Assinatura / Gerar PIX'));
+  assert.ok(!reopenRes.replyText?.includes('5 ✨'));
+
+  // Enabling Option 5 annexes it at the end while keeping all options intact
+  wpp.botAiEnabled = true;
+  const menuWithAiRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: customerJid,
+    incomingText: 'menu',
+  });
+  assert.equal(menuWithAiRes.action, 'MENU');
+  assert.ok(menuWithAiRes.replyText?.includes('1 — Renovar Assinatura / Gerar PIX'));
+  assert.ok(menuWithAiRes.replyText?.endsWith('5 ✨ Ajuda para Integrar Painel / Gateway'));
 });
 
 test('Option 5 AI Support enforces tenant authorization, 9th-digit BR matching, daily quota, admin bypass, and knowledge base auto-context', async (t) => {

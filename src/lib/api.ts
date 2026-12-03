@@ -440,6 +440,7 @@ export const api = {
     instanceName: string;
     active: boolean;
     autoCollectionEnabled?: boolean;
+    botTriggerRule?: import('../types').BotTriggerRule;
     billingMessageTemplate: string;
     renewalReceiptTemplate?: string;
     reminderDaysBefore: number;

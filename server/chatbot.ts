@@ -350,12 +350,13 @@ function checkAiSupportAccess(params: {
 }
 
 export function injectAiMenuOptionIfEnabled(menuText: string, aiEnabled: boolean): string {
+  const cleanMenu = menuText.replace(/\n*5\s*✨[^\n]*/gi, '').trim();
+  const safeBaseMenu = cleanMenu || DEFAULT_BOT_WELCOME_TEMPLATE;
   if (!aiEnabled) {
-    return menuText.replace(/\n*5\s*✨[^\n]*/gi, '').trimEnd();
+    return safeBaseMenu;
   }
-  const cleanMenu = menuText.replace(/\n*5\s*✨[^\n]*/gi, '').trimEnd();
   const option5Line = '5 ✨ Ajuda para Integrar Painel / Gateway';
-  return `${cleanMenu}\n${option5Line}`;
+  return `${safeBaseMenu}\n${option5Line}`;
 }
 
 export interface ChatbotProcessParams {
@@ -415,6 +416,7 @@ export async function processWhatsappChatbotMessage(
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   cleanupOldAiSupportRecords(nowMs);
+  const wpp = ensureTenantWhatsappConfig(tenantId);
 
   let botSession = db.whatsappBotSessions.find(
     (s) => s.tenantId === tenantId && whatsappNumbersMatch(s.whatsappNormalized, whatsappNormalized),
@@ -437,6 +439,16 @@ export async function processWhatsappChatbotMessage(
 
   const effectiveAiConfig = resolveEffectiveAiConfig(tenantId, params.connectedPhoneNumber);
   const isAiOption5Enabled = Boolean(effectiveAiConfig);
+  if (!isAiOption5Enabled && botSession.aiSupportMode) {
+    botSession.aiSupportMode = false;
+  }
+  if (botSession.aiSupportMode && botSession.aiUpdatedAt) {
+    const aiAgeMs = nowMs - new Date(botSession.aiUpdatedAt).getTime();
+    if (Number.isFinite(aiAgeMs) && aiAgeMs > 2 * 60 * 60 * 1000) {
+      botSession.aiSupportMode = false;
+    }
+  }
+
   const rawCommand = cleanText.split(/\s+/)[0] || '';
   const command = rawCommand.replace(/[^\da-zA-Z]/g, '') || rawCommand;
   const isOption5Trigger =
@@ -469,25 +481,6 @@ export async function processWhatsappChatbotMessage(
       )
     : [];
 
-  // Regra 1: Gatilho Inicial (Bloqueio antes da cobrança) quando Opção 5 não está ativa na sessão
-  if (!isAiOption5Enabled) {
-    if (!customer) {
-      return {
-        ignored: true,
-        reason: 'COLLECTION_NOT_SENT_YET: Contato sem cobrança enviada.',
-        whatsappNormalized,
-      };
-    }
-
-    if (sentPendingInvoices.length === 0) {
-      return {
-        ignored: true,
-        reason: 'COLLECTION_NOT_SENT_YET: Aguardando disparo da mensagem automática de cobrança.',
-        whatsappNormalized,
-      };
-    }
-  }
-
   const isAdminOwner = effectiveAiConfig
     ? isSenderAdminOwner(
         effectiveAiConfig,
@@ -497,19 +490,55 @@ export async function processWhatsappChatbotMessage(
       )
     : false;
 
+  const triggerRule = wpp.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH';
+  const hasActiveCollection = Boolean(customer && sentPendingInvoices.length > 0);
+  const isInActiveAiMode = Boolean(isAiOption5Enabled && botSession.aiSupportMode);
+  const isGreetingOrMenuKeyword =
+    /^(menu|oi|olá|ola|bom dia|boa tarde|boa noite|start|ajuda|help|inicio|início|voltar|teste|teste\s*gr[aá]tis)$/i.test(
+      cleanText,
+    );
+  const isKnownMenuCommand = ['1', '2', '3', '0', '9', '5'].includes(command);
+  const isExactMatchTrigger =
+    isGreetingOrMenuKeyword || isKnownMenuCommand || isOption5Trigger;
+
+  if (!params.isFromMeSelfChat && !isInActiveAiMode) {
+    if (triggerRule === 'AFTER_COLLECTION_ONLY') {
+      const allowedByAi = isAiOption5Enabled && (isOption5Trigger || isAdminOwner);
+      if (!hasActiveCollection && !allowedByAi) {
+        return {
+          ignored: true,
+          reason: 'COLLECTION_NOT_SENT_YET: Aguardando disparo da mensagem automática de cobrança.',
+          whatsappNormalized,
+        };
+      }
+    } else if (triggerRule === 'AFTER_COLLECTION_OR_EXACT_MATCH') {
+      if (!hasActiveCollection && !isExactMatchTrigger) {
+        return {
+          ignored: true,
+          reason:
+            'TRIGGER_RULE_NO_MATCH: Aguardando cobrança enviada ou palavra-chave exata do menu.',
+          whatsappNormalized,
+        };
+      }
+    }
+  }
+
   if (botSession.sessionClosedAt) {
     const closedAtMs = new Date(botSession.sessionClosedAt).getTime();
     const hasNewerCollection = sentPendingInvoices.some((inv) => {
       const invTimeMs = new Date(inv.updatedAt || inv.createdAt).getTime();
       return invTimeMs > closedAtMs;
     });
-    const reopenForAiOrMenu =
-      isAiOption5Enabled &&
-      (Boolean(botSession.aiSupportMode) ||
+    const canReopenByRule =
+      triggerRule !== 'AFTER_COLLECTION_ONLY' &&
+      (isGreetingOrMenuKeyword ||
+        ['1', '2', '3', '0', '5'].includes(command) ||
         isOption5Trigger ||
-        isAdminOwner ||
-        /^(menu|oi|olá|ola|bom dia|boa tarde|boa noite|start|ajuda|help|5)/i.test(cleanText));
-    if (!hasNewerCollection && !reopenForAiOrMenu) {
+        triggerRule === 'ALWAYS_ACTIVE');
+    const canReopenByAi =
+      isAiOption5Enabled &&
+      (Boolean(botSession.aiSupportMode) || isOption5Trigger || isAdminOwner);
+    if (!hasNewerCollection && !canReopenByRule && !canReopenByAi) {
       return {
         ignored: true,
         reason: 'SESSION_CLOSED: Atendimento encerrado até o próximo ciclo de cobrança.',
@@ -519,7 +548,6 @@ export async function processWhatsappChatbotMessage(
     botSession.sessionClosedAt = null;
   }
 
-  const wpp = ensureTenantWhatsappConfig(tenantId);
   const baseHostUrl =
     params.baseHostUrl || (process.env.APP_URL ? process.env.APP_URL.trim() : undefined);
 
@@ -704,106 +732,108 @@ export async function processWhatsappChatbotMessage(
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
-  } else if (!customer || sentPendingInvoices.length === 0) {
-    actionTaken = 'MENU';
-    const menuTpl = buildWelcomeMenu(false);
-    if (['1', '2', '3'].includes(command)) {
-      replyText = `As opções *1*, *2* e *3* são para assinantes com cobrança ativa.\n\n${menuTpl.text}`;
-    } else {
-      replyText = menuTpl.text;
-      mediaType = menuTpl.mediaType;
-      mediaUrl = menuTpl.mediaUrl;
-    }
   } else if (command === '1') {
-    actionTaken = 'RENEW_PIX';
-    const gateway =
-      db.gateways.find((g) => g.tenantId === tenantId && g.active) ||
-      db.gateways.find((g) => g.tenantId === tenantId);
-
-    if (!gateway) {
+    if (!customer) {
+      actionTaken = 'RENEW_PIX_NO_CUSTOMER';
       replyText =
-        'No momento nenhum gateway PIX está disponível. Digite 0 para falar com um atendente ou 9 para encerrar.';
+        'Não encontramos uma assinatura ativa vinculada a este número.\n\nDigite *3* para gerar um Teste Grátis, *0* para falar com um atendente ou *menu* para ver as opções.';
     } else {
-      const amountCents = customer.planPriceCents || plan?.priceCents || 3500;
-      const webhookUrl = baseHostUrl
-        ? `${baseHostUrl.replace(/\/$/, '')}/api/webhooks/pix/${tenantId}/${gateway.provider}`
-        : undefined;
-      const generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
-        gateway,
-        amountCents,
-        merchantName: tenant.name,
-        description: `${plan?.name || 'Renovação'} - ${customer.name}`,
-        customerName: customer.name,
-        customerEmail: customer.email || undefined,
-        customerCpfCnpj: customer.cpfCnpj || undefined,
-        webhookUrl,
-        txidPrefix: 'BOT',
-      });
-      const chargeToken = crypto.randomBytes(12).toString('hex');
-      const charge: PixCharge = {
-        id: newId('pix'),
-        tenantId,
-        gatewayId: gateway.id,
-        provider: gateway.provider,
-        customerId: customer.id,
-        description: `${plan?.name || 'Renovação'} - Autoatendimento`,
-        chargeToken,
-        txid: generated.txid,
-        amountCents,
-        brCode: generated.brCode,
-        qrCodeDataUrl: generated.qrCodeDataUrl,
-        status: 'PENDING',
-        sandbox: gateway.sandbox,
-        expiresAt: new Date(nowMs + 60 * 60 * 1000).toISOString(),
-        paidAt: null,
-        createdAt: nowIso,
-      };
-      db.pixCharges.unshift(charge);
-      upsertInvoiceForCharge({
-        tenantId,
-        customer,
-        planId: customer.planId,
-        charge,
-        stage: 'MANUAL',
-        whatsappSent: true,
-      });
-      const payUrl = buildPublicPayUrl(chargeToken, baseHostUrl);
+      actionTaken = 'RENEW_PIX';
+      const gateway =
+        db.gateways.find((g) => g.tenantId === tenantId && g.active) ||
+        db.gateways.find((g) => g.tenantId === tenantId);
+
+      if (!gateway) {
+        replyText =
+          'No momento nenhum gateway PIX está disponível. Digite 0 para falar com um atendente ou 9 para encerrar.';
+      } else {
+        const amountCents = customer.planPriceCents || plan?.priceCents || 3500;
+        const webhookUrl = baseHostUrl
+          ? `${baseHostUrl.replace(/\/$/, '')}/api/webhooks/pix/${tenantId}/${gateway.provider}`
+          : undefined;
+        const generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
+          gateway,
+          amountCents,
+          merchantName: tenant.name,
+          description: `${plan?.name || 'Renovação'} - ${customer.name}`,
+          customerName: customer.name,
+          customerEmail: customer.email || undefined,
+          customerCpfCnpj: customer.cpfCnpj || undefined,
+          webhookUrl,
+          txidPrefix: 'BOT',
+        });
+        const chargeToken = crypto.randomBytes(12).toString('hex');
+        const charge: PixCharge = {
+          id: newId('pix'),
+          tenantId,
+          gatewayId: gateway.id,
+          provider: gateway.provider,
+          customerId: customer.id,
+          description: `${plan?.name || 'Renovação'} - Autoatendimento`,
+          chargeToken,
+          txid: generated.txid,
+          amountCents,
+          brCode: generated.brCode,
+          qrCodeDataUrl: generated.qrCodeDataUrl,
+          status: 'PENDING',
+          sandbox: gateway.sandbox,
+          expiresAt: new Date(nowMs + 60 * 60 * 1000).toISOString(),
+          paidAt: null,
+          createdAt: nowIso,
+        };
+        db.pixCharges.unshift(charge);
+        upsertInvoiceForCharge({
+          tenantId,
+          customer,
+          planId: customer.planId,
+          charge,
+          stage: 'MANUAL',
+          whatsappSent: true,
+        });
+        const payUrl = buildPublicPayUrl(chargeToken, baseHostUrl);
+        const resTpl = formatBotTemplate(
+          wpp.botOption1Renew,
+          'PIX gerado para {{nome}} ({{plano}}) — Valor: {{valor}}\n\nLink de pagamento:\n{{link_pagamento}}\n\nPIX Copia e Cola:\n{{pix_copia_cola}}',
+          {
+            nome: customer.name || 'Cliente',
+            usuario: customer.username,
+            servidor: server?.name || 'Principal',
+            plano: plan?.name || 'Assinatura',
+            valor: formatBrl(amountCents),
+            vencimento: expiryPt,
+            pix_copia_cola: generated.brCode,
+            link_pagamento: payUrl || '',
+            dias: String(plan?.durationDays || 30),
+          },
+        );
+        replyText = resTpl.text;
+        mediaType = resTpl.mediaType;
+        mediaUrl = resTpl.mediaUrl;
+      }
+    }
+  } else if (command === '2') {
+    if (!customer) {
+      actionTaken = 'ACCESS_DATA_NO_CUSTOMER';
+      replyText =
+        'Não encontramos dados de acesso vinculados a este número.\n\nDigite *3* para gerar um Teste Grátis, *0* para falar com um atendente ou *menu* para ver as opções.';
+    } else {
+      actionTaken = 'ACCESS_DATA';
       const resTpl = formatBotTemplate(
-        wpp.botOption1Renew,
-        'PIX gerado para {{nome}} ({{plano}}) — Valor: {{valor}}\n\nLink de pagamento:\n{{link_pagamento}}\n\nPIX Copia e Cola:\n{{pix_copia_cola}}',
+        wpp.botOption2Data,
+        DEFAULT_OPTION2_DATA_TEMPLATE,
         {
           nome: customer.name || 'Cliente',
           usuario: customer.username,
+          senha: plainPass || '******',
           servidor: server?.name || 'Principal',
-          plano: plan?.name || 'Assinatura',
-          valor: formatBrl(amountCents),
+          plano: plan?.name || 'Mensal',
           vencimento: expiryPt,
-          pix_copia_cola: generated.brCode,
-          link_pagamento: payUrl || '',
-          dias: String(plan?.durationDays || 30),
         },
       );
       replyText = resTpl.text;
       mediaType = resTpl.mediaType;
       mediaUrl = resTpl.mediaUrl;
     }
-  } else if (command === '2') {
-    actionTaken = 'ACCESS_DATA';
-    const resTpl = formatBotTemplate(
-      wpp.botOption2Data,
-      DEFAULT_OPTION2_DATA_TEMPLATE,
-      {
-        nome: customer.name || 'Cliente',
-        usuario: customer.username,
-        senha: plainPass || '******',
-        servidor: server?.name || 'Principal',
-        plano: plan?.name || 'Mensal',
-        vencimento: expiryPt,
-      },
-    );
-    replyText = resTpl.text;
-    mediaType = resTpl.mediaType;
-    mediaUrl = resTpl.mediaUrl;
   } else if (command === '3') {
     actionTaken = 'FREE_TRIAL';
     const blockDays = Math.max(1, Number(wpp.botTrialBlockDays) || 30);
@@ -941,10 +971,8 @@ export async function processWhatsappChatbotMessage(
       }
     }
   } else {
-    const isMenuTrigger =
-      /^(menu|oi|olá|ola|bom dia|boa tarde|boa noite|start|ajuda|help)/i.test(cleanText) ||
-      !['1', '2', '3', '0', '9'].includes(command);
-
+    const isMenuTrigger = isGreetingOrMenuKeyword;
+    actionTaken = isMenuTrigger ? 'MENU' : 'FALLBACK';
     const resTpl = buildWelcomeMenu(!isMenuTrigger);
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;

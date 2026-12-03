@@ -349,6 +349,11 @@ export interface BaileysSessionSummary {
   pushName: string | null;
 }
 
+export type BotTriggerRule =
+  | 'AFTER_COLLECTION_OR_EXACT_MATCH'
+  | 'AFTER_COLLECTION_ONLY'
+  | 'ALWAYS_ACTIVE';
+
 export interface WhatsappConfig {
   id: string;
   tenantId: string;
@@ -361,6 +366,7 @@ export interface WhatsappConfig {
   instanceName: string;
   active: boolean;
   autoCollectionEnabled: boolean;
+  botTriggerRule?: BotTriggerRule;
   billingMessageTemplate: string;
   renewalReceiptTemplate: string;
   reminderDaysBefore: number;

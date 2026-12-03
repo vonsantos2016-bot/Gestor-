@@ -3688,6 +3688,7 @@ export function createApiRouter(): express.Router {
         instanceName: config.instanceName,
         active: config.active,
         autoCollectionEnabled: config.autoCollectionEnabled !== false,
+        botTriggerRule: config.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH',
         billingMessageTemplate: config.billingMessageTemplate,
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
         reminderDaysBefore: config.reminderDaysBefore,
@@ -3773,6 +3774,12 @@ export function createApiRouter(): express.Router {
         config.antiBanLevel = level as any;
       }
     }
+    if (req.body?.botTriggerRule !== undefined) {
+      const rule = String(req.body.botTriggerRule).toUpperCase();
+      if (['AFTER_COLLECTION_OR_EXACT_MATCH', 'AFTER_COLLECTION_ONLY', 'ALWAYS_ACTIVE'].includes(rule)) {
+        config.botTriggerRule = rule as any;
+      }
+    }
 
     const parseBotTpl = (raw: any) => {
       if (!raw || typeof raw !== 'object') return undefined;
@@ -3783,7 +3790,13 @@ export function createApiRouter(): express.Router {
       };
     };
 
-    if (req.body?.botWelcomeMessage !== undefined) config.botWelcomeMessage = parseBotTpl(req.body.botWelcomeMessage);
+    if (req.body?.botWelcomeMessage !== undefined) {
+      const parsedWelcome = parseBotTpl(req.body.botWelcomeMessage);
+      if (parsedWelcome) {
+        parsedWelcome.text = parsedWelcome.text.replace(/\n*5\s*✨[^\n]*/gi, '').trim();
+      }
+      config.botWelcomeMessage = parsedWelcome;
+    }
     if (req.body?.botOption1Renew !== undefined) config.botOption1Renew = parseBotTpl(req.body.botOption1Renew);
     if (req.body?.botOption2Data !== undefined) config.botOption2Data = parseBotTpl(req.body.botOption2Data);
     if (req.body?.botOption3Trial !== undefined) config.botOption3Trial = parseBotTpl(req.body.botOption3Trial);
@@ -3874,6 +3887,7 @@ export function createApiRouter(): express.Router {
         instanceName: config.instanceName,
         active: config.active,
         autoCollectionEnabled: config.autoCollectionEnabled !== false,
+        botTriggerRule: config.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH',
         billingMessageTemplate: config.billingMessageTemplate,
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
         reminderDaysBefore: config.reminderDaysBefore,

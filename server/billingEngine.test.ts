@@ -1062,48 +1062,63 @@ test('supportBanner normalizes WhatsApp without duplicating 55, rejects unsafe U
 
   // Fallback resolution reads Super Admin WhatsAppConfig when platformSupport.supportWhatsapp is empty
   const db = getDb();
-  const prevSupport = db.platformSupport;
   const adminTenantId = newId('tnt_sup');
   const adminUserId = newId('usr_sup');
   const now = new Date().toISOString();
 
-  db.tenants.push({
-    id: adminTenantId,
-    name: 'Super Admin Support Test',
-    slug: `sup-${Date.now()}`,
-    planType: 'ENTERPRISE',
-    maxServers: 50,
-    maxClients: 5000,
-    subscriptionStatus: 'ACTIVE',
-    expiresAt: '2028-01-01T00:00:00Z',
-    createdAt: now,
-  });
-  db.users.push({
-    id: adminUserId,
-    tenantId: adminTenantId,
-    name: 'Root Admin',
-    email: `root-${Date.now()}@painelsync.test`,
-    passwordHash: 'hash',
-    role: 'SUPER_ADMIN',
-    createdAt: now,
-  });
-  const cfg = ensureTenantWhatsappConfig(adminTenantId);
-  cfg.botAiPrimaryPhoneNumber = '5511977776666';
-
-  db.platformSupport = {
-    supportWhatsapp: '',
-    gatewayTutorialUrl: 'https://youtube.com/watch?v=gtw123',
-    panelTutorialUrl: 'javascript:alert(1)',
-    updatedAt: now,
+  const isolatedDb = {
+    ...db,
+    tenants: [
+      {
+        id: adminTenantId,
+        name: 'Super Admin Support Test',
+        slug: `sup-${Date.now()}`,
+        planType: 'ENTERPRISE' as const,
+        maxServers: 50,
+        maxClients: 5000,
+        subscriptionStatus: 'ACTIVE' as const,
+        expiresAt: '2028-01-01T00:00:00Z',
+        createdAt: now,
+      },
+    ],
+    users: [
+      {
+        id: adminUserId,
+        tenantId: adminTenantId,
+        name: 'Root Admin',
+        email: `root-${Date.now()}@painelsync.test`,
+        passwordHash: 'hash',
+        role: 'SUPER_ADMIN' as const,
+        createdAt: now,
+      },
+    ],
+    whatsappConfigs: [
+      {
+        id: newId('wpp_sup'),
+        tenantId: adminTenantId,
+        apiUrl: '',
+        apiKeyEnc: '',
+        instanceName: 'principal',
+        active: true,
+        billingMessageTemplate: '',
+        reminderDaysBefore: 3,
+        botAiPrimaryPhoneNumber: '5511977776666',
+        updatedAt: now,
+      },
+    ],
+    platformSupport: {
+      supportWhatsapp: '',
+      gatewayTutorialUrl: 'https://youtube.com/watch?v=gtw123',
+      panelTutorialUrl: 'javascript:alert(1)',
+      updatedAt: now,
+    },
   };
 
-  const resolved = resolvePlatformSupportPublicInfo(db);
+  const resolved = resolvePlatformSupportPublicInfo(isolatedDb);
   assert.equal(resolved.whatsappDigits, '5511977776666');
   assert.equal(resolved.whatsappFormatted, '+55 (11) 97777-6666');
   assert.equal(resolved.gatewayTutorialUrl, 'https://youtube.com/watch?v=gtw123');
   assert.equal(resolved.panelTutorialUrl, '');
-
-  db.platformSupport = prevSupport;
 });
 
 test('chatbot menu preserves full options and annexes Option 5, while AI mode provides fluid direct activation and continuity', async () => {
@@ -1286,3 +1301,52 @@ test('Option 5 recognizes Admin/Owner via fromMe, sock.user.id device suffix + 9
   assert.equal(superAdminRes.action, 'AI_SUPPORT_START');
   assert.equal(superAdminRes.replyText, 'Em que posso te ajudar hoje?');
 });
+
+test('Chatbot exact-match rule uses saved botExactMatchKeywords (comma-separated, trimmed, case-insensitive)', async (t) => {
+  const db = getDb();
+  const tenantId = newId('tnt_exm');
+  const now = new Date().toISOString();
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((item) => item.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((item) => item.tenantId !== tenantId);
+  });
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Exact Match Tenant',
+    slug: `exm-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 2,
+    maxClients: 100,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: now,
+  });
+
+  const cfg = ensureTenantWhatsappConfig(tenantId);
+  cfg.active = true;
+  cfg.botTriggerRule = 'AFTER_COLLECTION_OR_EXACT_MATCH';
+  cfg.botExactMatchKeywords = ' atendimento , Quero Testar , suporte vip ';
+
+  const jid = '5511933334444@s.whatsapp.net';
+
+  // Term outside custom list is ignored
+  const ignoredRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: jid,
+    incomingText: 'oi',
+  });
+  assert.equal(ignoredRes.ignored, true);
+
+  // Custom term matches case-insensitively and ignores outer spaces
+  const matchedRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: jid,
+    incomingText: '  QUERO TESTAR  ',
+  });
+  assert.equal(matchedRes.action, 'MENU');
+  assert.ok(matchedRes.replyText?.includes('1 — Renovar Assinatura / Gerar PIX'));
+});
+

@@ -589,6 +589,9 @@ Responda com o número da opção desejada:
 
 export const DEFAULT_BOT_AI_WELCOME_TEMPLATE = 'Em que posso te ajudar hoje?';
 
+export const DEFAULT_BOT_EXACT_MATCH_KEYWORDS =
+  'menu, oi, olá, ola, bom dia, boa tarde, boa noite, start, ajuda, help, inicio, início, voltar, teste, teste grátis';
+
 export const DEFAULT_AI_SYSTEM_CONTEXT = buildDefaultPainelSyncKnowledgeBase();
 
 export function cleanupOldAiSupportRecords(nowMs = Date.now()): void {
@@ -631,6 +634,7 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
       active: false,
       autoCollectionEnabled: true,
       botTriggerRule: 'AFTER_COLLECTION_OR_EXACT_MATCH',
+      botExactMatchKeywords: DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
       billingMessageTemplate:
         'Olá {{nome}}, seu acesso no plano {{plano}} vence em {{vencimento}}. Utilize o código Pix abaixo para renovar automaticamente por +{{dias}} dias.',
       renewalReceiptTemplate: DEFAULT_RENEWAL_RECEIPT_TEMPLATE,
@@ -693,6 +697,9 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
     if (existing.antiBanLevel === undefined) existing.antiBanLevel = 'REINFORCED';
     if (existing.botTriggerRule === undefined) {
       existing.botTriggerRule = 'AFTER_COLLECTION_OR_EXACT_MATCH';
+    }
+    if (existing.botExactMatchKeywords === undefined) {
+      existing.botExactMatchKeywords = DEFAULT_BOT_EXACT_MATCH_KEYWORDS;
     }
     if (existing.renewalReceiptTemplate === undefined) {
       existing.renewalReceiptTemplate = DEFAULT_RENEWAL_RECEIPT_TEMPLATE;

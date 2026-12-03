@@ -68,6 +68,7 @@ import { CLOUDFLARE_FRIENDLY_MESSAGE } from './panelConnector.ts';
 import {
   DEFAULT_AI_SYSTEM_CONTEXT,
   DEFAULT_BOT_AI_WELCOME_TEMPLATE,
+  DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
   DEFAULT_OPTION5_DENIED_TEMPLATE,
   addIntegrationLog,
   computeEffectiveCustomerStatus,
@@ -3689,6 +3690,7 @@ export function createApiRouter(): express.Router {
         active: config.active,
         autoCollectionEnabled: config.autoCollectionEnabled !== false,
         botTriggerRule: config.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH',
+        botExactMatchKeywords: config.botExactMatchKeywords ?? DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
         billingMessageTemplate: config.billingMessageTemplate,
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
         reminderDaysBefore: config.reminderDaysBefore,
@@ -3779,6 +3781,9 @@ export function createApiRouter(): express.Router {
       if (['AFTER_COLLECTION_OR_EXACT_MATCH', 'AFTER_COLLECTION_ONLY', 'ALWAYS_ACTIVE'].includes(rule)) {
         config.botTriggerRule = rule as any;
       }
+    }
+    if (req.body?.botExactMatchKeywords !== undefined) {
+      config.botExactMatchKeywords = String(req.body.botExactMatchKeywords).trim();
     }
 
     const parseBotTpl = (raw: any) => {
@@ -3888,6 +3893,7 @@ export function createApiRouter(): express.Router {
         active: config.active,
         autoCollectionEnabled: config.autoCollectionEnabled !== false,
         botTriggerRule: config.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH',
+        botExactMatchKeywords: config.botExactMatchKeywords ?? DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
         billingMessageTemplate: config.billingMessageTemplate,
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
         reminderDaysBefore: config.reminderDaysBefore,

@@ -7,6 +7,7 @@ import { normalizeBrWhatsapp } from './nameExtractor.ts';
 import {
   DEFAULT_ACCESS_DELIVERY_TEMPLATE,
   DEFAULT_BOT_AI_WELCOME_TEMPLATE,
+  DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
   DEFAULT_BOT_WELCOME_TEMPLATE,
   DEFAULT_OPTION2_DATA_TEMPLATE,
   DEFAULT_OPTION5_DENIED_TEMPLATE,
@@ -565,13 +566,19 @@ export async function processWhatsappChatbotMessage(
   const triggerRule = wpp.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH';
   const hasActiveCollection = Boolean(customer && sentPendingInvoices.length > 0);
   const isInActiveAiMode = Boolean(isAiOption5Enabled && botSession.aiSupportMode);
-  const isGreetingOrMenuKeyword =
-    /^(menu|oi|olá|ola|bom dia|boa tarde|boa noite|start|ajuda|help|inicio|início|voltar|teste|teste\s*gr[aá]tis)$/i.test(
-      cleanText,
-    );
+  const configuredExactKeywords = (
+    wpp.botExactMatchKeywords !== undefined
+      ? wpp.botExactMatchKeywords
+      : DEFAULT_BOT_EXACT_MATCH_KEYWORDS
+  )
+    .split(',')
+    .map((k) => k.trim().toLowerCase())
+    .filter(Boolean);
+  const normalizedIncomingLower = cleanText.trim().toLowerCase();
+  const isCustomExactMatch = configuredExactKeywords.includes(normalizedIncomingLower);
   const isKnownMenuCommand = ['1', '2', '3', '0', '9', '5'].includes(command);
   const isExactMatchTrigger =
-    isGreetingOrMenuKeyword || isKnownMenuCommand || isOption5Trigger;
+    isCustomExactMatch || isKnownMenuCommand || isOption5Trigger;
 
   if (!params.isFromMeSelfChat && !params.fromMe && !isInActiveAiMode) {
     if (triggerRule === 'AFTER_COLLECTION_ONLY') {
@@ -603,7 +610,7 @@ export async function processWhatsappChatbotMessage(
     });
     const canReopenByRule =
       triggerRule !== 'AFTER_COLLECTION_ONLY' &&
-      (isGreetingOrMenuKeyword ||
+      (isCustomExactMatch ||
         ['1', '2', '3', '0', '5'].includes(command) ||
         isOption5Trigger ||
         triggerRule === 'ALWAYS_ACTIVE');
@@ -1051,7 +1058,11 @@ export async function processWhatsappChatbotMessage(
       }
     }
   } else {
-    const isMenuTrigger = isGreetingOrMenuKeyword;
+    const isMenuTrigger =
+      isCustomExactMatch ||
+      /^(menu|oi|olá|ola|bom dia|boa tarde|boa noite|start|ajuda|help|inicio|início|voltar|teste|teste\s*gr[aá]tis)$/i.test(
+        cleanText,
+      );
     actionTaken = isMenuTrigger ? 'MENU' : 'FALLBACK';
     const resTpl = buildWelcomeMenu(!isMenuTrigger);
     replyText = resTpl.text;

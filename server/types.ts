@@ -270,6 +270,7 @@ export interface WhatsappConfig {
   active: boolean;
   autoCollectionEnabled?: boolean;
   botTriggerRule?: BotTriggerRule;
+  botExactMatchKeywords?: string;
   billingMessageTemplate: string;
   renewalReceiptTemplate?: string;
   reminderDaysBefore: number;

@@ -104,6 +104,9 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [active, setActive] = useState(false);
   const [autoCollectionEnabled, setAutoCollectionEnabled] = useState(true);
   const [botTriggerRule, setBotTriggerRule] = useState<BotTriggerRule>('AFTER_COLLECTION_OR_EXACT_MATCH');
+  const [botExactMatchKeywords, setBotExactMatchKeywords] = useState(
+    'menu, oi, olá, ola, bom dia, boa tarde, boa noite, start, ajuda, help, inicio, início, voltar, teste, teste grátis',
+  );
   const [billingMessageTemplate, setBillingMessageTemplate] = useState('');
   const [renewalReceiptTemplate, setRenewalReceiptTemplate] = useState('');
   const [reminderDaysBefore, setReminderDaysBefore] = useState(3);
@@ -231,6 +234,9 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         setActive(c.active);
         setAutoCollectionEnabled(c.autoCollectionEnabled !== false);
         setBotTriggerRule(c.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH');
+        if (typeof c.botExactMatchKeywords === 'string') {
+          setBotExactMatchKeywords(c.botExactMatchKeywords);
+        }
         setBillingMessageTemplate(c.billingMessageTemplate);
         setRenewalReceiptTemplate(c.renewalReceiptTemplate || '');
         setReminderDaysBefore(c.reminderDaysBefore);
@@ -404,6 +410,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         active,
         autoCollectionEnabled,
         botTriggerRule,
+        botExactMatchKeywords,
         billingMessageTemplate,
         renewalReceiptTemplate,
         reminderDaysBefore,
@@ -1005,6 +1012,26 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                     </button>
                   );
                 })}
+              </div>
+
+              <div className="pt-2">
+                <label
+                  htmlFor="bot-exact-match-keywords"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Palavras / Frases de Combinação Exata
+                </label>
+                <input
+                  id="bot-exact-match-keywords"
+                  type="text"
+                  value={botExactMatchKeywords}
+                  onChange={(e) => setBotExactMatchKeywords(e.target.value)}
+                  placeholder="Ex: oi, menu, atendimento, suporte"
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Separe múltiplos termos por vírgula. O robô compara ignorando maiúsculas/minúsculas e espaços nas pontas.
+                </p>
               </div>
             </div>
 

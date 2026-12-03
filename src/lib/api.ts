@@ -441,6 +441,7 @@ export const api = {
     active: boolean;
     autoCollectionEnabled?: boolean;
     botTriggerRule?: import('../types').BotTriggerRule;
+    botExactMatchKeywords?: string;
     billingMessageTemplate: string;
     renewalReceiptTemplate?: string;
     reminderDaysBefore: number;

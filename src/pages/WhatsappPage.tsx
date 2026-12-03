@@ -12,14 +12,17 @@ import {
   Play,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Save,
   Send,
   Smartphone,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type {
   BaileysSessionStatus,
+  BaileysSessionSummary,
   CollectionSequenceResult,
   InvoiceItem,
   InvoiceStage,
@@ -114,6 +117,15 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [botOption0Handoff, setBotOption0Handoff] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botOption9Close, setBotOption9Close] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botFallback, setBotFallback] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botAiEnabled, setBotAiEnabled] = useState(false);
+  const [botAiPrimarySessionTenantId, setBotAiPrimarySessionTenantId] = useState('CURRENT');
+  const [botAiPrimaryPhoneNumber, setBotAiPrimaryPhoneNumber] = useState('');
+  const [botAiAdminNumbers, setBotAiAdminNumbers] = useState('');
+  const [botAiDailyLimit, setBotAiDailyLimit] = useState(30);
+  const [botOption5DeniedMessage, setBotOption5DeniedMessage] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botAiSystemContext, setBotAiSystemContext] = useState('');
+  const [defaultAiSystemContext, setDefaultAiSystemContext] = useState('');
+  const [baileysSessions, setBaileysSessions] = useState<BaileysSessionSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -205,10 +217,11 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     Promise.all([
       api.getWhatsappConfig(),
       api.getBaileysStatus(),
+      api.getBaileysSessions().catch(() => ({ sessions: [] as BaileysSessionSummary[] })),
       api.getInvoices('ALL'),
       api.getSupportAlerts(),
     ])
-      .then(([cfgRes, baileysRes, invRes, alertRes]) => {
+      .then(([cfgRes, baileysRes, sessionsRes, invRes, alertRes]) => {
         if (!mounted) return;
         const c = cfgRes.config;
         setInstanceName(c.instanceName || 'atendimento-principal');
@@ -235,6 +248,15 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         if (c.botOption0Handoff) setBotOption0Handoff(c.botOption0Handoff);
         if (c.botOption9Close) setBotOption9Close(c.botOption9Close);
         if (c.botFallback) setBotFallback(c.botFallback);
+        setBotAiEnabled(Boolean(c.botAiEnabled));
+        setBotAiPrimarySessionTenantId(c.botAiPrimarySessionTenantId || 'CURRENT');
+        setBotAiPrimaryPhoneNumber(c.botAiPrimaryPhoneNumber || '');
+        setBotAiAdminNumbers(c.botAiAdminNumbers || '');
+        setBotAiDailyLimit(c.botAiDailyLimit ?? 30);
+        if (c.botOption5DeniedMessage) setBotOption5DeniedMessage(c.botOption5DeniedMessage);
+        setBotAiSystemContext(c.botAiSystemContext || c.defaultAiSystemContext || '');
+        setDefaultAiSystemContext(c.defaultAiSystemContext || c.botAiSystemContext || '');
+        setBaileysSessions(sessionsRes.sessions || []);
         setBaileysSession(baileysRes.session);
         if (baileysRes.session.status === 'CONNECTED') {
           setActive(true);
@@ -356,6 +378,23 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     }
   };
 
+  const toggleOption5Ai = () => {
+    const nextState = !botAiEnabled;
+    setBotAiEnabled(nextState);
+    if (nextState) {
+      setBotWelcomeMessage((prev) => {
+        if (/5\s*✨|ajuda para integrar/i.test(prev.text)) return prev;
+        const option5Line = '5 ✨ Ajuda para Integrar Painel / Gateway';
+        const zeroMatch = prev.text.match(/\n(?=0\s*[—\-–])/);
+        const nextText =
+          zeroMatch && zeroMatch.index !== undefined
+            ? `${prev.text.slice(0, zeroMatch.index)}\n${option5Line}${prev.text.slice(zeroMatch.index)}`
+            : `${prev.text.trimEnd()}\n${option5Line}`;
+        return { ...prev, text: nextText };
+      });
+    }
+  };
+
   const saveWhatsappSettings = async () => {
     setSaving(true);
     try {
@@ -378,9 +417,19 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         botOption0Handoff,
         botOption9Close,
         botFallback,
+        botAiEnabled,
+        botAiPrimarySessionTenantId: botAiPrimarySessionTenantId || 'CURRENT',
+        botAiPrimaryPhoneNumber: botAiPrimaryPhoneNumber.replace(/\D/g, ''),
+        botAiAdminNumbers: botAiAdminNumbers.trim(),
+        botAiDailyLimit: Math.max(1, Number(botAiDailyLimit) || 30),
+        botOption5DeniedMessage,
+        botAiSystemContext,
       });
       if (res.config.baileys) {
         setBaileysSession(res.config.baileys);
+      }
+      if (res.config.botAiSystemContext) {
+        setBotAiSystemContext(res.config.botAiSystemContext);
       }
       onNotify('success', 'Configurações e templates de WhatsApp (Baileys) salvos.');
     } catch (err) {
@@ -809,8 +858,13 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                 Ativo automaticamente assim que seu WhatsApp estiver conectado — sem precisar de
                 webhook externo. Opções disponíveis para seus clientes: <strong>1</strong>{' '}
                 Renovar/PIX, <strong>2</strong> Meus Dados de Acesso, <strong>3</strong> Teste
-                Grátis (1 por número a cada {botTrialBlockDays} dias), <strong>0</strong> Falar com Atendente (pausa
-                o bot por 4h).
+                Grátis (1 por número a cada {botTrialBlockDays} dias)
+                {botAiEnabled ? (
+                  <>
+                    , <strong>5 ✨</strong> Assistente IA de Suporte
+                  </>
+                ) : null}
+                , <strong>0</strong> Falar com Atendente (pausa o bot por 4h).
               </p>
             </div>
           </div>
@@ -1019,6 +1073,145 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                   className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                 />
               </div>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-indigo-50/50 border border-indigo-200 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <Sparkles className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+                <div>
+                  <h4 className="font-semibold text-xs text-indigo-950">
+                    Opção 5 (5 ✨) — Assistente IA de Suporte e Integração
+                  </h4>
+                  <p className="text-[11px] text-indigo-800 mt-0.5">
+                    Exibe a opção <strong>5 ✨ Ajuda para Integrar Painel / Gateway</strong> no menu principal e responde dúvidas técnicas passo a passo com leitura de prints (Gemini Vision em RAM). Acesso livre e ilimitado para o número conectado/admin; Tenants liberados na Gestão de Tenants respeitam a cota diária abaixo.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs font-semibold text-indigo-950">
+                  {botAiEnabled ? 'Ativa' : 'Desativada'}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={botAiEnabled}
+                  aria-label="Ativar ou Desativar Opção 5 Assistente IA"
+                  onClick={toggleOption5Ai}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors ${
+                    botAiEnabled ? 'bg-indigo-700' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      botAiEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Sessão / Número Baileys Principal
+                </label>
+                <select
+                  value={botAiPrimarySessionTenantId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setBotAiPrimarySessionTenantId(nextId);
+                    const matched = baileysSessions.find((s) => s.tenantId === nextId);
+                    if (matched?.phoneNumber) {
+                      setBotAiPrimaryPhoneNumber(matched.phoneNumber);
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                >
+                  <option value="CURRENT">
+                    Sessão atual ({baileysSession.phoneNumber ? `+${baileysSession.phoneNumber}` : instanceName})
+                  </option>
+                  {baileysSessions.map((s) => (
+                    <option key={s.tenantId} value={s.tenantId}>
+                      {s.instanceName} {s.phoneNumber ? `(+${s.phoneNumber})` : ''} · {s.status}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Número(s) Extra(s) do Admin/Dono (sem cota)
+                </label>
+                <input
+                  type="text"
+                  value={botAiAdminNumbers}
+                  onChange={(e) => setBotAiAdminNumbers(e.target.value)}
+                  placeholder="Ex: 5571999999999, 5511988887777"
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  O próprio número conectado no Baileys já possui acesso Admin automático.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Limite Diário de Mensagens IA por Tenant
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  value={botAiDailyLimit}
+                  onChange={(e) =>
+                    setBotAiDailyLimit(
+                      Math.max(1, Math.min(1000, Number.parseInt(e.target.value, 10) || 30)),
+                    )
+                  }
+                  className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                />
+              </div>
+            </div>
+
+            {renderBotEditor(
+              'Opção 5 — Mensagem de Acesso Não Liberado',
+              'Enviada quando o número não pertence a um Tenant ativo com Suporte IA liberado (nem ao Admin).',
+              botOption5DeniedMessage,
+              setBotOption5DeniedMessage,
+            )}
+
+            <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-semibold text-xs text-slate-900">
+                    Contexto / Base de Conhecimento da IA (System Instruction)
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    Pré-preenchido automaticamente com todos os gateways, campos OAuth/PIX, painéis REST (/manager-api) e Web Session RPA do PainelSync.
+                  </p>
+                </div>
+                {defaultAiSystemContext && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBotAiSystemContext(defaultAiSystemContext);
+                      onNotify('success', 'Base de conhecimento padrão do PainelSync restaurada no editor.');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Restaurar Base PainelSync
+                  </button>
+                )}
+              </div>
+              <textarea
+                rows={7}
+                value={botAiSystemContext}
+                onChange={(e) => setBotAiSystemContext(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+              />
             </div>
           </div>
 

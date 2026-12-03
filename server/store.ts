@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
+import { buildDefaultPainelSyncKnowledgeBase } from './aiSupport.ts';
 import { encryptSecret } from './crypto.ts';
 import { normalizeOptionalRoutePath } from './panelAuthHelpers.ts';
 import type {
@@ -33,6 +34,7 @@ function createEmptyState(): DatabaseState {
     invoices: [],
     whatsappConfigs: [],
     whatsappBotSessions: [],
+    aiDailyQuotas: [],
     supportAlerts: [],
     storeItems: [],
     storeOrders: [],
@@ -62,7 +64,14 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
       }))
     : [];
   return {
-    tenants: Array.isArray(parsed.tenants) ? parsed.tenants : [],
+    tenants: Array.isArray(parsed.tenants)
+      ? parsed.tenants.map((t) => ({
+          ...t,
+          aiSupportEnabled: Boolean(t.aiSupportEnabled),
+          aiSupportMaxNumbers: Math.max(1, Number(t.aiSupportMaxNumbers) || 1),
+          aiSupportNumbers: Array.isArray(t.aiSupportNumbers) ? t.aiSupportNumbers : [],
+        }))
+      : [],
     users: Array.isArray(parsed.users) ? parsed.users : [],
     servers,
     plans: Array.isArray(parsed.plans) ? parsed.plans : [],
@@ -74,6 +83,7 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
     whatsappBotSessions: Array.isArray(parsed.whatsappBotSessions)
       ? parsed.whatsappBotSessions
       : [],
+    aiDailyQuotas: Array.isArray(parsed.aiDailyQuotas) ? parsed.aiDailyQuotas : [],
     supportAlerts: Array.isArray(parsed.supportAlerts) ? parsed.supportAlerts : [],
     storeItems: Array.isArray(parsed.storeItems) ? parsed.storeItems : [],
     storeOrders: Array.isArray(parsed.storeOrders) ? parsed.storeOrders : [],
@@ -551,6 +561,39 @@ _Disponíveis para LG, Samsung e Roku_
 export const DEFAULT_TRIAL_BLOCKED_TEMPLATE =
   'Você já solicitou um teste grátis nos últimos {{dias}} dias. Para continuar com acesso, escolha a opção 1 para Renovar ou 0 para falar com um atendente.';
 
+export const DEFAULT_OPTION5_DENIED_TEMPLATE =
+  'O *Assistente IA* (Opção 5) é exclusivo para clientes com o recurso habilitado no painel.\n\nDigite *0* para falar com o atendimento e solicitar a liberação do seu acesso.';
+
+export const DEFAULT_AI_SYSTEM_CONTEXT = buildDefaultPainelSyncKnowledgeBase();
+
+export function cleanupOldAiSupportRecords(nowMs = Date.now()): void {
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+  const cutoffMs = nowMs - sevenDaysMs;
+
+  if (Array.isArray(state.aiDailyQuotas)) {
+    state.aiDailyQuotas = state.aiDailyQuotas.filter((q) => {
+      const t = new Date(q.updatedAt || `${q.dateKey}T23:59:59Z`).getTime();
+      return Number.isFinite(t) && t >= cutoffMs;
+    });
+  } else {
+    state.aiDailyQuotas = [];
+  }
+
+  for (const session of state.whatsappBotSessions) {
+    if (session.aiHistory && session.aiHistory.length > 10) {
+      session.aiHistory = session.aiHistory.slice(-10);
+    }
+    if (session.aiUpdatedAt) {
+      const updatedMs = new Date(session.aiUpdatedAt).getTime();
+      if (Number.isFinite(updatedMs) && updatedMs < cutoffMs) {
+        session.aiSupportMode = false;
+        session.aiHistory = [];
+        session.aiUpdatedAt = null;
+      }
+    }
+  }
+}
+
 export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
   let existing = state.whatsappConfigs.find((w) => w.tenantId === tenantId);
   if (!existing) {
@@ -602,6 +645,16 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
         text: 'Opção inválida. Digite 1 para Renovar, 2 para Dados de Acesso, 0 para Atendente ou 9 para Encerrar.',
         mediaType: 'text',
       },
+      botAiEnabled: false,
+      botAiPrimarySessionTenantId: '',
+      botAiPrimaryPhoneNumber: '',
+      botAiAdminNumbers: '',
+      botAiDailyLimit: 30,
+      botOption5DeniedMessage: {
+        text: DEFAULT_OPTION5_DENIED_TEMPLATE,
+        mediaType: 'text',
+      },
+      botAiSystemContext: DEFAULT_AI_SYSTEM_CONTEXT,
       updatedAt: new Date().toISOString(),
     };
     state.whatsappConfigs.push(existing);
@@ -636,6 +689,20 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
     }
     if (existing.botTrialBlockDays === undefined) {
       existing.botTrialBlockDays = 30;
+    }
+    if (existing.botAiEnabled === undefined) existing.botAiEnabled = false;
+    if (existing.botAiPrimarySessionTenantId === undefined) existing.botAiPrimarySessionTenantId = '';
+    if (existing.botAiPrimaryPhoneNumber === undefined) existing.botAiPrimaryPhoneNumber = '';
+    if (existing.botAiAdminNumbers === undefined) existing.botAiAdminNumbers = '';
+    if (existing.botAiDailyLimit === undefined) existing.botAiDailyLimit = 30;
+    if (existing.botOption5DeniedMessage === undefined) {
+      existing.botOption5DeniedMessage = {
+        text: DEFAULT_OPTION5_DENIED_TEMPLATE,
+        mediaType: 'text',
+      };
+    }
+    if (!existing.botAiSystemContext) {
+      existing.botAiSystemContext = DEFAULT_AI_SYSTEM_CONTEXT;
     }
   }
   return existing;

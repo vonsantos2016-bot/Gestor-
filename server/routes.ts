@@ -45,9 +45,14 @@ import {
   disconnectBaileysSession,
   getBaileysSessionStatus,
   isBaileysConnected,
+  listBaileysSessionsSnapshot,
   sendBaileysText,
 } from './baileysManager.ts';
-import { logChatbotInteraction, processWhatsappChatbotMessage } from './chatbot.ts';
+import {
+  logChatbotInteraction,
+  processWhatsappChatbotMessage,
+  whatsappNumbersMatch,
+} from './chatbot.ts';
 import {
   extrairNomePessoa,
   isValidBrWhatsapp,
@@ -55,6 +60,8 @@ import {
 } from './nameExtractor.ts';
 import { CLOUDFLARE_FRIENDLY_MESSAGE } from './panelConnector.ts';
 import {
+  DEFAULT_AI_SYSTEM_CONTEXT,
+  DEFAULT_OPTION5_DENIED_TEMPLATE,
   addIntegrationLog,
   computeEffectiveCustomerStatus,
   createDiagnosticErrorScreenshotSvg,
@@ -379,6 +386,9 @@ export function createApiRouter(): express.Router {
       maxClients: 5000,
       subscriptionStatus: 'ACTIVE',
       expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
+      aiSupportEnabled: false,
+      aiSupportMaxNumbers: 1,
+      aiSupportNumbers: [],
       createdAt: now,
     };
 
@@ -479,6 +489,9 @@ export function createApiRouter(): express.Router {
       maxClients: 50,
       subscriptionStatus: 'TRIAL',
       expiresAt: trialExpires,
+      aiSupportEnabled: false,
+      aiSupportMaxNumbers: 1,
+      aiSupportNumbers: [],
       createdAt: now,
     };
 
@@ -900,6 +913,7 @@ export function createApiRouter(): express.Router {
       pushName: dataObj.pushName ? String(dataObj.pushName) : undefined,
       incomingText,
       baseHostUrl,
+      connectedPhoneNumber: getBaileysSessionStatus(tenantId).phoneNumber,
     });
 
     if (result.ignored || !result.replyText || !result.whatsappNormalized) {
@@ -3573,6 +3587,12 @@ export function createApiRouter(): express.Router {
     res.json({ session: getBaileysSessionStatus(tenantId) });
   });
 
+  // GET /api/whatsapp/baileys/sessions
+  router.get('/whatsapp/baileys/sessions', (req: AuthenticatedRequest, res) => {
+    const sessions = listBaileysSessionsSnapshot(req.auth!.tenantId, req.auth!.role === 'SUPER_ADMIN');
+    res.json({ sessions });
+  });
+
   // POST /api/whatsapp/baileys/connect
   router.post('/whatsapp/baileys/connect', async (req: AuthenticatedRequest, res) => {
     const tenantId = req.auth!.tenantId;
@@ -3676,6 +3696,17 @@ export function createApiRouter(): express.Router {
         botOption0Handoff: config.botOption0Handoff || null,
         botOption9Close: config.botOption9Close || null,
         botFallback: config.botFallback || null,
+        botAiEnabled: Boolean(config.botAiEnabled),
+        botAiPrimarySessionTenantId: config.botAiPrimarySessionTenantId || 'CURRENT',
+        botAiPrimaryPhoneNumber: config.botAiPrimaryPhoneNumber || '',
+        botAiAdminNumbers: config.botAiAdminNumbers || '',
+        botAiDailyLimit: config.botAiDailyLimit ?? 30,
+        botOption5DeniedMessage: config.botOption5DeniedMessage || {
+          text: DEFAULT_OPTION5_DENIED_TEMPLATE,
+          mediaType: 'text',
+        },
+        botAiSystemContext: config.botAiSystemContext || DEFAULT_AI_SYSTEM_CONTEXT,
+        defaultAiSystemContext: DEFAULT_AI_SYSTEM_CONTEXT,
         updatedAt: config.updatedAt,
         baileys: getBaileysSessionStatus(tenantId),
       },
@@ -3764,6 +3795,36 @@ export function createApiRouter(): express.Router {
     if (req.body?.botOption9Close !== undefined) config.botOption9Close = parseBotTpl(req.body.botOption9Close);
     if (req.body?.botFallback !== undefined) config.botFallback = parseBotTpl(req.body.botFallback);
 
+    if (req.body?.botAiEnabled !== undefined) {
+      config.botAiEnabled = Boolean(req.body.botAiEnabled);
+    }
+    if (req.body?.botAiPrimarySessionTenantId !== undefined) {
+      config.botAiPrimarySessionTenantId =
+        String(req.body.botAiPrimarySessionTenantId || '').trim() || 'CURRENT';
+    }
+    if (req.body?.botAiPrimaryPhoneNumber !== undefined) {
+      config.botAiPrimaryPhoneNumber = String(req.body.botAiPrimaryPhoneNumber || '').replace(/\D/g, '');
+    }
+    if (req.body?.botAiAdminNumbers !== undefined) {
+      config.botAiAdminNumbers = String(req.body.botAiAdminNumbers || '').trim();
+    }
+    if (req.body?.botAiDailyLimit !== undefined) {
+      config.botAiDailyLimit = Math.max(
+        1,
+        Math.min(1000, Number.parseInt(String(req.body.botAiDailyLimit), 10) || 30),
+      );
+    }
+    if (req.body?.botOption5DeniedMessage !== undefined) {
+      config.botOption5DeniedMessage = parseBotTpl(req.body.botOption5DeniedMessage) || {
+        text: DEFAULT_OPTION5_DENIED_TEMPLATE,
+        mediaType: 'text',
+      };
+    }
+    if (req.body?.botAiSystemContext !== undefined) {
+      const ctx = String(req.body.botAiSystemContext || '').trim();
+      config.botAiSystemContext = ctx || DEFAULT_AI_SYSTEM_CONTEXT;
+    }
+
     config.updatedAt = new Date().toISOString();
     persistStore();
 
@@ -3776,7 +3837,11 @@ export function createApiRouter(): express.Router {
       durationMs: 22,
       sandbox: false,
       errorScreenshot: null,
-      metadata: { instanceName: config.instanceName, active: config.active },
+      metadata: {
+        instanceName: config.instanceName,
+        active: config.active,
+        botAiEnabled: Boolean(config.botAiEnabled),
+      },
     });
 
     res.json({
@@ -3807,6 +3872,17 @@ export function createApiRouter(): express.Router {
         botOption0Handoff: config.botOption0Handoff || null,
         botOption9Close: config.botOption9Close || null,
         botFallback: config.botFallback || null,
+        botAiEnabled: Boolean(config.botAiEnabled),
+        botAiPrimarySessionTenantId: config.botAiPrimarySessionTenantId || 'CURRENT',
+        botAiPrimaryPhoneNumber: config.botAiPrimaryPhoneNumber || '',
+        botAiAdminNumbers: config.botAiAdminNumbers || '',
+        botAiDailyLimit: config.botAiDailyLimit ?? 30,
+        botOption5DeniedMessage: config.botOption5DeniedMessage || {
+          text: DEFAULT_OPTION5_DENIED_TEMPLATE,
+          mediaType: 'text',
+        },
+        botAiSystemContext: config.botAiSystemContext || DEFAULT_AI_SYSTEM_CONTEXT,
+        defaultAiSystemContext: DEFAULT_AI_SYSTEM_CONTEXT,
         updatedAt: config.updatedAt,
         baileys: getBaileysSessionStatus(tenantId),
       },
@@ -4133,7 +4209,14 @@ export function createApiRouter(): express.Router {
       res.status(404).json({ error: 'Empresa não encontrada.' });
       return;
     }
-    res.json({ tenant });
+    res.json({
+      tenant: {
+        ...tenant,
+        aiSupportEnabled: Boolean(tenant.aiSupportEnabled),
+        aiSupportMaxNumbers: Math.max(1, tenant.aiSupportMaxNumbers ?? 1),
+        aiSupportNumbers: Array.isArray(tenant.aiSupportNumbers) ? tenant.aiSupportNumbers : [],
+      },
+    });
   });
 
   router.put('/company', (req: AuthenticatedRequest, res) => {
@@ -4153,7 +4236,85 @@ export function createApiRouter(): express.Router {
       }
     }
     persistStore();
-    res.json({ tenant });
+    res.json({
+      tenant: {
+        ...tenant,
+        aiSupportEnabled: Boolean(tenant.aiSupportEnabled),
+        aiSupportMaxNumbers: Math.max(1, tenant.aiSupportMaxNumbers ?? 1),
+        aiSupportNumbers: Array.isArray(tenant.aiSupportNumbers) ? tenant.aiSupportNumbers : [],
+      },
+    });
+  });
+
+  // PUT /api/company/ai-support
+  router.put('/company/ai-support', (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const tenant = db.tenants.find((t) => t.id === req.auth!.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Empresa não encontrada.' });
+      return;
+    }
+
+    if (!tenant.aiSupportEnabled) {
+      res.status(403).json({
+        error: 'O Suporte Inteligente via WhatsApp (IA) ainda não foi liberado pelo administrador para esta conta.',
+      });
+      return;
+    }
+
+    const rawList: unknown[] = Array.isArray(req.body?.numbers)
+      ? req.body.numbers
+      : typeof req.body?.numbers === 'string'
+        ? req.body.numbers.split(/[,;\n\r]+/)
+        : [];
+
+    const deduped: string[] = [];
+    for (const item of rawList) {
+      const rawStr = String(item || '').trim();
+      if (!rawStr) continue;
+      const normalized = normalizeBrWhatsapp(rawStr);
+      if (!normalized || normalized.length < 10 || normalized.length > 15) {
+        res.status(400).json({
+          error: `Número inválido: "${rawStr}". Informe DDD + número com WhatsApp válido (ex: 5571999999999).`,
+        });
+        return;
+      }
+      if (!deduped.some((existing) => whatsappNumbersMatch(existing, normalized))) {
+        deduped.push(normalized);
+      }
+    }
+
+    const maxAllowed = Math.max(1, tenant.aiSupportMaxNumbers ?? 1);
+    if (deduped.length > maxAllowed) {
+      res.status(400).json({
+        error: `Limite excedido: você pode cadastrar no máximo ${maxAllowed} número(s) de WhatsApp para o Suporte IA.`,
+      });
+      return;
+    }
+
+    tenant.aiSupportNumbers = deduped;
+    persistStore();
+
+    addIntegrationLog({
+      tenantId: tenant.id,
+      action: 'UPDATE_AI_SUPPORT_NUMBERS',
+      engine: 'WHATSAPP_BAILEYS',
+      status: 'SUCCESS',
+      summary: `Números autorizados no Suporte IA atualizados (${deduped.length}/${maxAllowed}).`,
+      durationMs: 12,
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: { numbers: deduped.join(', '), maxAllowed },
+    });
+
+    res.json({
+      tenant: {
+        ...tenant,
+        aiSupportEnabled: Boolean(tenant.aiSupportEnabled),
+        aiSupportMaxNumbers: maxAllowed,
+        aiSupportNumbers: deduped,
+      },
+    });
   });
 
   // =========================================================================
@@ -4458,6 +4619,9 @@ export function createApiRouter(): express.Router {
       const validServerIds = new Set(tenantServers.map((s) => s.id));
       return {
         ...t,
+        aiSupportEnabled: Boolean(t.aiSupportEnabled),
+        aiSupportMaxNumbers: Math.max(1, t.aiSupportMaxNumbers ?? 1),
+        aiSupportNumbers: Array.isArray(t.aiSupportNumbers) ? t.aiSupportNumbers : [],
         counts: {
           users: db.users.filter((u) => u.tenantId === t.id).length,
           servers: tenantServers.length,
@@ -4505,6 +4669,15 @@ export function createApiRouter(): express.Router {
     if (req.body?.expiresAt) {
       tenant.expiresAt = new Date(String(req.body.expiresAt)).toISOString();
     }
+    if (req.body?.aiSupportEnabled !== undefined) {
+      tenant.aiSupportEnabled = Boolean(req.body.aiSupportEnabled);
+    }
+    if (req.body?.aiSupportMaxNumbers !== undefined) {
+      tenant.aiSupportMaxNumbers = Math.max(
+        1,
+        Math.min(50, Number.parseInt(String(req.body.aiSupportMaxNumbers), 10) || 1),
+      );
+    }
 
     persistStore();
 
@@ -4513,6 +4686,9 @@ export function createApiRouter(): express.Router {
     res.json({
       item: {
         ...tenant,
+        aiSupportEnabled: Boolean(tenant.aiSupportEnabled),
+        aiSupportMaxNumbers: Math.max(1, tenant.aiSupportMaxNumbers ?? 1),
+        aiSupportNumbers: Array.isArray(tenant.aiSupportNumbers) ? tenant.aiSupportNumbers : [],
         counts: {
           users: db.users.filter((u) => u.tenantId === tenant.id).length,
           servers: tenantServers.length,

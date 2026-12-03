@@ -55,6 +55,9 @@ export interface Tenant {
   maxClients: number;
   subscriptionStatus: SubscriptionStatus;
   autoBlockAfterDays?: number;
+  aiSupportEnabled?: boolean;
+  aiSupportMaxNumbers?: number;
+  aiSupportNumbers?: string[];
   expiresAt: string;
   createdAt: string;
   counts?: {
@@ -338,6 +341,14 @@ export interface BotMessageTemplate {
   mediaUrl?: string;
 }
 
+export interface BaileysSessionSummary {
+  tenantId: string;
+  instanceName: string;
+  status: BaileysConnectionStatus;
+  phoneNumber: string | null;
+  pushName: string | null;
+}
+
 export interface WhatsappConfig {
   id: string;
   tenantId: string;
@@ -365,6 +376,14 @@ export interface WhatsappConfig {
   botOption0Handoff?: BotMessageTemplate;
   botOption9Close?: BotMessageTemplate;
   botFallback?: BotMessageTemplate;
+  botAiEnabled?: boolean;
+  botAiPrimarySessionTenantId?: string;
+  botAiPrimaryPhoneNumber?: string;
+  botAiAdminNumbers?: string;
+  botAiDailyLimit?: number;
+  botOption5DeniedMessage?: BotMessageTemplate;
+  botAiSystemContext?: string;
+  defaultAiSystemContext?: string;
   updatedAt: string;
   baileys?: BaileysSessionStatus;
 }

@@ -1,13 +1,16 @@
 import crypto from 'node:crypto';
 import { getPanelAdapter, type PanelCallResult } from './adapters/PanelAdapter.ts';
+import { generatePainelSyncAiReply } from './aiSupport.ts';
 import { upsertInvoiceForCharge } from './billingEngine.ts';
 import { decryptSecret } from './crypto.ts';
 import { normalizeBrWhatsapp } from './nameExtractor.ts';
 import {
   DEFAULT_ACCESS_DELIVERY_TEMPLATE,
   DEFAULT_OPTION2_DATA_TEMPLATE,
+  DEFAULT_OPTION5_DENIED_TEMPLATE,
   DEFAULT_TRIAL_BLOCKED_TEMPLATE,
   addIntegrationLog,
+  cleanupOldAiSupportRecords,
   ensureTenantWhatsappConfig,
   getDb,
   isCustomerNotDeleted,
@@ -15,7 +18,7 @@ import {
   persistStore,
 } from './store.ts';
 import { getPaymentGatewayStrategy } from './strategies/PaymentGatewayStrategy.ts';
-import type { OperatorNotification, PixCharge, ServerRecord } from './types.ts';
+import type { OperatorNotification, PixCharge, ServerRecord, Tenant, WhatsappConfig } from './types.ts';
 import { buildPublicPayUrl, formatBrl } from './whatsapp.ts';
 
 function formatBotTemplate(
@@ -167,7 +170,7 @@ function extractTrialDetailsFromApiResult(
   return { usuario, senha, plano, vencimento, servidor };
 }
 
-function whatsappNumbersMatch(rawA: string, rawB: string): boolean {
+export function whatsappNumbersMatch(rawA: string, rawB: string): boolean {
   const a = normalizeBrWhatsapp(rawA);
   const b = normalizeBrWhatsapp(rawB);
   if (!a || !b) return false;
@@ -180,12 +183,191 @@ function whatsappNumbersMatch(rawA: string, rawB: string): boolean {
   return false;
 }
 
+function getBrtDateKey(nowMs = Date.now()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(nowMs));
+}
+
+export function resolveEffectiveAiConfig(
+  tenantId: string,
+  connectedPhoneNumber?: string | null,
+): WhatsappConfig | null {
+  const db = getDb();
+  const ownWpp = ensureTenantWhatsappConfig(tenantId);
+  if (ownWpp.botAiEnabled) {
+    const targetTenantId = (ownWpp.botAiPrimarySessionTenantId || '').trim();
+    const targetPhone = (ownWpp.botAiPrimaryPhoneNumber || '').trim();
+    if (
+      !targetTenantId ||
+      targetTenantId === 'CURRENT' ||
+      targetTenantId === tenantId ||
+      (connectedPhoneNumber && targetPhone && whatsappNumbersMatch(connectedPhoneNumber, targetPhone))
+    ) {
+      return ownWpp;
+    }
+  }
+
+  for (const cfg of db.whatsappConfigs) {
+    if (!cfg.botAiEnabled) continue;
+    const targetTenantId = (cfg.botAiPrimarySessionTenantId || '').trim();
+    const targetPhone = (cfg.botAiPrimaryPhoneNumber || '').trim();
+    if (targetTenantId && targetTenantId === tenantId) {
+      return cfg;
+    }
+    if (connectedPhoneNumber && targetPhone && whatsappNumbersMatch(connectedPhoneNumber, targetPhone)) {
+      return cfg;
+    }
+  }
+
+  return null;
+}
+
+export function isChatInAiSupportMode(tenantId: string, remoteJid: string): boolean {
+  const db = getDb();
+  const rawDigits = String(remoteJid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+  const whatsappNormalized = normalizeBrWhatsapp(rawDigits);
+  if (!whatsappNormalized) return false;
+  const botSession = db.whatsappBotSessions.find(
+    (s) => s.tenantId === tenantId && whatsappNumbersMatch(s.whatsappNormalized, whatsappNormalized),
+  );
+  if (!botSession?.aiSupportMode) return false;
+  if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > Date.now()) {
+    return false;
+  }
+  return true;
+}
+
+function isSenderAdminOwner(
+  aiConfig: WhatsappConfig,
+  senderNormalized: string,
+  connectedPhoneNumber?: string | null,
+  isFromMeSelfChat?: boolean,
+): boolean {
+  if (isFromMeSelfChat) return true;
+  if (connectedPhoneNumber && whatsappNumbersMatch(senderNormalized, connectedPhoneNumber)) {
+    return true;
+  }
+  const extraAdmins = String(aiConfig.botAiAdminNumbers || '')
+    .split(/[,;\n\r\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return extraAdmins.some((num) => whatsappNumbersMatch(num, senderNormalized));
+}
+
+function isTenantActiveAndUpToDate(tenant: Tenant, nowMs: number): boolean {
+  if (tenant.subscriptionStatus === 'SUSPENDED' || tenant.subscriptionStatus === 'PAST_DUE') {
+    return false;
+  }
+  const expMs = new Date(tenant.expiresAt).getTime();
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+
+function getTenantDailyAiCount(tenantId: string, dateKey: string): number {
+  const db = getDb();
+  const rec = (db.aiDailyQuotas || []).find(
+    (q) => q.tenantId === tenantId && q.dateKey === dateKey,
+  );
+  return rec?.count || 0;
+}
+
+function incrementTenantDailyAiCount(tenantId: string, dateKey: string, nowIso: string): number {
+  const db = getDb();
+  if (!Array.isArray(db.aiDailyQuotas)) db.aiDailyQuotas = [];
+  let rec = db.aiDailyQuotas.find((q) => q.tenantId === tenantId && q.dateKey === dateKey);
+  if (!rec) {
+    rec = { tenantId, dateKey, count: 0, updatedAt: nowIso };
+    db.aiDailyQuotas.push(rec);
+  }
+  rec.count += 1;
+  rec.updatedAt = nowIso;
+  return rec.count;
+}
+
+function checkAiSupportAccess(params: {
+  aiConfig: WhatsappConfig;
+  senderNormalized: string;
+  customerName?: string;
+  connectedPhoneNumber?: string | null;
+  isFromMeSelfChat?: boolean;
+  nowMs: number;
+}):
+  | { allowed: true; isAdminOwner: boolean; matchedTenant: Tenant | null; remainingDaily: number | null }
+  | { allowed: false; reason: 'NOT_AUTHORIZED' | 'QUOTA_EXCEEDED'; replyText: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string } {
+  const { aiConfig, senderNormalized, customerName, connectedPhoneNumber, isFromMeSelfChat, nowMs } = params;
+
+  if (isSenderAdminOwner(aiConfig, senderNormalized, connectedPhoneNumber, isFromMeSelfChat)) {
+    return { allowed: true, isAdminOwner: true, matchedTenant: null, remainingDaily: null };
+  }
+
+  const db = getDb();
+  const matchedTenant = db.tenants.find(
+    (t) =>
+      Boolean(t.aiSupportEnabled) &&
+      isTenantActiveAndUpToDate(t, nowMs) &&
+      Array.isArray(t.aiSupportNumbers) &&
+      t.aiSupportNumbers.some((num) => whatsappNumbersMatch(num, senderNormalized)),
+  );
+
+  if (!matchedTenant) {
+    const deniedTpl = formatBotTemplate(
+      aiConfig.botOption5DeniedMessage,
+      DEFAULT_OPTION5_DENIED_TEMPLATE,
+      { nome: customerName || 'Cliente' },
+    );
+    return {
+      allowed: false,
+      reason: 'NOT_AUTHORIZED',
+      replyText: deniedTpl.text,
+      mediaType: deniedTpl.mediaType,
+      mediaUrl: deniedTpl.mediaUrl,
+    };
+  }
+
+  const dailyLimit = Math.max(1, Number(aiConfig.botAiDailyLimit) || 30);
+  const dateKey = getBrtDateKey(nowMs);
+  const used = getTenantDailyAiCount(matchedTenant.id, dateKey);
+  if (used >= dailyLimit) {
+    return {
+      allowed: false,
+      reason: 'QUOTA_EXCEEDED',
+      replyText: `Você atingiu o limite diário de ${dailyLimit} interações com o Assistente IA para hoje (${matchedTenant.name}). Amanhã a cota será renovada automaticamente ou digite *0* para falar com um atendente.`,
+      mediaType: 'text',
+    };
+  }
+
+  return {
+    allowed: true,
+    isAdminOwner: false,
+    matchedTenant,
+    remainingDaily: dailyLimit - used,
+  };
+}
+
+function injectAiMenuOptionIfEnabled(menuText: string, aiEnabled: boolean): string {
+  if (!aiEnabled) return menuText;
+  if (/5\s*✨|ajuda para integrar/i.test(menuText)) return menuText;
+  const option5Line = '5 ✨ Ajuda para Integrar Painel / Gateway';
+  const zeroMatch = menuText.match(/\n(?=0\s*[—\-–])/);
+  if (zeroMatch && zeroMatch.index !== undefined) {
+    return `${menuText.slice(0, zeroMatch.index)}\n${option5Line}${menuText.slice(zeroMatch.index)}`;
+  }
+  return `${menuText.trimEnd()}\n${option5Line}`;
+}
+
 export interface ChatbotProcessParams {
   tenantId: string;
   remoteJid: string;
   pushName?: string;
   incomingText: string;
   baseHostUrl?: string;
+  connectedPhoneNumber?: string | null;
+  isFromMeSelfChat?: boolean;
+  imageBuffer?: Buffer;
+  imageMimeType?: string;
 }
 
 export interface ChatbotProcessResult {
@@ -219,7 +401,8 @@ export async function processWhatsappChatbotMessage(
   }
 
   const cleanText = incomingText.trim();
-  if (!cleanText) {
+  const hasImage = Boolean(params.imageBuffer && params.imageBuffer.length > 0);
+  if (!cleanText && !hasImage) {
     return { ignored: true, reason: 'Mensagem sem conteúdo textual.' };
   }
 
@@ -231,9 +414,10 @@ export async function processWhatsappChatbotMessage(
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  cleanupOldAiSupportRecords(nowMs);
 
   let botSession = db.whatsappBotSessions.find(
-    (s) => s.tenantId === tenantId && s.whatsappNormalized === whatsappNormalized,
+    (s) => s.tenantId === tenantId && whatsappNumbersMatch(s.whatsappNormalized, whatsappNormalized),
   );
   if (!botSession) {
     botSession = {
@@ -244,6 +428,8 @@ export async function processWhatsappChatbotMessage(
       lastTestCreatedAt: null,
       sessionClosedAt: null,
       lastInteractionAt: nowIso,
+      aiSupportMode: false,
+      aiHistory: [],
     };
     db.whatsappBotSessions.push(botSession);
   }
@@ -254,6 +440,14 @@ export async function processWhatsappChatbotMessage(
     return { ignored: true, reason: 'BOT_PAUSED', whatsappNormalized };
   }
 
+  const effectiveAiConfig = resolveEffectiveAiConfig(tenantId, params.connectedPhoneNumber);
+  const isAiOption5Enabled = Boolean(effectiveAiConfig);
+  const rawCommand = cleanText.split(/\s+/)[0] || '';
+  const command = rawCommand.replace(/[^\da-zA-Z]/g, '') || rawCommand;
+  const isOption5Trigger =
+    isAiOption5Enabled &&
+    (command === '5' || /^5\s*✨|^(assistente\s*ia|suporte\s*ia)$/i.test(cleanText));
+
   const customer = db.customers.find(
     (c) =>
       c.tenantId === tenantId &&
@@ -261,27 +455,39 @@ export async function processWhatsappChatbotMessage(
       whatsappNumbersMatch(c.whatsapp, whatsappNormalized),
   );
 
-  // Regra 1: Gatilho Inicial (Bloqueio antes da cobrança)
-  // Se o contato não for um cliente com cobrança pendente já enviada (whatsappSent = true), permanecer em silêncio absoluto
-  if (!customer) {
-    return {
-      ignored: true,
-      reason: 'COLLECTION_NOT_SENT_YET: Contato sem cobrança enviada.',
-      whatsappNormalized,
-    };
+  const sentPendingInvoices = customer
+    ? db.invoices.filter(
+        (inv) => inv.customerId === customer.id && inv.whatsappSent && inv.status === 'PENDING',
+      )
+    : [];
+
+  // Regra 1: Gatilho Inicial (Bloqueio antes da cobrança) quando Opção 5 não está ativa na sessão
+  if (!isAiOption5Enabled) {
+    if (!customer) {
+      return {
+        ignored: true,
+        reason: 'COLLECTION_NOT_SENT_YET: Contato sem cobrança enviada.',
+        whatsappNormalized,
+      };
+    }
+
+    if (sentPendingInvoices.length === 0) {
+      return {
+        ignored: true,
+        reason: 'COLLECTION_NOT_SENT_YET: Aguardando disparo da mensagem automática de cobrança.',
+        whatsappNormalized,
+      };
+    }
   }
 
-  const sentPendingInvoices = db.invoices.filter(
-    (inv) => inv.customerId === customer.id && inv.whatsappSent && inv.status === 'PENDING',
-  );
-
-  if (sentPendingInvoices.length === 0) {
-    return {
-      ignored: true,
-      reason: 'COLLECTION_NOT_SENT_YET: Aguardando disparo da mensagem automática de cobrança.',
-      whatsappNormalized,
-    };
-  }
+  const isAdminOwner = effectiveAiConfig
+    ? isSenderAdminOwner(
+        effectiveAiConfig,
+        whatsappNormalized,
+        params.connectedPhoneNumber,
+        params.isFromMeSelfChat,
+      )
+    : false;
 
   if (botSession.sessionClosedAt) {
     const closedAtMs = new Date(botSession.sessionClosedAt).getTime();
@@ -289,7 +495,13 @@ export async function processWhatsappChatbotMessage(
       const invTimeMs = new Date(inv.updatedAt || inv.createdAt).getTime();
       return invTimeMs > closedAtMs;
     });
-    if (!hasNewerCollection) {
+    const reopenForAiOrMenu =
+      isAiOption5Enabled &&
+      (Boolean(botSession.aiSupportMode) ||
+        isOption5Trigger ||
+        isAdminOwner ||
+        /^(menu|oi|olá|ola|bom dia|boa tarde|boa noite|start|ajuda|help|5)/i.test(cleanText));
+    if (!hasNewerCollection && !reopenForAiOrMenu) {
       return {
         ignored: true,
         reason: 'SESSION_CLOSED: Atendimento encerrado até o próximo ciclo de cobrança.',
@@ -300,7 +512,6 @@ export async function processWhatsappChatbotMessage(
   }
 
   const wpp = ensureTenantWhatsappConfig(tenantId);
-  const command = cleanText.split(/\s+/)[0];
   const baseHostUrl =
     params.baseHostUrl || (process.env.APP_URL ? process.env.APP_URL.trim() : undefined);
 
@@ -309,12 +520,45 @@ export async function processWhatsappChatbotMessage(
   let mediaUrl: string | undefined = undefined;
   let actionTaken = 'MENU';
 
-  const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
-  const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
-  const plainPass = decryptSecret(customer.passwordEnc);
-  const expiryPt = new Date(customer.expiresAt).toLocaleDateString('pt-BR', {
-    timeZone: 'America/Sao_Paulo',
-  });
+  const server = customer
+    ? db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId)
+    : undefined;
+  const plan = customer
+    ? db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId)
+    : undefined;
+  const plainPass = customer ? decryptSecret(customer.passwordEnc) : '';
+  const expiryPt = customer
+    ? new Date(customer.expiresAt).toLocaleDateString('pt-BR', {
+        timeZone: 'America/Sao_Paulo',
+      })
+    : '';
+  const displayName = customer?.name || String(pushName || 'Cliente');
+
+  const buildWelcomeMenu = (fallbackOnly = false) => {
+    const targetTpl = fallbackOnly ? wpp.botFallback : wpp.botWelcomeMessage;
+    const defaultMenuStr = isAiOption5Enabled
+      ? 'Olá {{nome}}! Bem-vindo ao autoatendimento.\n\n1 — Renovar Assinatura / Gerar PIX\n2 — Meus Dados de Acesso\n3 — Teste Grátis\n5 ✨ Ajuda para Integrar Painel / Gateway\n0 — Falar com Atendente\n9 — Encerrar Atendimento'
+      : 'Olá {{nome}}! Bem-vindo ao autoatendimento.\n\n1 — Renovar Assinatura / Gerar PIX\n2 — Meus Dados de Acesso\n3 — Teste Grátis\n0 — Falar com Atendente\n9 — Encerrar Atendimento';
+    const fallbackStr = fallbackOnly
+      ? isAiOption5Enabled
+        ? 'Opção inválida. Digite 1 para Renovar, 2 para Dados de Acesso, 3 para Teste Grátis, 5 para Assistente IA, 0 para Atendente ou 9 para Encerrar.'
+        : 'Opção inválida. Digite 1 para Renovar, 2 para Dados de Acesso, 3 para Teste Grátis, 0 para Atendente ou 9 para Encerrar.'
+      : defaultMenuStr;
+
+    const resTpl = formatBotTemplate(targetTpl, fallbackStr, {
+      nome: displayName,
+      usuario: customer?.username || '—',
+      servidor: server?.name || 'Principal',
+      plano: plan?.name || 'Mensal',
+      vencimento: expiryPt || '—',
+      valor: customer ? formatBrl(customer.planPriceCents || plan?.priceCents || 3500) : 'R$ 0,00',
+    });
+
+    return {
+      ...resTpl,
+      text: fallbackOnly ? resTpl.text : injectAiMenuOptionIfEnabled(resTpl.text, isAiOption5Enabled),
+    };
+  };
 
   const isFarewellOrPostponement =
     command === '9' ||
@@ -322,28 +566,117 @@ export async function processWhatsappChatbotMessage(
       cleanText,
     );
 
-  if (isFarewellOrPostponement) {
+  if (isAiOption5Enabled && effectiveAiConfig && botSession.aiSupportMode) {
+    if (/^(0|sair|voltar|menu)$/i.test(cleanText)) {
+      actionTaken = 'MENU';
+      botSession.aiSupportMode = false;
+      botSession.aiUpdatedAt = nowIso;
+      const menuTpl = buildWelcomeMenu(false);
+      replyText = menuTpl.text;
+      mediaType = menuTpl.mediaType;
+      mediaUrl = menuTpl.mediaUrl;
+    } else {
+      const access = checkAiSupportAccess({
+        aiConfig: effectiveAiConfig,
+        senderNormalized: whatsappNormalized,
+        customerName: displayName,
+        connectedPhoneNumber: params.connectedPhoneNumber,
+        isFromMeSelfChat: params.isFromMeSelfChat,
+        nowMs,
+      });
+
+      if (!access.allowed) {
+        actionTaken = 'AI_SUPPORT_DENIED';
+        botSession.aiSupportMode = false;
+        botSession.aiUpdatedAt = nowIso;
+        replyText = access.replyText;
+        mediaType = access.mediaType;
+        mediaUrl = access.mediaUrl;
+      } else {
+        actionTaken = 'AI_SUPPORT';
+        const aiRes = await generatePainelSyncAiReply({
+          systemContext: effectiveAiConfig.botAiSystemContext,
+          history: botSession.aiHistory || [],
+          userMessage: cleanText,
+          imageBuffer: params.imageBuffer,
+          imageMimeType: params.imageMimeType,
+          isAdminOwner: access.isAdminOwner,
+          tenantName: access.matchedTenant?.name,
+        });
+
+        const userHistoryText = hasImage
+          ? cleanText
+            ? `[Print enviado] ${cleanText}`
+            : '[Print/Imagem enviada pelo usuário]'
+          : cleanText;
+
+        const nextHistory = [
+          ...(botSession.aiHistory || []),
+          { role: 'user' as const, text: userHistoryText, createdAt: nowIso },
+          { role: 'model' as const, text: aiRes.replyText, createdAt: nowIso },
+        ].slice(-10);
+
+        botSession.aiHistory = nextHistory;
+        botSession.aiUpdatedAt = nowIso;
+
+        if (aiRes.ok && !access.isAdminOwner && access.matchedTenant) {
+          incrementTenantDailyAiCount(access.matchedTenant.id, getBrtDateKey(nowMs), nowIso);
+        }
+
+        replyText = aiRes.replyText;
+      }
+    }
+  } else if (isOption5Trigger && effectiveAiConfig) {
+    const access = checkAiSupportAccess({
+      aiConfig: effectiveAiConfig,
+      senderNormalized: whatsappNormalized,
+      customerName: displayName,
+      connectedPhoneNumber: params.connectedPhoneNumber,
+      isFromMeSelfChat: params.isFromMeSelfChat,
+      nowMs,
+    });
+
+    if (!access.allowed) {
+      actionTaken = 'AI_SUPPORT_DENIED';
+      replyText = access.replyText;
+      mediaType = access.mediaType;
+      mediaUrl = access.mediaUrl;
+    } else {
+      actionTaken = 'AI_SUPPORT_START';
+      const introText = `✨ *Assistente IA de Suporte e Integração ativado!*\n\nVou te guiar passo a passo no *PainelSync* e também analiso *prints de tela* enviados aqui mesmo no WhatsApp.\n\nO que você deseja configurar primeiro?\n*1* — Integrar Painel Externo\n*2* — Configurar Gateway de Pagamento\n\n_(Digite *0* ou *sair* a qualquer momento para voltar ao menu principal)_`;
+      botSession.aiSupportMode = true;
+      botSession.aiMatchedTenantId = access.matchedTenant?.id || null;
+      botSession.aiIsAdminOwner = access.isAdminOwner;
+      botSession.aiUpdatedAt = nowIso;
+      botSession.aiHistory = [{ role: 'model', text: introText, createdAt: nowIso }];
+      replyText = introText;
+    }
+  } else if (isFarewellOrPostponement) {
     actionTaken = 'CLOSE_SESSION';
     botSession.sessionClosedAt = nowIso;
+    botSession.aiSupportMode = false;
     const resTpl = formatBotTemplate(
       wpp.botOption9Close,
       'Atendimento encerrado. Caso precise de algo mais, é só mandar uma mensagem. Tenha um ótimo dia!',
-      { nome: customer.name || 'Cliente' },
+      { nome: displayName },
     );
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
   } else if (command === '0') {
     actionTaken = 'HANDOFF_OPERATOR';
+    botSession.aiSupportMode = false;
     botSession.pausedUntil = new Date(nowMs + 4 * 60 * 60 * 1000).toISOString();
 
     const alert: OperatorNotification = {
       id: newId('alt'),
       tenantId,
-      customerId: customer.id,
-      customerName: customer.name || String(pushName || whatsappNormalized),
+      customerId: customer?.id || null,
+      customerName: customer?.name || String(pushName || whatsappNormalized),
       whatsappNormalized,
-      message: 'Cliente solicitou atendimento humano pelo chatbot WhatsApp (Opção 0).',
+      message: customer
+        ? 'Cliente solicitou atendimento humano pelo chatbot WhatsApp (Opção 0).'
+        : 'Contato solicitou atendimento humano pelo chatbot WhatsApp (Opção 0 — possível liberação de Suporte IA).',
       status: 'OPEN',
       createdAt: nowIso,
     };
@@ -353,11 +686,21 @@ export async function processWhatsappChatbotMessage(
     const resTpl = formatBotTemplate(
       wpp.botOption0Handoff,
       'Atendimento humano solicitado! As respostas automáticas foram pausadas por 4 horas e um operador já foi notificado para falar com você.',
-      { nome: customer.name || 'Cliente' },
+      { nome: displayName },
     );
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
+  } else if (!customer || sentPendingInvoices.length === 0) {
+    actionTaken = 'MENU';
+    const menuTpl = buildWelcomeMenu(false);
+    if (['1', '2', '3'].includes(command)) {
+      replyText = `As opções *1*, *2* e *3* são para assinantes com cobrança ativa.\n\n${menuTpl.text}`;
+    } else {
+      replyText = menuTpl.text;
+      mediaType = menuTpl.mediaType;
+      mediaUrl = menuTpl.mediaUrl;
+    }
   } else if (command === '1') {
     actionTaken = 'RENEW_PIX';
     const gateway =
@@ -589,19 +932,7 @@ export async function processWhatsappChatbotMessage(
       /^(menu|oi|olá|ola|bom dia|boa tarde|boa noite|start|ajuda|help)/i.test(cleanText) ||
       !['1', '2', '3', '0', '9'].includes(command);
 
-    const targetTpl = isMenuTrigger ? wpp.botWelcomeMessage : wpp.botFallback;
-    const fallbackStr = isMenuTrigger
-      ? 'Olá {{nome}}! Bem-vindo ao autoatendimento.\n\n1 — Renovar Assinatura / Gerar PIX\n2 — Meus Dados de Acesso\n3 — Teste Grátis\n0 — Falar com Atendente\n9 — Encerrar Atendimento'
-      : 'Opção inválida. Digite 1 para Renovar, 2 para Dados de Acesso, 3 para Teste Grátis, 0 para Atendente ou 9 para Encerrar.';
-
-    const resTpl = formatBotTemplate(targetTpl, fallbackStr, {
-      nome: customer.name || String(pushName || 'Cliente'),
-      usuario: customer.username,
-      servidor: server?.name || 'Principal',
-      plano: plan?.name || 'Mensal',
-      vencimento: expiryPt,
-      valor: formatBrl(customer.planPriceCents || plan?.priceCents || 3500),
-    });
+    const resTpl = buildWelcomeMenu(!isMenuTrigger);
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;

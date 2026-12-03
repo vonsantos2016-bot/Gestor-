@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buildDefaultPainelSyncKnowledgeBase } from './aiSupport.ts';
 import {
   determineCollectionStage,
   reconcilePaidPixAndRenew,
@@ -7,7 +8,7 @@ import {
 } from './billingEngine.ts';
 import { processWhatsappChatbotMessage } from './chatbot.ts';
 import { encryptSecret } from './crypto.ts';
-import { getDb, newId } from './store.ts';
+import { ensureTenantWhatsappConfig, getDb, newId } from './store.ts';
 import { formatBillingMessage, formatRenewalReceiptMessage, sendWhatsappText } from './whatsapp.ts';
 
 test('determineCollectionStage classifies D-3, D-1, D-0, D+1, and D+3 accurately in BRT', () => {
@@ -621,4 +622,218 @@ test('processWhatsappChatbotMessage enforces pre-collection silence, removes fre
   });
   assert.equal(wppSend.delivered, false);
 });
+
+test('Option 5 AI Support enforces tenant authorization, 9th-digit BR matching, daily quota, admin bypass, and knowledge base auto-context', async (t) => {
+  const kb = buildDefaultPainelSyncKnowledgeBase();
+  assert.ok(kb.includes('MERCADO_PAGO'));
+  assert.ok(kb.includes('PAGBANK'));
+  assert.ok(kb.includes('/manager-api'));
+  assert.ok(kb.includes('Zero-Config'));
+
+  const db = getDb();
+  const hostTenantId = newId('tnt');
+  const clientTenantId = newId('tnt');
+  const suspendedTenantId = newId('tnt');
+  const now = new Date().toISOString();
+  const suffix = String(Date.now()).slice(-7);
+  const clientNumWithNine = `557198${suffix}`;
+  const clientNumNoNine = `55718${suffix}`;
+  const suspendedNum = `557197${suffix}`;
+  const hostPhone = `557199${suffix}`;
+  const adminPhone = `551198${suffix}`;
+  const visitorPhone = `551191${suffix}`;
+
+  t.after(() => {
+    db.tenants = db.tenants.filter(
+      (item) =>
+        item.id !== hostTenantId &&
+        item.id !== clientTenantId &&
+        item.id !== suspendedTenantId,
+    );
+    db.whatsappConfigs = db.whatsappConfigs.filter((w) => w.tenantId !== hostTenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((s) => s.tenantId !== hostTenantId);
+    if (Array.isArray(db.aiDailyQuotas)) {
+      db.aiDailyQuotas = db.aiDailyQuotas.filter((q) => q.tenantId !== clientTenantId);
+    }
+  });
+
+  db.tenants.push(
+    {
+      id: hostTenantId,
+      name: 'Host Admin Bot',
+      slug: `host-ai-${Date.now()}`,
+      planType: 'ENTERPRISE',
+      maxServers: 20,
+      maxClients: 1000,
+      subscriptionStatus: 'ACTIVE',
+      expiresAt: '2028-01-01T00:00:00Z',
+      aiSupportEnabled: true,
+      aiSupportMaxNumbers: 5,
+      aiSupportNumbers: [],
+      createdAt: now,
+    },
+    {
+      id: clientTenantId,
+      name: 'Cliente IA Autorizado',
+      slug: `client-ai-${Date.now()}`,
+      planType: 'PRO',
+      maxServers: 5,
+      maxClients: 200,
+      subscriptionStatus: 'ACTIVE',
+      expiresAt: '2028-01-01T00:00:00Z',
+      aiSupportEnabled: true,
+      aiSupportMaxNumbers: 1,
+      aiSupportNumbers: [clientNumWithNine], // saved WITH 9th digit
+      createdAt: now,
+    },
+    {
+      id: suspendedTenantId,
+      name: 'Cliente IA Suspenso',
+      slug: `susp-ai-${Date.now()}`,
+      planType: 'PRO',
+      maxServers: 5,
+      maxClients: 200,
+      subscriptionStatus: 'SUSPENDED',
+      expiresAt: '2028-01-01T00:00:00Z',
+      aiSupportEnabled: true,
+      aiSupportMaxNumbers: 1,
+      aiSupportNumbers: [suspendedNum],
+      createdAt: now,
+    },
+  );
+
+  const wpp = ensureTenantWhatsappConfig(hostTenantId);
+  wpp.active = true;
+  wpp.botAiEnabled = true;
+  wpp.botAiPrimarySessionTenantId = hostTenantId;
+  wpp.botAiPrimaryPhoneNumber = hostPhone;
+  wpp.botAiAdminNumbers = adminPhone;
+  wpp.botAiDailyLimit = 1;
+  wpp.botOption5DeniedMessage = {
+    text: 'Acesso IA não liberado para {{nome}}. Digite 0 para contratar.',
+    mediaType: 'text',
+  };
+
+  // Anyone calling menu sees Option 5 ✨
+  const publicMenu = await processWhatsappChatbotMessage({
+    tenantId: hostTenantId,
+    remoteJid: `${visitorPhone}@s.whatsapp.net`,
+    pushName: 'Visitante',
+    incomingText: 'oi',
+    connectedPhoneNumber: hostPhone,
+  });
+  assert.equal(publicMenu.action, 'MENU');
+  assert.ok(publicMenu.replyText?.includes('5 ✨ Ajuda para Integrar Painel / Gateway'));
+
+  // Unauthorized user typing 5 gets custom denied message
+  const denied = await processWhatsappChatbotMessage({
+    tenantId: hostTenantId,
+    remoteJid: `${visitorPhone}@s.whatsapp.net`,
+    pushName: 'Visitante',
+    incomingText: '5',
+    connectedPhoneNumber: hostPhone,
+  });
+  assert.equal(denied.action, 'AI_SUPPORT_DENIED');
+  assert.ok(denied.replyText?.includes('Acesso IA não liberado para Visitante'));
+
+  // Suspended tenant is denied even if number matches
+  const suspendedDenied = await processWhatsappChatbotMessage({
+    tenantId: hostTenantId,
+    remoteJid: `${suspendedNum}@s.whatsapp.net`,
+    pushName: 'Suspenso',
+    incomingText: '5',
+    connectedPhoneNumber: hostPhone,
+  });
+  assert.equal(suspendedDenied.action, 'AI_SUPPORT_DENIED');
+
+  // Authorized tenant calling WITHOUT 9th digit matches clientNumWithNine and enters Option 5
+  const clientJidNoNine = `${clientNumNoNine}@s.whatsapp.net`;
+  const startRes = await processWhatsappChatbotMessage({
+    tenantId: hostTenantId,
+    remoteJid: clientJidNoNine,
+    pushName: 'Parceiro',
+    incomingText: '5',
+    connectedPhoneNumber: hostPhone,
+  });
+  assert.equal(startRes.action, 'AI_SUPPORT_START');
+  assert.ok(startRes.replyText?.includes('Integrar Painel Externo'));
+
+  // First interaction passes through AI handler (returns clean config notice if GEMINI_API_KEY unset in test env)
+  const firstAiTurn = await processWhatsappChatbotMessage({
+    tenantId: hostTenantId,
+    remoteJid: clientJidNoNine,
+    incomingText: '1',
+    connectedPhoneNumber: hostPhone,
+  });
+  assert.equal(firstAiTurn.action, 'AI_SUPPORT');
+
+  // Seed daily quota usage = 1/1 for today in BRT to test deterministic quota enforcement
+  const todayBrt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  if (!db.aiDailyQuotas) db.aiDailyQuotas = [];
+  const existingQuota = db.aiDailyQuotas.find(
+    (q) => q.tenantId === clientTenantId && q.dateKey === todayBrt,
+  );
+  if (existingQuota) {
+    existingQuota.count = 1;
+  } else {
+    db.aiDailyQuotas.push({
+      tenantId: clientTenantId,
+      dateKey: todayBrt,
+      count: 1,
+      updatedAt: now,
+    });
+  }
+
+  // Second interaction on same day hits quota limit (1/1)
+  const secondAiTurn = await processWhatsappChatbotMessage({
+    tenantId: hostTenantId,
+    remoteJid: clientJidNoNine,
+    incomingText: 'Como configuro o PagBank?',
+    connectedPhoneNumber: hostPhone,
+  });
+  assert.equal(secondAiTurn.action, 'AI_SUPPORT_DENIED');
+  assert.ok(secondAiTurn.replyText?.includes('limite diário de 1 interações'));
+
+  // Admin/Owner (connectedPhoneNumber or botAiAdminNumbers) bypasses quota even after multiple turns
+  const adminJid = `${adminPhone}@s.whatsapp.net`;
+  const adminStart = await processWhatsappChatbotMessage({
+    tenantId: hostTenantId,
+    remoteJid: adminJid,
+    incomingText: '5',
+    connectedPhoneNumber: hostPhone,
+  });
+  assert.equal(adminStart.action, 'AI_SUPPORT_START');
+
+  const adminTurn1 = await processWhatsappChatbotMessage({
+    tenantId: hostTenantId,
+    remoteJid: adminJid,
+    incomingText: '2',
+    connectedPhoneNumber: hostPhone,
+  });
+  assert.equal(adminTurn1.action, 'AI_SUPPORT');
+
+  const adminTurn2 = await processWhatsappChatbotMessage({
+    tenantId: hostTenantId,
+    remoteJid: adminJid,
+    incomingText: 'Qual webhook do Mercado Pago?',
+    connectedPhoneNumber: hostPhone,
+  });
+  assert.equal(adminTurn2.action, 'AI_SUPPORT');
+
+  // Exiting AI mode via '0' returns to Main Menu
+  const exitRes = await processWhatsappChatbotMessage({
+    tenantId: hostTenantId,
+    remoteJid: adminJid,
+    incomingText: '0',
+    connectedPhoneNumber: hostPhone,
+  });
+  assert.equal(exitRes.action, 'MENU');
+  assert.ok(exitRes.replyText?.includes('1 — Renovar Assinatura'));
+});
+
 

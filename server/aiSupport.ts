@@ -1,0 +1,184 @@
+import { GoogleGenAI, type Content, type Part } from '@google/genai';
+import { PIX_PROVIDER_META } from './pix.ts';
+import type { AiChatHistoryEntry, PixProvider } from './types.ts';
+
+function formatSupportedGatewaysSummary(): string {
+  const providerOrder: PixProvider[] = [
+    'MERCADO_PAGO',
+    'PAGBANK',
+    'ASAAS',
+    'EFI_GERENCIANET',
+    'PAGSEGURO',
+    'OPENPIX',
+    'STRIPE_PIX',
+    'PUSHINPAY',
+    'CUSTOM_API',
+  ];
+  return providerOrder
+    .map((key) => {
+      const meta = PIX_PROVIDER_META[key];
+      return `- ${meta.name} (${key}): ${meta.description}`;
+    })
+    .join('\n');
+}
+
+export function buildDefaultPainelSyncKnowledgeBase(): string {
+  return `BASE DE CONHECIMENTO REAL DO PAINELSYNC (ESTRUTURA EXTRAÍDA DO SISTEMA)
+
+1. INTEGRAÇÃO DE PAINÉIS EXTERNOS / SERVIDORES (Menu lateral: GERENCIAMENTO -> Servidores -> botão "+ Adicionar Servidor"):
+Ao clicar em "Adicionar Servidor", abre o modal "Conectar Painel" com os campos:
+- "URL do Painel": endereço HTTPS público do painel externo (ex: https://painel.exemplo.com ou endpoint /manager-api).
+- "Usuário": usuário admin ou revenda do painel externo.
+- "Senha": senha de acesso ao painel externo.
+- "Rota de Clientes (opcional)": padrão /iptv/clients (aceita caminho relativo ou URL).
+- "Rota de Planos/Config (opcional)": padrão /store/config.
+- Checkbox "Ativar Modo Simulação (Preview)": manter DESMARCADO para operação real em produção.
+
+Modos internos suportados pelo PainelSync ao conectar:
+- REST API / manager-api: suporta endpoint /manager-api com parâmetro "action" (info, clients, plans, create_test, renew, block, delete) e autenticação via Chave do Painel / Chave Pessoal (query key/api_key ou headers Bearer / X-API-Key / X-Panel-Key) ou login JWT (/api/auth/login).
+- Automação Web (WEB_SESSION / RPA): login autenticado direto no painel web (XUI.One, Xtream UI, Uniplay, Sigma, Custom) respeitando proteção contra Cloudflare/CSRF.
+- Webhook Customizado (CUSTOM_WEBHOOK).
+
+Botões no card do Servidor após salvar:
+- "Testar Conexão com Painel Externo": valida URL, credenciais, latência e campos detectados.
+- "Sincronizar Dados": importa planos e clientes em lote (50/página) para dentro do PainelSync.
+- "Teste Rápido": cria usuário e senha temporários diretamente no painel conectado.
+
+2. GATEWAYS DE PAGAMENTO PIX SUPORTADOS (Menu lateral: GATEWAYS DE PAGAMENTO -> Gateways PIX):
+Provedores suportados:
+${formatSupportedGatewaysSummary()}
+
+Opções de Conexão Zero-Config (1-Clique OAuth no topo da página Gateways PIX):
+- Mercado Pago (OAuth): Card azul "Conexão Direta Mercado Pago (OAuth)" -> clique em "Conectar Mercado Pago" -> autorize na sua conta Mercado Pago. Não exige Access Token manual nem webhook manual.
+- PagBank (OAuth): Card âmbar "Conexão Direta PagBank (OAuth)" -> clique em "Conectar PagBank" -> autorize na sua conta PagBank. Não exige chaves manuais nem webhooks.
+
+Configuração Manual (botão "+ Adicionar Gateway" -> Modal "Adicionar Gateway Pix"):
+Campos disponíveis conforme o provedor:
+- "Provedor" e "Nome de Identificação".
+- "Access Token / API Key (AES-256-GCM)": obrigatório em produção na maioria dos provedores (Mercado Pago manual, Asaas, PagSeguro, OpenPix AppID, Stripe Secret Key, PushinPay, API Customizada).
+- "Chave Pix Recebedora (opcional)": EVP, CNPJ, e-mail ou +55...
+- "Client ID" e "Client Secret": usados em OAuth2 / Efí (Gerencianet) / PagBank.
+- "Webhook Secret (validação de assinatura)": segredo enviado em x-webhook-secret / x-asaas-access-token / x-openpix-signature.
+- Específico ASAAS: campo "CPF/CNPJ de Contingência (Asaas)" (11 dígitos CPF ou 14 CNPJ) — usado se o cliente não tiver CPF/CNPJ cadastrado.
+- Específico EFI_GERENCIANET, PAGSEGURO e CUSTOM_API: upload de "Certificado Digital mTLS (.p12 / .pfx / .pem)" (obrigatório na Efí em produção) + "Senha do Certificado".
+- Específico CUSTOM_API: "URL HTTPS de Criação de Cobrança Pix", "Caminho JSON do Pix Copia e Cola" (ex: data.pix_copia_cola) e "Caminho JSON do TXID" (ex: data.txid).
+- Checkboxes finais: "Modo Sandbox" (desmarcar em produção) e "Gateway Ativo".
+- Webhook Multi-Tenant exibido no banner e modal: POST <DOMINIO>/api/webhooks/pix/<tenantId>/<PROVEDOR>.
+- Botão de validação no card: "Testar Pix (R$ 1,00)" para confirmar geração de QR Code e conciliação.
+
+3. WHATSAPP BAILEYS E RÉGUA DE COBRANÇA (Menu lateral: COMUNICAÇÃO -> Conectar WhatsApp / Mensagens & Canais):
+- Conectar via QR Code (escanear no WhatsApp -> Aparelhos Conectados) ou Código de Pareamento (informando DDI+DDD+Número, ex: 5571999999999).
+- No formulário de configuração: marcar "Ativar envios e chatbot via WhatsApp Baileys" e "Permitir disparos automáticos" (D-3, D-1, D-0, D+1, D+3) e clicar em "Salvar Configuração".
+- Para Opção 3 (Teste Grátis via manager-api) no Chatbot: configurar o parâmetro "action" (padrão create_test), ID do pacote/plano (opcional) e dias de bloqueio por número (padrão 30).
+
+4. PASSO A PASSO IDEAL PARA NOVO CLIENTE:
+Passo 1: Ir em GERENCIAMENTO -> Servidores -> Adicionar Servidor -> preencher URL do Painel, Usuário e Senha -> Conectar -> clicar em "Sincronizar Dados".
+Passo 2: Ir em GATEWAYS DE PAGAMENTO -> Gateways PIX -> conectar Mercado Pago ou PagBank via OAuth (1 clique) ou clicar em "Adicionar Gateway" para configurar manualmente e clicar em "Testar Pix (R$ 1,00)".
+Passo 3: Ir em COMUNICAÇÃO -> Conectar WhatsApp -> conectar o aparelho via QR Code ou Código de Pareamento -> revisar mensagens e clicar em "Salvar Configuração".`;
+}
+
+export interface GenerateAiReplyParams {
+  systemContext?: string;
+  history: AiChatHistoryEntry[];
+  userMessage: string;
+  imageBuffer?: Buffer;
+  imageMimeType?: string;
+  isAdminOwner: boolean;
+  tenantName?: string;
+}
+
+export async function generatePainelSyncAiReply(
+  params: GenerateAiReplyParams,
+): Promise<{ ok: boolean; replyText: string }> {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      replyText:
+        'O Assistente IA está temporariamente indisponível porque a chave do serviço de IA não está configurada no servidor. Digite *0* para falar com o atendimento humano.',
+    };
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const baseKnowledge =
+    (params.systemContext || '').trim() || buildDefaultPainelSyncKnowledgeBase();
+
+  const systemInstruction = `Você é o Assistente IA oficial de Suporte e Integração do PainelSync atendendo via WhatsApp.
+${params.isAdminOwner ? 'Você está atendendo o Administrador/Dono da operação aplicando exatamente as mesmas regras e fluxo guiado dos clientes.' : `Você está atendendo um cliente autorizado${params.tenantName ? ` (${params.tenantName})` : ''}.`}
+
+REGRAS OBRIGATÓRIAS DE COMPORTAMENTO:
+1. Guie UM PASSO POR VEZ. Nunca jogue um manual inteiro de uma vez. Responda de forma curta, clara e objetiva (idealmente de 2 a 6 linhas curtas formatadas para WhatsApp).
+2. Baseie-se EXCLUSIVAMENTE nas telas, menus, botões, campos e gateways que existem de verdade no PainelSync (listados na base de conhecimento abaixo). Nunca invente telas ou campos inexistentes.
+3. Sempre que precisar conferir alguma configuração, tela preenchida ou mensagem de erro, PEÇA EXPLICITAMENTE para o usuário enviar um *print da tela* aqui mesmo no WhatsApp.
+4. Se o usuário enviar um print/imagem, analise atentamente o conteúdo da imagem, identifique o que está certo ou errado (URL, usuário/senha, modo Sandbox, campo faltando, erro HTTP, QR/OAuth) e dê apenas a próxima ação exata para corrigir ou avançar.
+5. Lembre brevemente quando fizer sentido que o usuário pode digitar *0* ou *sair* a qualquer momento para voltar ao menu principal.
+
+${baseKnowledge}`;
+
+  const contents: Content[] = [];
+  const trimmedHistory = params.history.slice(-10);
+  for (const item of trimmedHistory) {
+    if (!item.text.trim()) continue;
+    contents.push({
+      role: item.role,
+      parts: [{ text: item.text }],
+    });
+  }
+
+  const currentParts: Part[] = [];
+  if (params.imageBuffer && params.imageBuffer.length > 0) {
+    currentParts.push({
+      inlineData: {
+        mimeType: params.imageMimeType || 'image/jpeg',
+        data: params.imageBuffer.toString('base64'),
+      },
+    });
+  }
+
+  const promptText =
+    params.userMessage.trim() ||
+    'Analise este print que enviei e me diga o que ajustar ou qual é o próximo passo no PainelSync.';
+  currentParts.push({ text: promptText });
+
+  contents.push({
+    role: 'user',
+    parts: currentParts,
+  });
+
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents,
+      config: {
+        systemInstruction,
+      },
+    });
+
+    const text = (response.text || '').trim();
+    if (!text) {
+      return {
+        ok: false,
+        replyText:
+          'Não consegui formular uma resposta agora. Pode repetir sua dúvida ou enviar outro print? (Ou digite *0* para voltar ao menu)',
+      };
+    }
+
+    return { ok: true, replyText: text };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.error('[Chatbot IA Opção 5] Erro na chamada Gemini:', errMsg);
+    return {
+      ok: false,
+      replyText:
+        'Tive uma instabilidade momentânea ao consultar a IA. Tente enviar novamente em alguns segundos ou digite *0* para voltar ao menu principal.',
+    };
+  }
+}

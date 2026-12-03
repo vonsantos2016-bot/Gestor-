@@ -3,13 +3,20 @@ import path from 'node:path';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
   useMultiFileAuthState,
   type WASocket,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import { logChatbotInteraction, processWhatsappChatbotMessage } from './chatbot.ts';
+import {
+  isChatInAiSupportMode,
+  logChatbotInteraction,
+  processWhatsappChatbotMessage,
+  resolveEffectiveAiConfig,
+  whatsappNumbersMatch,
+} from './chatbot.ts';
 import { addIntegrationLog, ensureTenantWhatsappConfig, getDb, persistStore } from './store.ts';
 
 export type BaileysConnectionStatus =
@@ -49,6 +56,18 @@ interface TenantSessionRuntime {
 const BAILEYS_AUTH_ROOT = path.resolve(process.cwd(), 'data', 'baileys');
 const silentLogger = pino({ level: 'silent' });
 const runtimes = new Map<string, TenantSessionRuntime>();
+const sentBotMessageIds = new Set<string>();
+const MAX_BOT_IMAGE_BYTES = 8 * 1024 * 1024;
+
+function trackSentMessage(sent: unknown): void {
+  const id = (sent as { key?: { id?: string } } | undefined)?.key?.id;
+  if (!id) return;
+  sentBotMessageIds.add(id);
+  if (sentBotMessageIds.size > 1000) {
+    const oldest = sentBotMessageIds.values().next().value;
+    if (oldest) sentBotMessageIds.delete(oldest);
+  }
+}
 
 function sanitizeTenantId(tenantId: string): string {
   const safe = String(tenantId || '').replace(/[^a-zA-Z0-9_-]/g, '');
@@ -116,6 +135,36 @@ function clearAuthDirectory(tenantId: string): void {
 
 export function getBaileysSessionStatus(tenantId: string): BaileysStatusSnapshot {
   return toSnapshot(getOrInitRuntime(tenantId));
+}
+
+export interface BaileysSessionListItem {
+  tenantId: string;
+  instanceName: string;
+  status: BaileysConnectionStatus;
+  phoneNumber: string | null;
+  pushName: string | null;
+}
+
+export function listBaileysSessionsSnapshot(
+  forTenantId?: string,
+  includeAll = false,
+): BaileysSessionListItem[] {
+  const db = getDb();
+  const targetTenants = includeAll
+    ? db.tenants
+    : db.tenants.filter((t) => !forTenantId || t.id === forTenantId);
+
+  return targetTenants.map((tenant) => {
+    const rt = getOrInitRuntime(tenant.id);
+    const wpp = db.whatsappConfigs.find((w) => w.tenantId === tenant.id);
+    return {
+      tenantId: tenant.id,
+      instanceName: wpp?.instanceName || 'atendimento-principal',
+      status: rt.status,
+      phoneNumber: rt.phoneNumber,
+      pushName: rt.pushName,
+    };
+  });
 }
 
 export function isBaileysConnected(tenantId: string): boolean {
@@ -220,11 +269,12 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
 
     if (mediaUrl) {
       try {
-        await sock.sendMessage(remoteJid, {
+        const sent = await sock.sendMessage(remoteJid, {
           audio: { url: mediaUrl },
           mimetype: 'audio/mp4',
           ptt: true,
         });
+        trackSentMessage(sent);
         return;
       } catch (err) {
         console.error('Failed to send audio PTT from URL:', err);
@@ -235,7 +285,8 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
       const typingMs = Math.min(14000, Math.max(2500, parsedText.length * 60 * speedMultiplier));
       await new Promise((r) => setTimeout(r, typingMs));
       await sock.sendPresenceUpdate('paused', remoteJid);
-      await sock.sendMessage(remoteJid, { text: parsedText });
+      const sent = await sock.sendMessage(remoteJid, { text: parsedText });
+      trackSentMessage(sent);
     }
     return;
   }
@@ -248,10 +299,11 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
 
     if (mediaUrl) {
       try {
-        await sock.sendMessage(remoteJid, {
+        const sent = await sock.sendMessage(remoteJid, {
           image: { url: mediaUrl },
           caption: parsedText,
         });
+        trackSentMessage(sent);
         return;
       } catch (err) {
         console.error('Failed to send image from URL:', err);
@@ -267,7 +319,8 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
   await new Promise((r) => setTimeout(r, typingMs));
   await sock.sendPresenceUpdate('paused', remoteJid);
 
-  await sock.sendMessage(remoteJid, { text: parsedText });
+  const sent = await sock.sendMessage(remoteJid, { text: parsedText });
+  trackSentMessage(sent);
 }
 
 export async function connectBaileysSession(
@@ -469,7 +522,8 @@ export async function connectBaileysSession(
       if (!wpp.active) return;
 
       for (const msg of upsert.messages) {
-        if (!msg.key || msg.key.fromMe) continue;
+        if (!msg.key) continue;
+        if (msg.key.id && sentBotMessageIds.has(msg.key.id)) continue;
 
         const replyJid = msg.key.remoteJid || '';
         const phoneSourceJid =
@@ -484,6 +538,26 @@ export async function connectBaileysSession(
           continue;
         }
 
+        const ownLidBase = String(sock.user?.lid || '').split('@')[0].split(':')[0];
+        const replyJidBase = replyJid.split('@')[0].split(':')[0];
+        const phoneSourceDigits = phoneSourceJid.split('@')[0].split(':')[0].replace(/\D/g, '');
+        const isFromMeSelfChat = Boolean(
+          msg.key.fromMe &&
+            ((rt.phoneNumber &&
+              phoneSourceDigits &&
+              whatsappNumbersMatch(phoneSourceDigits, rt.phoneNumber)) ||
+              (ownLidBase && replyJid.endsWith('@lid') && replyJidBase === ownLidBase)),
+        );
+
+        if (msg.key.fromMe && !isFromMeSelfChat) {
+          continue;
+        }
+
+        const effectiveRemoteJid =
+          isFromMeSelfChat && !phoneSourceJid.includes('@s.whatsapp.net') && rt.phoneNumber
+            ? `${rt.phoneNumber}@s.whatsapp.net`
+            : phoneSourceJid;
+
         const m = msg.message;
         const incomingText =
           m?.conversation ||
@@ -494,17 +568,57 @@ export async function connectBaileysSession(
           m?.listResponseMessage?.title ||
           '';
 
-        if (!incomingText.trim()) continue;
+        const aiActiveOnSession = Boolean(resolveEffectiveAiConfig(tenantId, rt.phoneNumber));
+        const chatInAiMode = aiActiveOnSession && isChatInAiSupportMode(tenantId, effectiveRemoteJid);
+        const hasImage = Boolean(m?.imageMessage);
+
+        if (isFromMeSelfChat) {
+          if (!aiActiveOnSession) continue;
+          const trimmed = incomingText.trim();
+          const isExplicitSelfTrigger = /^(menu|5(\s*✨.*)?|assistente\s*ia|suporte\s*ia)$/i.test(trimmed);
+          if (!chatInAiMode && !isExplicitSelfTrigger) {
+            continue;
+          }
+        }
+
+        if (!incomingText.trim() && !(hasImage && chatInAiMode)) continue;
 
         const startedAt = Date.now();
+        const imageMimeType = m?.imageMessage?.mimetype || 'image/jpeg';
+
         void enqueueBotTask(tenantId, async () => {
+          let imageBuffer: Buffer | undefined;
           try {
+            if (hasImage && chatInAiMode) {
+              try {
+                const downloaded = await downloadMediaMessage(
+                  msg,
+                  'buffer',
+                  {},
+                  {
+                    logger: silentLogger as any,
+                    reuploadRequest: sock.updateMediaMessage,
+                  },
+                );
+                if (Buffer.isBuffer(downloaded) && downloaded.length > 0 && downloaded.length <= MAX_BOT_IMAGE_BYTES) {
+                  imageBuffer = downloaded;
+                }
+              } catch (dlErr) {
+                console.error('Failed to download image into RAM for AI support:', dlErr);
+              }
+            }
+
             const result = await processWhatsappChatbotMessage({
               tenantId,
-              remoteJid: phoneSourceJid,
+              remoteJid: effectiveRemoteJid,
               pushName: msg.pushName || undefined,
               incomingText,
+              connectedPhoneNumber: rt.phoneNumber,
+              isFromMeSelfChat,
+              imageBuffer,
+              imageMimeType,
             });
+            imageBuffer = undefined;
 
             if (result.ignored || !result.replyText) return;
 
@@ -522,12 +636,13 @@ export async function connectBaileysSession(
               tenantId,
               engine: 'WHATSAPP_BAILEYS',
               action: result.action || 'MENU',
-              whatsappNormalized: result.whatsappNormalized || phoneSourceJid,
+              whatsappNormalized: result.whatsappNormalized || effectiveRemoteJid,
               customerName: result.customerName ?? null,
               delivered: true,
               durationMs: Date.now() - startedAt,
             });
           } catch (err) {
+            imageBuffer = undefined;
             addIntegrationLog({
               tenantId,
               action: 'WHATSAPP_BOT_ERROR',
@@ -624,7 +739,8 @@ export async function sendBaileysText(
       // keep fallback jid
     }
 
-    await rt.socket.sendMessage(targetJid, { text });
+    const sent = await rt.socket.sendMessage(targetJid, { text });
+    trackSentMessage(sent);
     return { delivered: true, reason: 'Enviado via WhatsApp (Baileys).' };
   } catch (err) {
     return {

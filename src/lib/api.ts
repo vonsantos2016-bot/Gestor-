@@ -1,5 +1,6 @@
 import type {
   BaileysSessionStatus,
+  BaileysSessionSummary,
   CollectionSequenceResult,
   CustomerItem,
   DashboardKpis,
@@ -413,6 +414,8 @@ export const api = {
 
   // WhatsApp (Baileys) & Invoices
   getBaileysStatus: () => request<{ session: BaileysSessionStatus }>('/api/whatsapp/baileys/status'),
+  getBaileysSessions: () =>
+    request<{ sessions: BaileysSessionSummary[] }>('/api/whatsapp/baileys/sessions'),
   connectBaileys: (payload?: { pairingPhone?: string; forceNew?: boolean }) =>
     request<{ session: BaileysSessionStatus }>('/api/whatsapp/baileys/connect', {
       method: 'POST',
@@ -450,6 +453,13 @@ export const api = {
     botOption0Handoff?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botOption9Close?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botFallback?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    botAiEnabled?: boolean;
+    botAiPrimarySessionTenantId?: string;
+    botAiPrimaryPhoneNumber?: string;
+    botAiAdminNumbers?: string;
+    botAiDailyLimit?: number;
+    botOption5DeniedMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    botAiSystemContext?: string;
   }) =>
     request<{ config: WhatsappConfig }>('/api/whatsapp/config', {
       method: 'PUT',
@@ -541,6 +551,11 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+  updateCompanyAiSupportNumbers: (numbers: string[]) =>
+    request<{ tenant: Tenant }>('/api/company/ai-support', {
+      method: 'PUT',
+      body: JSON.stringify({ numbers }),
+    }),
 
   // Store Items & Orders
   getStoreItems: () => request<{ items: StoreItem[] }>('/api/store/items'),
@@ -613,6 +628,8 @@ export const api = {
       maxClients?: number;
       subscriptionStatus?: SubscriptionStatus;
       expiresAt?: string;
+      aiSupportEnabled?: boolean;
+      aiSupportMaxNumbers?: number;
     },
   ) =>
     request<{ item: Tenant }>(`/api/admin/tenants/${id}`, {

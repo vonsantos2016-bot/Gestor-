@@ -32,6 +32,9 @@ export interface Tenant {
   maxClients: number;
   subscriptionStatus: SubscriptionStatus;
   autoBlockAfterDays?: number;
+  aiSupportEnabled?: boolean;
+  aiSupportMaxNumbers?: number;
+  aiSupportNumbers?: string[];
   expiresAt: string;
   createdAt: string;
 }
@@ -276,6 +279,26 @@ export interface WhatsappConfig {
   botOption0Handoff?: BotMessageTemplate;
   botOption9Close?: BotMessageTemplate;
   botFallback?: BotMessageTemplate;
+  botAiEnabled?: boolean;
+  botAiPrimarySessionTenantId?: string;
+  botAiPrimaryPhoneNumber?: string;
+  botAiAdminNumbers?: string;
+  botAiDailyLimit?: number;
+  botOption5DeniedMessage?: BotMessageTemplate;
+  botAiSystemContext?: string;
+  updatedAt: string;
+}
+
+export interface AiChatHistoryEntry {
+  role: 'user' | 'model';
+  text: string;
+  createdAt: string;
+}
+
+export interface AiDailyQuotaRecord {
+  tenantId: string;
+  dateKey: string;
+  count: number;
   updatedAt: string;
 }
 
@@ -287,6 +310,11 @@ export interface WhatsappBotSession {
   lastTestCreatedAt: string | null;
   sessionClosedAt?: string | null;
   lastInteractionAt: string;
+  aiSupportMode?: boolean;
+  aiMatchedTenantId?: string | null;
+  aiIsAdminOwner?: boolean;
+  aiHistory?: AiChatHistoryEntry[];
+  aiUpdatedAt?: string | null;
 }
 
 export interface OperatorNotification {
@@ -414,6 +442,7 @@ export interface DatabaseState {
   invoices: Invoice[];
   whatsappConfigs: WhatsappConfig[];
   whatsappBotSessions: WhatsappBotSession[];
+  aiDailyQuotas?: AiDailyQuotaRecord[];
   supportAlerts: OperatorNotification[];
   storeItems: StoreItem[];
   storeOrders: StoreOrder[];

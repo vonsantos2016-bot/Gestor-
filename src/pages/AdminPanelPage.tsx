@@ -19,7 +19,10 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
   const [maxClients, setMaxClients] = useState(50);
   const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatus>('ACTIVE');
   const [expiresAt, setExpiresAt] = useState('');
+  const [aiSupportEnabled, setAiSupportEnabled] = useState(false);
+  const [aiSupportMaxNumbers, setAiSupportMaxNumbers] = useState(1);
   const [saving, setSaving] = useState(false);
+  const [updatingAiTenantId, setUpdatingAiTenantId] = useState<string | null>(null);
 
   const loadTenants = useCallback(async () => {
     setLoading(true);
@@ -44,6 +47,27 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
     setMaxClients(t.maxClients);
     setSubscriptionStatus(t.subscriptionStatus);
     setExpiresAt(t.expiresAt.slice(0, 10));
+    setAiSupportEnabled(Boolean(t.aiSupportEnabled));
+    setAiSupportMaxNumbers(Math.max(1, t.aiSupportMaxNumbers ?? 1));
+  };
+
+  const handleQuickAiUpdate = async (
+    t: Tenant,
+    patch: { aiSupportEnabled?: boolean; aiSupportMaxNumbers?: number },
+  ) => {
+    setUpdatingAiTenantId(t.id);
+    try {
+      const res = await api.updateAdminTenant(t.id, patch);
+      setTenants((prev) => prev.map((item) => (item.id === t.id ? res.item : item)));
+      onNotify(
+        'success',
+        `Suporte IA (Opção 5) de "${t.name}" atualizado (${res.item.aiSupportEnabled ? 'Liberado' : 'Desativado'} · máx. ${res.item.aiSupportMaxNumbers ?? 1} número(s)).`,
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao atualizar Suporte IA.');
+    } finally {
+      setUpdatingAiTenantId(null);
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -57,6 +81,8 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
         maxClients,
         subscriptionStatus,
         expiresAt: expiresAt ? new Date(`${expiresAt}T23:59:59Z`).toISOString() : undefined,
+        aiSupportEnabled,
+        aiSupportMaxNumbers: Math.max(1, aiSupportMaxNumbers || 1),
       });
       onNotify('success', `Tenant "${editing.name}" atualizado.`);
       setEditing(null);
@@ -76,7 +102,7 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
             Admin Panel · Gestão de Tenants
           </h2>
           <p className="text-sm text-slate-600">
-            Área exclusiva SUPER_ADMIN para controle de cotas, planos e status de assinatura.
+            Área exclusiva SUPER_ADMIN para controle de cotas, planos, Suporte IA (Opção 5) e status de assinatura.
           </p>
         </div>
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 pt-1 whitespace-nowrap">
@@ -103,47 +129,98 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
                   <th className="py-3 px-4 text-right">Usuários</th>
                   <th className="py-3 px-4 text-right">Servidores</th>
                   <th className="py-3 px-4 text-right">Clientes</th>
+                  <th className="py-3 px-4">Liberar Suporte IA (Opção 5)</th>
                   <th className="py-3 px-4">Expira em</th>
                   <th className="py-3 px-4 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {tenants.map((t) => (
-                  <tr key={t.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4">
-                      <p className="font-medium text-slate-900">{t.name}</p>
-                      <p className="text-xs font-mono text-slate-500">{t.slug}</p>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs font-medium text-slate-800">
-                      {t.planType}
-                    </td>
-                    <td className="py-3 px-4 text-xs font-medium text-slate-700">
-                      {t.subscriptionStatus}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-700">
-                      {t.counts?.users ?? 0}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-700">
-                      {t.counts?.servers ?? 0} / {t.maxServers}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-700">
-                      {t.counts?.customers ?? 0} / {t.maxClients}
-                    </td>
-                    <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
-                      {formatDatePtBr(t.expiresAt)}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => openEdit(t)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded-md"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        Editar
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {tenants.map((t) => {
+                  const isAiOn = Boolean(t.aiSupportEnabled);
+                  const maxNums = Math.max(1, t.aiSupportMaxNumbers ?? 1);
+                  const busy = updatingAiTenantId === t.id;
+                  return (
+                    <tr key={t.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4">
+                        <p className="font-medium text-slate-900">{t.name}</p>
+                        <p className="text-xs font-mono text-slate-500">{t.slug}</p>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs font-medium text-slate-800">
+                        {t.planType}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-medium text-slate-700">
+                        {t.subscriptionStatus}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-700">
+                        {t.counts?.users ?? 0}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-700">
+                        {t.counts?.servers ?? 0} / {t.maxServers}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-700">
+                        {t.counts?.customers ?? 0} / {t.maxClients}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isAiOn}
+                            aria-label={`Liberar Suporte IA (Opção 5) para ${t.name}`}
+                            disabled={busy}
+                            onClick={() =>
+                              void handleQuickAiUpdate(t, { aiSupportEnabled: !isAiOn })
+                            }
+                            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors disabled:opacity-50 ${
+                              isAiOn ? 'bg-blue-700' : 'bg-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                                isAiOn ? 'translate-x-4' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] text-slate-500">Máx. Números:</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={50}
+                              aria-label={`Máx. Números WhatsApp para ${t.name}`}
+                              defaultValue={maxNums}
+                              key={`${t.id}-max-${maxNums}`}
+                              disabled={busy}
+                              onBlur={(e) => {
+                                const parsed = Math.max(
+                                  1,
+                                  Math.min(50, Number.parseInt(e.target.value, 10) || 1),
+                                );
+                                if (parsed !== maxNums) {
+                                  void handleQuickAiUpdate(t, { aiSupportMaxNumbers: parsed });
+                                }
+                              }}
+                              className="w-14 px-2 py-1 text-xs font-mono tabular-nums border border-slate-200 rounded-md bg-white"
+                            />
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
+                        {formatDatePtBr(t.expiresAt)}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(t)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded-md"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Editar
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -240,6 +317,46 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
                   onChange={(e) => setExpiresAt(e.target.value)}
                   className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
                 />
+              </div>
+
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Liberar Suporte IA (Opção 5)
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={aiSupportEnabled}
+                    onClick={() => setAiSupportEnabled((prev) => !prev)}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors ${
+                      aiSupportEnabled ? 'bg-blue-700' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                        aiSupportEnabled ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Máx. Números WhatsApp
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={aiSupportMaxNumbers}
+                    onChange={(e) =>
+                      setAiSupportMaxNumbers(
+                        Math.max(1, Math.min(50, Number.parseInt(e.target.value, 10) || 1)),
+                      )
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg bg-white"
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">

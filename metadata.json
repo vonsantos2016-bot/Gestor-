@@ -2,5 +2,6 @@
   "name": "PainelSync",
   "description": "Plataforma multi-tenant para gestão de servidores, clientes, planos, cobranças Pix e automação WhatsApp.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"],
+  "version": "2.5.0-sync"
 }

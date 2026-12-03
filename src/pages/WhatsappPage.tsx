@@ -123,6 +123,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [botAiAdminNumbers, setBotAiAdminNumbers] = useState('');
   const [botAiDailyLimit, setBotAiDailyLimit] = useState(30);
   const [botOption5DeniedMessage, setBotOption5DeniedMessage] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botAiWelcomeMessage, setBotAiWelcomeMessage] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botAiSystemContext, setBotAiSystemContext] = useState('');
   const [defaultAiSystemContext, setDefaultAiSystemContext] = useState('');
   const [baileysSessions, setBaileysSessions] = useState<BaileysSessionSummary[]>([]);
@@ -254,6 +255,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         setBotAiAdminNumbers(c.botAiAdminNumbers || '');
         setBotAiDailyLimit(c.botAiDailyLimit ?? 30);
         if (c.botOption5DeniedMessage) setBotOption5DeniedMessage(c.botOption5DeniedMessage);
+        if (c.botAiWelcomeMessage) setBotAiWelcomeMessage(c.botAiWelcomeMessage);
         setBotAiSystemContext(c.botAiSystemContext || c.defaultAiSystemContext || '');
         setDefaultAiSystemContext(c.defaultAiSystemContext || c.botAiSystemContext || '');
         setBaileysSessions(sessionsRes.sessions || []);
@@ -423,6 +425,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         botAiAdminNumbers: botAiAdminNumbers.trim(),
         botAiDailyLimit: Math.max(1, Number(botAiDailyLimit) || 30),
         botOption5DeniedMessage,
+        botAiWelcomeMessage,
         botAiSystemContext,
       });
       if (res.config.baileys) {
@@ -1180,6 +1183,13 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               'Enviada quando o número não pertence a um Tenant ativo com Suporte IA liberado (nem ao Admin).',
               botOption5DeniedMessage,
               setBotOption5DeniedMessage,
+            )}
+
+            {renderBotEditor(
+              'Opção 5 — Mensagem Inicial de Entrada no Modo IA',
+              'Primeira pergunta ou saudação enviada quando o usuário digita 5 ou solicita ajuda com painel/gateway (padrão: "Em que posso te ajudar hoje?").',
+              botAiWelcomeMessage,
+              setBotAiWelcomeMessage,
             )}
 
             <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">

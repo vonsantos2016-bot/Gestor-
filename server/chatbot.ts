@@ -6,6 +6,8 @@ import { decryptSecret } from './crypto.ts';
 import { normalizeBrWhatsapp } from './nameExtractor.ts';
 import {
   DEFAULT_ACCESS_DELIVERY_TEMPLATE,
+  DEFAULT_BOT_AI_WELCOME_TEMPLATE,
+  DEFAULT_BOT_WELCOME_TEMPLATE,
   DEFAULT_OPTION2_DATA_TEMPLATE,
   DEFAULT_OPTION5_DENIED_TEMPLATE,
   DEFAULT_TRIAL_BLOCKED_TEMPLATE,
@@ -347,15 +349,13 @@ function checkAiSupportAccess(params: {
   };
 }
 
-function injectAiMenuOptionIfEnabled(menuText: string, aiEnabled: boolean): string {
-  if (!aiEnabled) return menuText;
-  if (/5\s*✨|ajuda para integrar/i.test(menuText)) return menuText;
-  const option5Line = '5 ✨ Ajuda para Integrar Painel / Gateway';
-  const zeroMatch = menuText.match(/\n(?=0\s*[—\-–])/);
-  if (zeroMatch && zeroMatch.index !== undefined) {
-    return `${menuText.slice(0, zeroMatch.index)}\n${option5Line}${menuText.slice(zeroMatch.index)}`;
+export function injectAiMenuOptionIfEnabled(menuText: string, aiEnabled: boolean): string {
+  if (!aiEnabled) {
+    return menuText.replace(/\n*5\s*✨[^\n]*/gi, '').trimEnd();
   }
-  return `${menuText.trimEnd()}\n${option5Line}`;
+  const cleanMenu = menuText.replace(/\n*5\s*✨[^\n]*/gi, '').trimEnd();
+  const option5Line = '5 ✨ Ajuda para Integrar Painel / Gateway';
+  return `${cleanMenu}\n${option5Line}`;
 }
 
 export interface ChatbotProcessParams {
@@ -435,18 +435,26 @@ export async function processWhatsappChatbotMessage(
   }
   botSession.lastInteractionAt = nowIso;
 
-  if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > nowMs) {
-    persistStore();
-    return { ignored: true, reason: 'BOT_PAUSED', whatsappNormalized };
-  }
-
   const effectiveAiConfig = resolveEffectiveAiConfig(tenantId, params.connectedPhoneNumber);
   const isAiOption5Enabled = Boolean(effectiveAiConfig);
   const rawCommand = cleanText.split(/\s+/)[0] || '';
   const command = rawCommand.replace(/[^\da-zA-Z]/g, '') || rawCommand;
   const isOption5Trigger =
     isAiOption5Enabled &&
-    (command === '5' || /^5\s*✨|^(assistente\s*ia|suporte\s*ia)$/i.test(cleanText));
+    (command === '5' ||
+      /^5(\s*✨.*)?$/i.test(cleanText) ||
+      /^(ia|ajuda\s+painel|integrar\s+painel|suporte\s*ia|assistente\s*ia|ajuda\s+gateway|integrar\s+gateway)(\s*✨.*)?$/i.test(
+        cleanText,
+      ));
+
+  if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > nowMs) {
+    if (isOption5Trigger) {
+      botSession.pausedUntil = null;
+    } else {
+      persistStore();
+      return { ignored: true, reason: 'BOT_PAUSED', whatsappNormalized };
+    }
+  }
 
   const customer = db.customers.find(
     (c) =>
@@ -536,13 +544,9 @@ export async function processWhatsappChatbotMessage(
 
   const buildWelcomeMenu = (fallbackOnly = false) => {
     const targetTpl = fallbackOnly ? wpp.botFallback : wpp.botWelcomeMessage;
-    const defaultMenuStr = isAiOption5Enabled
-      ? 'Olá {{nome}}! Bem-vindo ao autoatendimento.\n\n1 — Renovar Assinatura / Gerar PIX\n2 — Meus Dados de Acesso\n3 — Teste Grátis\n5 ✨ Ajuda para Integrar Painel / Gateway\n0 — Falar com Atendente\n9 — Encerrar Atendimento'
-      : 'Olá {{nome}}! Bem-vindo ao autoatendimento.\n\n1 — Renovar Assinatura / Gerar PIX\n2 — Meus Dados de Acesso\n3 — Teste Grátis\n0 — Falar com Atendente\n9 — Encerrar Atendimento';
+    const defaultMenuStr = DEFAULT_BOT_WELCOME_TEMPLATE;
     const fallbackStr = fallbackOnly
-      ? isAiOption5Enabled
-        ? 'Opção inválida. Digite 1 para Renovar, 2 para Dados de Acesso, 3 para Teste Grátis, 5 para Assistente IA, 0 para Atendente ou 9 para Encerrar.'
-        : 'Opção inválida. Digite 1 para Renovar, 2 para Dados de Acesso, 3 para Teste Grátis, 0 para Atendente ou 9 para Encerrar.'
+      ? 'Opção inválida. Digite 1 para Renovar, 2 para Dados de Acesso, 3 para Teste Grátis, 0 para Atendente ou 9 para Encerrar.'
       : defaultMenuStr;
 
     const resTpl = formatBotTemplate(targetTpl, fallbackStr, {
@@ -643,13 +647,22 @@ export async function processWhatsappChatbotMessage(
       mediaUrl = access.mediaUrl;
     } else {
       actionTaken = 'AI_SUPPORT_START';
-      const introText = `✨ *Assistente IA de Suporte e Integração ativado!*\n\nVou te guiar passo a passo no *PainelSync* e também analiso *prints de tela* enviados aqui mesmo no WhatsApp.\n\nO que você deseja configurar primeiro?\n*1* — Integrar Painel Externo\n*2* — Configurar Gateway de Pagamento\n\n_(Digite *0* ou *sair* a qualquer momento para voltar ao menu principal)_`;
+      const defaultIntro = DEFAULT_BOT_AI_WELCOME_TEMPLATE;
+      const introTpl = formatBotTemplate(
+        effectiveAiConfig.botAiWelcomeMessage,
+        defaultIntro,
+        { nome: displayName },
+      );
       botSession.aiSupportMode = true;
       botSession.aiMatchedTenantId = access.matchedTenant?.id || null;
       botSession.aiIsAdminOwner = access.isAdminOwner;
       botSession.aiUpdatedAt = nowIso;
-      botSession.aiHistory = [{ role: 'model', text: introText, createdAt: nowIso }];
-      replyText = introText;
+      botSession.pausedUntil = null;
+      botSession.sessionClosedAt = null;
+      botSession.aiHistory = [{ role: 'model', text: introTpl.text, createdAt: nowIso }];
+      replyText = introTpl.text;
+      mediaType = introTpl.mediaType;
+      mediaUrl = introTpl.mediaUrl;
     }
   } else if (isFarewellOrPostponement) {
     actionTaken = 'CLOSE_SESSION';
@@ -817,7 +830,7 @@ export async function processWhatsappChatbotMessage(
         wpp.botOption3TrialBlocked,
         DEFAULT_TRIAL_BLOCKED_TEMPLATE,
         {
-          nome: customer.name || 'Cliente',
+          nome: customer?.name || String(pushName || 'Cliente'),
           dias: String(blockDays),
         },
       );
@@ -903,7 +916,7 @@ export async function processWhatsappChatbotMessage(
               wpp.botOption3Trial,
               DEFAULT_ACCESS_DELIVERY_TEMPLATE,
               {
-                nome: customer.name || String(pushName || 'Cliente'),
+                nome: customer?.name || String(pushName || 'Cliente'),
                 usuario: extracted.usuario,
                 senha: extracted.senha,
                 plano: extracted.plano,

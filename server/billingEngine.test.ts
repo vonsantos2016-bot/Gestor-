@@ -6,7 +6,7 @@ import {
   reconcilePaidPixAndRenew,
   runBillingCollectionSequence,
 } from './billingEngine.ts';
-import { processWhatsappChatbotMessage } from './chatbot.ts';
+import { injectAiMenuOptionIfEnabled, processWhatsappChatbotMessage } from './chatbot.ts';
 import { encryptSecret } from './crypto.ts';
 import { ensureTenantWhatsappConfig, getDb, newId } from './store.ts';
 import {
@@ -751,7 +751,7 @@ test('Option 5 AI Support enforces tenant authorization, 9th-digit BR matching, 
   });
   assert.equal(suspendedDenied.action, 'AI_SUPPORT_DENIED');
 
-  // Authorized tenant calling WITHOUT 9th digit matches clientNumWithNine and enters Option 5
+  // Authorized tenant calling WITHOUT 9th digit matches clientNumWithNine and enters Option 5 with direct greeting
   const clientJidNoNine = `${clientNumNoNine}@s.whatsapp.net`;
   const startRes = await processWhatsappChatbotMessage({
     tenantId: hostTenantId,
@@ -761,16 +761,17 @@ test('Option 5 AI Support enforces tenant authorization, 9th-digit BR matching, 
     connectedPhoneNumber: hostPhone,
   });
   assert.equal(startRes.action, 'AI_SUPPORT_START');
-  assert.ok(startRes.replyText?.includes('Integrar Painel Externo'));
+  assert.ok(startRes.replyText?.includes('Em que posso te ajudar hoje?'));
 
-  // First interaction passes through AI handler (returns clean config notice if GEMINI_API_KEY unset in test env)
+  // First interaction passes through AI handler without returning to menu
   const firstAiTurn = await processWhatsappChatbotMessage({
     tenantId: hostTenantId,
     remoteJid: clientJidNoNine,
-    incomingText: '1',
+    incomingText: 'Como configuro o painel?',
     connectedPhoneNumber: hostPhone,
   });
   assert.equal(firstAiTurn.action, 'AI_SUPPORT');
+  assert.ok(!firstAiTurn.replyText?.includes('Bem-vindo ao autoatendimento'));
 
   // Seed daily quota usage = 1/1 for today in BRT to test deterministic quota enforcement
   const todayBrt = new Intl.DateTimeFormat('en-CA', {
@@ -804,15 +805,16 @@ test('Option 5 AI Support enforces tenant authorization, 9th-digit BR matching, 
   assert.equal(secondAiTurn.action, 'AI_SUPPORT_DENIED');
   assert.ok(secondAiTurn.replyText?.includes('limite diário de 1 interações'));
 
-  // Admin/Owner (connectedPhoneNumber or botAiAdminNumbers) bypasses quota even after multiple turns
+  // Admin/Owner (connectedPhoneNumber or botAiAdminNumbers) enters with 'ajuda painel' and bypasses quota
   const adminJid = `${adminPhone}@s.whatsapp.net`;
   const adminStart = await processWhatsappChatbotMessage({
     tenantId: hostTenantId,
     remoteJid: adminJid,
-    incomingText: '5',
+    incomingText: 'ajuda painel',
     connectedPhoneNumber: hostPhone,
   });
   assert.equal(adminStart.action, 'AI_SUPPORT_START');
+  assert.ok(adminStart.replyText?.includes('Em que posso te ajudar hoje?'));
 
   const adminTurn1 = await processWhatsappChatbotMessage({
     tenantId: hostTenantId,
@@ -830,7 +832,7 @@ test('Option 5 AI Support enforces tenant authorization, 9th-digit BR matching, 
   });
   assert.equal(adminTurn2.action, 'AI_SUPPORT');
 
-  // Exiting AI mode via '0' returns to Main Menu
+  // Exiting AI mode via '0' returns to Main Menu with all options complete and Option 5 annexed at the end
   const exitRes = await processWhatsappChatbotMessage({
     tenantId: hostTenantId,
     remoteJid: adminJid,
@@ -838,7 +840,12 @@ test('Option 5 AI Support enforces tenant authorization, 9th-digit BR matching, 
     connectedPhoneNumber: hostPhone,
   });
   assert.equal(exitRes.action, 'MENU');
-  assert.ok(exitRes.replyText?.includes('1 — Renovar Assinatura'));
+  assert.ok(exitRes.replyText?.includes('1 — Renovar Assinatura / Gerar PIX'));
+  assert.ok(exitRes.replyText?.includes('2 — Meus Dados de Acesso'));
+  assert.ok(exitRes.replyText?.includes('3 — Teste Grátis'));
+  assert.ok(exitRes.replyText?.includes('0 — Falar com Atendente'));
+  assert.ok(exitRes.replyText?.includes('9 — Encerrar Atendimento'));
+  assert.ok(exitRes.replyText?.endsWith('5 ✨ Ajuda para Integrar Painel / Gateway'));
 });
 
 test('supportBanner normalizes WhatsApp without duplicating 55, rejects unsafe URLs, and falls back to Super Admin number', () => {
@@ -904,6 +911,87 @@ test('supportBanner normalizes WhatsApp without duplicating 55, rejects unsafe U
 
   db.platformSupport = prevSupport;
 });
+
+test('chatbot menu preserves full options and annexes Option 5, while AI mode provides fluid direct activation and continuity', async () => {
+  // 1. Menu composition: 1, 2, 3, 0, 9 are preserved and Option 5 is annexed cleanly at the end
+  const baseMenu = `Olá João! Bem-vindo ao autoatendimento.\n\n1 — Renovar Assinatura / Gerar PIX\n2 — Meus Dados de Acesso\n3 — Teste Grátis\n0 — Falar com Atendente\n9 — Encerrar Atendimento`;
+  const annexedMenu = injectAiMenuOptionIfEnabled(baseMenu, true);
+  assert.ok(annexedMenu.includes('1 — Renovar Assinatura / Gerar PIX'));
+  assert.ok(annexedMenu.includes('2 — Meus Dados de Acesso'));
+  assert.ok(annexedMenu.includes('3 — Teste Grátis'));
+  assert.ok(annexedMenu.includes('0 — Falar com Atendente'));
+  assert.ok(annexedMenu.includes('9 — Encerrar Atendimento'));
+  assert.ok(annexedMenu.endsWith('5 ✨ Ajuda para Integrar Painel / Gateway'));
+
+  // If AI is disabled, Option 5 is stripped
+  const disabledMenu = injectAiMenuOptionIfEnabled(annexedMenu, false);
+  assert.ok(!disabledMenu.includes('5 ✨ Ajuda para Integrar'));
+
+  // 2. Direct activation with trigger phrases ('integrar painel', 'ia')
+  const db = getDb();
+  const tenantId = newId('tnt_flow');
+  const now = new Date().toISOString();
+  db.tenants.push({
+    id: tenantId,
+    name: 'Flow Test Tenant',
+    slug: `flow-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 2,
+    maxClients: 100,
+    subscriptionStatus: 'ACTIVE',
+    aiSupportEnabled: true,
+    aiSupportMaxNumbers: 2,
+    aiSupportNumbers: ['5571999990000'],
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: now,
+  });
+
+  const cfg = ensureTenantWhatsappConfig(tenantId);
+  cfg.botAiEnabled = true;
+  cfg.botAiPrimarySessionTenantId = tenantId;
+  cfg.botAiPrimaryPhoneNumber = '5571988880000';
+  cfg.active = true;
+
+  const userJid = '5571999990000@s.whatsapp.net';
+
+  // Triggering with 'integrar painel' activates AI mode and greets directly with "Em que posso te ajudar hoje?"
+  const triggerRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: userJid,
+    pushName: 'Amigo',
+    incomingText: 'integrar painel',
+    connectedPhoneNumber: '5571988880000',
+  });
+  assert.equal(triggerRes.action, 'AI_SUPPORT_START');
+  assert.equal(triggerRes.replyText, 'Em que posso te ajudar hoje?');
+
+  // Consecutive message does NOT resend the menu and forwards straight to AI
+  const dialogueRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: userJid,
+    pushName: 'Amigo',
+    incomingText: 'Quais dados preciso pro XUI?',
+    connectedPhoneNumber: '5571988880000',
+  });
+  assert.equal(dialogueRes.action, 'AI_SUPPORT');
+  assert.ok(!dialogueRes.replyText?.includes('Bem-vindo ao autoatendimento'));
+
+  // Sending 'sair' cleanly exits AI mode and returns the full menu
+  const exitRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: userJid,
+    pushName: 'Amigo',
+    incomingText: 'sair',
+    connectedPhoneNumber: '5571988880000',
+  });
+  assert.equal(exitRes.action, 'MENU');
+  assert.ok(exitRes.replyText?.includes('1 — Renovar Assinatura / Gerar PIX'));
+  assert.ok(exitRes.replyText?.includes('2 — Meus Dados de Acesso'));
+  assert.ok(exitRes.replyText?.includes('3 — Teste Grátis'));
+  assert.ok(exitRes.replyText?.includes('0 — Falar com Atendente'));
+  assert.ok(exitRes.replyText?.endsWith('5 ✨ Ajuda para Integrar Painel / Gateway'));
+});
+
 
 
 

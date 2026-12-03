@@ -461,6 +461,7 @@ export const api = {
     botAiAdminNumbers?: string;
     botAiDailyLimit?: number;
     botOption5DeniedMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    botAiWelcomeMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botAiSystemContext?: string;
   }) =>
     request<{ config: WhatsappConfig }>('/api/whatsapp/config', {

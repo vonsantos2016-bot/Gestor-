@@ -67,6 +67,7 @@ import {
 import { CLOUDFLARE_FRIENDLY_MESSAGE } from './panelConnector.ts';
 import {
   DEFAULT_AI_SYSTEM_CONTEXT,
+  DEFAULT_BOT_AI_WELCOME_TEMPLATE,
   DEFAULT_OPTION5_DENIED_TEMPLATE,
   addIntegrationLog,
   computeEffectiveCustomerStatus,
@@ -3711,6 +3712,10 @@ export function createApiRouter(): express.Router {
           text: DEFAULT_OPTION5_DENIED_TEMPLATE,
           mediaType: 'text',
         },
+        botAiWelcomeMessage: config.botAiWelcomeMessage || {
+          text: DEFAULT_BOT_AI_WELCOME_TEMPLATE,
+          mediaType: 'text',
+        },
         botAiSystemContext: config.botAiSystemContext || DEFAULT_AI_SYSTEM_CONTEXT,
         defaultAiSystemContext: DEFAULT_AI_SYSTEM_CONTEXT,
         updatedAt: config.updatedAt,
@@ -3826,6 +3831,12 @@ export function createApiRouter(): express.Router {
         mediaType: 'text',
       };
     }
+    if (req.body?.botAiWelcomeMessage !== undefined) {
+      config.botAiWelcomeMessage = parseBotTpl(req.body.botAiWelcomeMessage) || {
+        text: DEFAULT_BOT_AI_WELCOME_TEMPLATE,
+        mediaType: 'text',
+      };
+    }
     if (req.body?.botAiSystemContext !== undefined) {
       const ctx = String(req.body.botAiSystemContext || '').trim();
       config.botAiSystemContext = ctx || DEFAULT_AI_SYSTEM_CONTEXT;
@@ -3885,6 +3896,10 @@ export function createApiRouter(): express.Router {
         botAiDailyLimit: config.botAiDailyLimit ?? 30,
         botOption5DeniedMessage: config.botOption5DeniedMessage || {
           text: DEFAULT_OPTION5_DENIED_TEMPLATE,
+          mediaType: 'text',
+        },
+        botAiWelcomeMessage: config.botAiWelcomeMessage || {
+          text: DEFAULT_BOT_AI_WELCOME_TEMPLATE,
           mediaType: 'text',
         },
         botAiSystemContext: config.botAiSystemContext || DEFAULT_AI_SYSTEM_CONTEXT,

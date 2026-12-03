@@ -577,6 +577,18 @@ export const DEFAULT_TRIAL_BLOCKED_TEMPLATE =
 export const DEFAULT_OPTION5_DENIED_TEMPLATE =
   'O *Assistente IA* (Opção 5) é exclusivo para clientes com o recurso habilitado no painel.\n\nDigite *0* para falar com o atendimento e solicitar a liberação do seu acesso.';
 
+export const DEFAULT_BOT_WELCOME_TEMPLATE = `Olá {{{nome}}|Cliente}! Bem-vindo ao autoatendimento.
+
+Responda com o número da opção desejada:
+
+1 — Renovar Assinatura / Gerar PIX
+2 — Meus Dados de Acesso
+3 — Teste Grátis
+0 — Falar com Atendente
+9 — Encerrar Atendimento`;
+
+export const DEFAULT_BOT_AI_WELCOME_TEMPLATE = 'Em que posso te ajudar hoje?';
+
 export const DEFAULT_AI_SYSTEM_CONTEXT = buildDefaultPainelSyncKnowledgeBase();
 
 export function cleanupOldAiSupportRecords(nowMs = Date.now()): void {
@@ -624,7 +636,7 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
       reminderDaysBefore: 3,
       antiBanLevel: 'REINFORCED',
       botWelcomeMessage: {
-        text: 'Olá {{{nome}}|Cliente}! Bem-vindo ao autoatendimento.\n\nResponda com o número da opção desejada:\n\n1 — Renovar Assinatura / Gerar PIX\n2 — Meus Dados de Acesso\n3 — Teste Grátis\n0 — Falar com Atendente\n9 — Encerrar Atendimento',
+        text: DEFAULT_BOT_WELCOME_TEMPLATE,
         mediaType: 'text',
       },
       botOption1Renew: {
@@ -655,7 +667,7 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
         mediaType: 'text',
       },
       botFallback: {
-        text: 'Opção inválida. Digite 1 para Renovar, 2 para Dados de Acesso, 0 para Atendente ou 9 para Encerrar.',
+        text: 'Opção inválida. Digite 1 para Renovar, 2 para Dados de Acesso, 3 para Teste Grátis, 0 para Atendente ou 9 para Encerrar.',
         mediaType: 'text',
       },
       botAiEnabled: false,
@@ -665,6 +677,10 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
       botAiDailyLimit: 30,
       botOption5DeniedMessage: {
         text: DEFAULT_OPTION5_DENIED_TEMPLATE,
+        mediaType: 'text',
+      },
+      botAiWelcomeMessage: {
+        text: DEFAULT_BOT_AI_WELCOME_TEMPLATE,
         mediaType: 'text',
       },
       botAiSystemContext: DEFAULT_AI_SYSTEM_CONTEXT,
@@ -711,6 +727,12 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
     if (existing.botOption5DeniedMessage === undefined) {
       existing.botOption5DeniedMessage = {
         text: DEFAULT_OPTION5_DENIED_TEMPLATE,
+        mediaType: 'text',
+      };
+    }
+    if (existing.botAiWelcomeMessage === undefined) {
+      existing.botAiWelcomeMessage = {
+        text: DEFAULT_BOT_AI_WELCOME_TEMPLATE,
         mediaType: 'text',
       };
     }

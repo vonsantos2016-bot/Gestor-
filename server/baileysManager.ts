@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import makeWASocket, {
@@ -59,11 +60,21 @@ const runtimes = new Map<string, TenantSessionRuntime>();
 const sentBotMessageIds = new Set<string>();
 const MAX_BOT_IMAGE_BYTES = 8 * 1024 * 1024;
 
+function generateBotMessageId(): string {
+  const id = `BOT_${Date.now()}_${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
+  sentBotMessageIds.add(id);
+  if (sentBotMessageIds.size > 2000) {
+    const oldest = sentBotMessageIds.values().next().value;
+    if (oldest) sentBotMessageIds.delete(oldest);
+  }
+  return id;
+}
+
 function trackSentMessage(sent: unknown): void {
   const id = (sent as { key?: { id?: string } } | undefined)?.key?.id;
   if (!id) return;
   sentBotMessageIds.add(id);
-  if (sentBotMessageIds.size > 1000) {
+  if (sentBotMessageIds.size > 2000) {
     const oldest = sentBotMessageIds.values().next().value;
     if (oldest) sentBotMessageIds.delete(oldest);
   }
@@ -269,11 +280,16 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
 
     if (mediaUrl) {
       try {
-        const sent = await sock.sendMessage(remoteJid, {
-          audio: { url: mediaUrl },
-          mimetype: 'audio/mp4',
-          ptt: true,
-        });
+        const botMsgId = generateBotMessageId();
+        const sent = await sock.sendMessage(
+          remoteJid,
+          {
+            audio: { url: mediaUrl },
+            mimetype: 'audio/mp4',
+            ptt: true,
+          },
+          { messageId: botMsgId },
+        );
         trackSentMessage(sent);
         return;
       } catch (err) {
@@ -285,7 +301,8 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
       const typingMs = Math.min(14000, Math.max(2500, parsedText.length * 60 * speedMultiplier));
       await new Promise((r) => setTimeout(r, typingMs));
       await sock.sendPresenceUpdate('paused', remoteJid);
-      const sent = await sock.sendMessage(remoteJid, { text: parsedText });
+      const botMsgId = generateBotMessageId();
+      const sent = await sock.sendMessage(remoteJid, { text: parsedText }, { messageId: botMsgId });
       trackSentMessage(sent);
     }
     return;
@@ -299,10 +316,15 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
 
     if (mediaUrl) {
       try {
-        const sent = await sock.sendMessage(remoteJid, {
-          image: { url: mediaUrl },
-          caption: parsedText,
-        });
+        const botMsgId = generateBotMessageId();
+        const sent = await sock.sendMessage(
+          remoteJid,
+          {
+            image: { url: mediaUrl },
+            caption: parsedText,
+          },
+          { messageId: botMsgId },
+        );
         trackSentMessage(sent);
         return;
       } catch (err) {
@@ -319,7 +341,8 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
   await new Promise((r) => setTimeout(r, typingMs));
   await sock.sendPresenceUpdate('paused', remoteJid);
 
-  const sent = await sock.sendMessage(remoteJid, { text: parsedText });
+  const botMsgId = generateBotMessageId();
+  const sent = await sock.sendMessage(remoteJid, { text: parsedText }, { messageId: botMsgId });
   trackSentMessage(sent);
 }
 
@@ -523,7 +546,8 @@ export async function connectBaileysSession(
 
       for (const msg of upsert.messages) {
         if (!msg.key) continue;
-        if (msg.key.id && sentBotMessageIds.has(msg.key.id)) continue;
+        const msgId = String(msg.key.id || '');
+        if (msgId && (sentBotMessageIds.has(msgId) || msgId.startsWith('BOT_'))) continue;
 
         const replyJid = msg.key.remoteJid || '';
         const phoneSourceJid =
@@ -575,7 +599,10 @@ export async function connectBaileysSession(
         if (isFromMeSelfChat) {
           if (!aiActiveOnSession) continue;
           const trimmed = incomingText.trim();
-          const isExplicitSelfTrigger = /^(menu|5(\s*✨.*)?|assistente\s*ia|suporte\s*ia)$/i.test(trimmed);
+          const isExplicitSelfTrigger =
+            /^(menu|5(\s*✨.*)?|ia|ajuda\s+painel|integrar\s+painel|suporte\s*ia|assistente\s*ia|ajuda\s+gateway|integrar\s+gateway)$/i.test(
+              trimmed,
+            );
           if (!chatInAiMode && !isExplicitSelfTrigger) {
             continue;
           }
@@ -739,7 +766,8 @@ export async function sendBaileysText(
       // keep fallback jid
     }
 
-    const sent = await rt.socket.sendMessage(targetJid, { text });
+    const botMsgId = generateBotMessageId();
+    const sent = await rt.socket.sendMessage(targetJid, { text }, { messageId: botMsgId });
     trackSentMessage(sent);
     return { delivered: true, reason: 'Enviado via WhatsApp (Baileys).' };
   } catch (err) {

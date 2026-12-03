@@ -382,6 +382,7 @@ export interface WhatsappConfig {
   botAiAdminNumbers?: string;
   botAiDailyLimit?: number;
   botOption5DeniedMessage?: BotMessageTemplate;
+  botAiWelcomeMessage?: BotMessageTemplate;
   botAiSystemContext?: string;
   defaultAiSystemContext?: string;
   updatedAt: string;

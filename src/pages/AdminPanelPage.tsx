@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Edit3, ShieldCheck, X } from 'lucide-react';
+import { Edit3, LifeBuoy, Save, ShieldCheck, X } from 'lucide-react';
 import { api } from '../lib/api';
 import type { PlanType, SubscriptionStatus, Tenant } from '../types';
 import { formatDatePtBr } from '../components/StatusLabel';
@@ -24,6 +24,13 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
   const [saving, setSaving] = useState(false);
   const [updatingAiTenantId, setUpdatingAiTenantId] = useState<string | null>(null);
 
+  const [supportWhatsapp, setSupportWhatsapp] = useState('');
+  const [gatewayTutorialUrl, setGatewayTutorialUrl] = useState('');
+  const [panelTutorialUrl, setPanelTutorialUrl] = useState('');
+  const [detectedWhatsappFormatted, setDetectedWhatsappFormatted] = useState('');
+  const [loadingSupport, setLoadingSupport] = useState(true);
+  const [savingSupport, setSavingSupport] = useState(false);
+
   const loadTenants = useCallback(async () => {
     setLoading(true);
     try {
@@ -36,9 +43,46 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
     }
   }, [onNotify]);
 
+  const loadSupportSettings = useCallback(async () => {
+    setLoadingSupport(true);
+    try {
+      const cfg = await api.getAdminSupportSettings();
+      setSupportWhatsapp(cfg.supportWhatsapp || '');
+      setGatewayTutorialUrl(cfg.gatewayTutorialUrl || '');
+      setPanelTutorialUrl(cfg.panelTutorialUrl || '');
+      setDetectedWhatsappFormatted(cfg.detectedWhatsappFormatted || '');
+    } catch {
+      // ignore initial support fetch error
+    } finally {
+      setLoadingSupport(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadTenants();
-  }, [loadTenants]);
+    loadSupportSettings();
+  }, [loadTenants, loadSupportSettings]);
+
+  const handleSaveSupportSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingSupport(true);
+    try {
+      const saved = await api.updateAdminSupportSettings({
+        supportWhatsapp,
+        gatewayTutorialUrl,
+        panelTutorialUrl,
+      });
+      setSupportWhatsapp(saved.supportWhatsapp);
+      setGatewayTutorialUrl(saved.gatewayTutorialUrl);
+      setPanelTutorialUrl(saved.panelTutorialUrl);
+      setDetectedWhatsappFormatted(saved.detectedWhatsappFormatted);
+      onNotify('success', 'Configurações de suporte e tutoriais atualizadas com sucesso.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao salvar configurações de suporte.');
+    } finally {
+      setSavingSupport(false);
+    }
+  };
 
   const openEdit = (t: Tenant) => {
     setEditing(t);
@@ -110,6 +154,95 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
           SUPER_ADMIN
         </span>
       </div>
+
+      {/* Configurações Globais de Suporte (WhatsApp & Vídeo Tutoriais) */}
+      <form
+        onSubmit={handleSaveSupportSettings}
+        className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+              <LifeBuoy className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="font-display text-sm font-semibold text-slate-900">
+                Suporte Dinâmico &amp; Tutoriais (Painel do Cliente)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Exibido nos banners de ajuda das telas de Gateway de Pagamento e Painéis Externos.
+              </p>
+            </div>
+          </div>
+          <button
+            type="submit"
+            disabled={savingSupport || loadingSupport}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap self-start sm:self-auto"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {savingSupport ? 'Salvando...' : 'Salvar Suporte'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              WhatsApp de Suporte (opcional)
+            </label>
+            <input
+              type="text"
+              value={supportWhatsapp}
+              onChange={(e) => setSupportWhatsapp(e.target.value)}
+              disabled={loadingSupport}
+              placeholder={
+                detectedWhatsappFormatted
+                  ? `Automático: ${detectedWhatsappFormatted}`
+                  : 'Ex: 71999999999'
+              }
+              className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              {detectedWhatsappFormatted
+                ? `Se vazio, usa automaticamente o número detectado (${detectedWhatsappFormatted}).`
+                : 'Informe DDD + número (ex: 71999999999) ou deixe vazio para detectar do WhatsApp Admin.'}
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Link Vídeo Tutorial — Gateway de Pagamento
+            </label>
+            <input
+              type="url"
+              value={gatewayTutorialUrl}
+              onChange={(e) => setGatewayTutorialUrl(e.target.value)}
+              disabled={loadingSupport}
+              placeholder="https://youtube.com/watch?v=..."
+              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Opcional. Se preenchido, exibe o botão &ldquo;Assistir Tutorial&rdquo; em Gateways.
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Link Vídeo Tutorial — Integração de Painel Externo
+            </label>
+            <input
+              type="url"
+              value={panelTutorialUrl}
+              onChange={(e) => setPanelTutorialUrl(e.target.value)}
+              disabled={loadingSupport}
+              placeholder="https://youtube.com/watch?v=..."
+              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Opcional. Se preenchido, exibe o botão &ldquo;Assistir Tutorial&rdquo; em Servidores.
+            </p>
+          </div>
+        </div>
+      </form>
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         {loading ? (

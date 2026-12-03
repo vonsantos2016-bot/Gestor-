@@ -9,6 +9,11 @@ import {
 import { processWhatsappChatbotMessage } from './chatbot.ts';
 import { encryptSecret } from './crypto.ts';
 import { ensureTenantWhatsappConfig, getDb, newId } from './store.ts';
+import {
+  normalizeSupportWhatsapp,
+  resolvePlatformSupportPublicInfo,
+  sanitizeTutorialUrl,
+} from './supportBanner.ts';
 import { formatBillingMessage, formatRenewalReceiptMessage, sendWhatsappText } from './whatsapp.ts';
 
 test('determineCollectionStage classifies D-3, D-1, D-0, D+1, and D+3 accurately in BRT', () => {
@@ -835,5 +840,70 @@ test('Option 5 AI Support enforces tenant authorization, 9th-digit BR matching, 
   assert.equal(exitRes.action, 'MENU');
   assert.ok(exitRes.replyText?.includes('1 — Renovar Assinatura'));
 });
+
+test('supportBanner normalizes WhatsApp without duplicating 55, rejects unsafe URLs, and falls back to Super Admin number', () => {
+  // Phone normalization without duplicate 55
+  const withCountryCode = normalizeSupportWhatsapp('+55 (71) 99999-8888');
+  assert.equal(withCountryCode.valid, true);
+  assert.equal(withCountryCode.waDigits, '5571999998888');
+  assert.equal(withCountryCode.localCleanDigits, '71999998888');
+  assert.equal(withCountryCode.formatted, '+55 (71) 99999-8888');
+
+  const withoutCountryCode = normalizeSupportWhatsapp('71988887777');
+  assert.equal(withoutCountryCode.valid, true);
+  assert.equal(withoutCountryCode.waDigits, '5571988887777');
+  assert.equal(withoutCountryCode.formatted, '+55 (71) 98888-7777');
+
+  // Strict http/https validation rejects XSS payloads
+  assert.equal(sanitizeTutorialUrl('javascript:alert(1)').ok, false);
+  assert.equal(sanitizeTutorialUrl('data:text/html,<script>').ok, false);
+  assert.equal(sanitizeTutorialUrl('https://youtu.be/abc123').ok, true);
+
+  // Fallback resolution reads Super Admin WhatsAppConfig when platformSupport.supportWhatsapp is empty
+  const db = getDb();
+  const prevSupport = db.platformSupport;
+  const adminTenantId = newId('tnt_sup');
+  const adminUserId = newId('usr_sup');
+  const now = new Date().toISOString();
+
+  db.tenants.push({
+    id: adminTenantId,
+    name: 'Super Admin Support Test',
+    slug: `sup-${Date.now()}`,
+    planType: 'ENTERPRISE',
+    maxServers: 50,
+    maxClients: 5000,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: now,
+  });
+  db.users.push({
+    id: adminUserId,
+    tenantId: adminTenantId,
+    name: 'Root Admin',
+    email: `root-${Date.now()}@painelsync.test`,
+    passwordHash: 'hash',
+    role: 'SUPER_ADMIN',
+    createdAt: now,
+  });
+  const cfg = ensureTenantWhatsappConfig(adminTenantId);
+  cfg.botAiPrimaryPhoneNumber = '5511977776666';
+
+  db.platformSupport = {
+    supportWhatsapp: '',
+    gatewayTutorialUrl: 'https://youtube.com/watch?v=gtw123',
+    panelTutorialUrl: 'javascript:alert(1)',
+    updatedAt: now,
+  };
+
+  const resolved = resolvePlatformSupportPublicInfo(db);
+  assert.equal(resolved.whatsappDigits, '5511977776666');
+  assert.equal(resolved.whatsappFormatted, '+55 (11) 97777-6666');
+  assert.equal(resolved.gatewayTutorialUrl, 'https://youtube.com/watch?v=gtw123');
+  assert.equal(resolved.panelTutorialUrl, '');
+
+  db.platformSupport = prevSupport;
+});
+
 
 

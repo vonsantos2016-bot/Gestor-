@@ -1,4 +1,5 @@
 import type {
+  AdminSupportSettings,
   BaileysSessionStatus,
   BaileysSessionSummary,
   CollectionSequenceResult,
@@ -17,6 +18,7 @@ import type {
   PlanItem,
   PlanType,
   PublicPayInfo,
+  PublicSupportInfo,
   Quote,
   QuoteItem,
   ServerItem,
@@ -633,6 +635,19 @@ export const api = {
     },
   ) =>
     request<{ item: Tenant }>(`/api/admin/tenants/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  // Dynamic Support Banner & Admin Global Support Config
+  getSupportInfo: () => request<PublicSupportInfo>('/api/support/public-info'),
+  getAdminSupportSettings: () => request<AdminSupportSettings>('/api/admin/support-settings'),
+  updateAdminSupportSettings: (payload: {
+    supportWhatsapp: string;
+    gatewayTutorialUrl: string;
+    panelTutorialUrl: string;
+  }) =>
+    request<AdminSupportSettings>('/api/admin/support-settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),

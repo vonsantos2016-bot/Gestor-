@@ -22,6 +22,7 @@ import type {
   Tenant,
 } from '../types';
 import { PixModal } from '../components/PixModal';
+import { SupportBanner } from '../components/SupportBanner';
 
 interface GatewaysPageProps {
   tenant: Tenant;
@@ -318,6 +319,8 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
           </button>
         )}
       </div>
+
+      <SupportBanner kind="gateway" />
 
       {/* Tenant Webhook URL Banner */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

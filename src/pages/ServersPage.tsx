@@ -19,6 +19,7 @@ import { useServerConnectionStatus } from '../hooks/useServerConnectionStatus';
 import type { ConnectionCheckState } from '../hooks/useServerConnectionStatus';
 import type { ServerItem, ServerSyncResult, SyncJobProgress } from '../types';
 import { ServerModal } from '../components/ServerModal';
+import { SupportBanner } from '../components/SupportBanner';
 import { formatDateTimePtBr } from '../components/StatusLabel';
 
 interface ServersPageProps {
@@ -269,6 +270,8 @@ export function ServersPage({ onNotify }: ServersPageProps) {
           </button>
         </div>
       </div>
+
+      <SupportBanner kind="server" />
 
       {connectionFeedback && (
         <div

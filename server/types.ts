@@ -431,6 +431,13 @@ export interface PagbankConnection {
   updatedAt: string;
 }
 
+export interface PlatformSupportConfig {
+  supportWhatsapp: string;
+  gatewayTutorialUrl: string;
+  panelTutorialUrl: string;
+  updatedAt: string;
+}
+
 export interface DatabaseState {
   tenants: Tenant[];
   users: User[];
@@ -451,4 +458,5 @@ export interface DatabaseState {
   logs: IntegrationLog[];
   passwordResets: PasswordResetRequest[];
   pagbankConnections?: PagbankConnection[];
+  platformSupport?: PlatformSupportConfig;
 }

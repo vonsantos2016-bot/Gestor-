@@ -538,3 +538,18 @@ export interface DashboardKpis {
     sandbox: boolean;
   }>;
 }
+
+export interface PublicSupportInfo {
+  whatsappFormatted: string;
+  whatsappDigits: string;
+  gatewayTutorialUrl: string;
+  panelTutorialUrl: string;
+}
+
+export interface AdminSupportSettings {
+  supportWhatsapp: string;
+  gatewayTutorialUrl: string;
+  panelTutorialUrl: string;
+  detectedWhatsappFormatted: string;
+  updatedAt: string;
+}

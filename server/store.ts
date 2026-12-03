@@ -43,6 +43,12 @@ function createEmptyState(): DatabaseState {
     logs: [],
     passwordResets: [],
     pagbankConnections: [],
+    platformSupport: {
+      supportWhatsapp: '',
+      gatewayTutorialUrl: '',
+      panelTutorialUrl: '',
+      updatedAt: '',
+    },
   };
 }
 
@@ -63,6 +69,7 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
         configPath: normalizeOptionalRoutePath(srv.configPath),
       }))
     : [];
+  const rawSupport = parsed.platformSupport;
   return {
     tenants: Array.isArray(parsed.tenants)
       ? parsed.tenants.map((t) => ({
@@ -92,6 +99,12 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
     logs: Array.isArray(parsed.logs) ? parsed.logs : [],
     passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
     pagbankConnections: Array.isArray(parsed.pagbankConnections) ? parsed.pagbankConnections : [],
+    platformSupport: {
+      supportWhatsapp: String(rawSupport?.supportWhatsapp || '').trim(),
+      gatewayTutorialUrl: String(rawSupport?.gatewayTutorialUrl || '').trim(),
+      panelTutorialUrl: String(rawSupport?.panelTutorialUrl || '').trim(),
+      updatedAt: String(rawSupport?.updatedAt || '').trim(),
+    },
   };
 }
 

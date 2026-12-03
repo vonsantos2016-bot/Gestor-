@@ -58,6 +58,12 @@ import {
   isValidBrWhatsapp,
   normalizeBrWhatsapp,
 } from './nameExtractor.ts';
+import {
+  detectSuperAdminFallbackWhatsapp,
+  normalizeSupportWhatsapp,
+  resolvePlatformSupportPublicInfo,
+  sanitizeTutorialUrl,
+} from './supportBanner.ts';
 import { CLOUDFLARE_FRIENDLY_MESSAGE } from './panelConnector.ts';
 import {
   DEFAULT_AI_SYSTEM_CONTEXT,
@@ -4697,6 +4703,69 @@ export function createApiRouter(): express.Router {
           ).length,
         },
       },
+    });
+  });
+
+  // GET /api/support/public-info (Authenticated tenant endpoint, zero sensitive admin data)
+  router.get('/support/public-info', (_req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    res.json(resolvePlatformSupportPublicInfo(db));
+  });
+
+  // GET /api/admin/support-settings
+  router.get('/admin/support-settings', requireSuperAdmin, (_req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const cfg = db.platformSupport;
+    const fallback = detectSuperAdminFallbackWhatsapp(db);
+    res.json({
+      supportWhatsapp: cfg?.supportWhatsapp || '',
+      gatewayTutorialUrl: cfg?.gatewayTutorialUrl || '',
+      panelTutorialUrl: cfg?.panelTutorialUrl || '',
+      detectedWhatsappFormatted: fallback.formatted,
+      updatedAt: cfg?.updatedAt || '',
+    });
+  });
+
+  // PUT /api/admin/support-settings
+  router.put('/admin/support-settings', requireSuperAdmin, (req: AuthenticatedRequest, res) => {
+    const rawWhatsapp = String(req.body?.supportWhatsapp ?? '').trim();
+    const phoneCheck = normalizeSupportWhatsapp(rawWhatsapp);
+    if (!phoneCheck.valid) {
+      res.status(400).json({
+        error: 'Número de WhatsApp de suporte inválido. Informe DDD + número (ex: 71999999999).',
+      });
+      return;
+    }
+
+    const gatewayCheck = sanitizeTutorialUrl(req.body?.gatewayTutorialUrl);
+    if (!gatewayCheck.ok) {
+      res.status(400).json({ error: gatewayCheck.error });
+      return;
+    }
+
+    const panelCheck = sanitizeTutorialUrl(req.body?.panelTutorialUrl);
+    if (!panelCheck.ok) {
+      res.status(400).json({ error: panelCheck.error });
+      return;
+    }
+
+    const db = getDb();
+    const updatedAt = new Date().toISOString();
+    db.platformSupport = {
+      supportWhatsapp: phoneCheck.waDigits,
+      gatewayTutorialUrl: gatewayCheck.url,
+      panelTutorialUrl: panelCheck.url,
+      updatedAt,
+    };
+    persistStore();
+
+    const fallback = detectSuperAdminFallbackWhatsapp(db);
+    res.json({
+      supportWhatsapp: db.platformSupport.supportWhatsapp,
+      gatewayTutorialUrl: db.platformSupport.gatewayTutorialUrl,
+      panelTutorialUrl: db.platformSupport.panelTutorialUrl,
+      detectedWhatsappFormatted: fallback.formatted,
+      updatedAt,
     });
   });
 

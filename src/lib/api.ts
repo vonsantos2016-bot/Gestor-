@@ -398,6 +398,8 @@ export const api = {
     }),
   disconnectMercadoPagoOAuth: () =>
     request<{ ok: boolean }>('/api/gateway/mercadopago/disconnect', { method: 'POST' }),
+  disconnectPagBankOAuth: () =>
+    request<{ ok: boolean }>('/api/gateway/pagbank/disconnect', { method: 'POST' }),
 
   // Webhook simulation helper for Pix modal
   triggerPaymentWebhook: (gateway: PixProvider, tenantId: string, txid: string) =>

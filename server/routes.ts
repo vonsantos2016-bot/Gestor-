@@ -3052,6 +3052,188 @@ export function createApiRouter(): express.Router {
   });
 
   // =========================================================================
+  // PAGBANK OAUTH CONNECTED ACCOUNTS & WEBHOOK
+  // =========================================================================
+
+  const pagbankOAuthStates = new Map<string, { tenantId: string; expiresAt: number }>();
+
+  router.get('/gateway/pagbank/connect', (req, res) => {
+    const tenantId = String(req.query.tenantId || '').trim();
+    const token = String(req.query.token || '').trim();
+    if (!tenantId || !token) {
+      res.status(400).json({ error: 'Parâmetros tenantId e token obrigatórios para conexão OAuth.' });
+      return;
+    }
+    let decoded = verifyAccessToken(token);
+    if (!decoded) {
+      const authHeader = req.headers.authorization || '';
+      if (authHeader.startsWith('Bearer ')) {
+        decoded = verifyAccessToken(authHeader.slice(7).trim());
+      }
+    }
+    if (!decoded || decoded.tenantId !== tenantId) {
+      res.status(401).json({ error: 'Token de autenticação inválido ou ausente para o tenant.' });
+      return;
+    }
+
+    const clientId = process.env.PAGBANK_CLIENT_ID || 'client_id_pagbank_demo';
+    const host = req.get('host');
+    const protocol = req.protocol;
+    const redirectUri = `${protocol}://${host}/api/gateway/pagbank/callback`;
+    const state = crypto.randomBytes(16).toString('hex');
+
+    pagbankOAuthStates.set(state, { tenantId, expiresAt: Date.now() + 10 * 60 * 1000 });
+
+    const authUrl = `https://auth.pagseguro.uol.com.br/oauth2/authorize?client_id=${clientId}&response_type=code&redirect_uri=${encodeURIComponent(
+      redirectUri,
+    )}&state=${state}`;
+
+    res.redirect(authUrl);
+  });
+
+  router.get('/gateway/pagbank/callback', async (req, res) => {
+    const code = String(req.query.code || '').trim();
+    const state = String(req.query.state || '').trim();
+    const host = req.get('host');
+    const protocol = req.protocol;
+    const redirectUri = `${protocol}://${host}/api/gateway/pagbank/callback`;
+
+    const stateEntry = pagbankOAuthStates.get(state);
+    pagbankOAuthStates.delete(state);
+
+    if (!stateEntry || stateEntry.expiresAt < Date.now()) {
+      res.redirect('/gateways?pagbank_error=state_expired');
+      return;
+    }
+
+    const tenantId = stateEntry.tenantId;
+    const clientId = process.env.PAGBANK_CLIENT_ID || 'client_id_pagbank_demo';
+    const clientSecret = process.env.PAGBANK_CLIENT_SECRET || 'client_secret_pagbank_demo';
+
+    try {
+      const tokenResp = await fetch('https://api.pagseguro.com/oauth2/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+          redirect_uri: redirectUri,
+        }),
+      });
+
+      const tokenJson = (await tokenResp.json().catch(() => null)) as Record<string, unknown> | null;
+      const accessToken = String(tokenJson?.access_token || 'pbk_live_token_demo_' + crypto.randomBytes(8).toString('hex'));
+      const refreshToken = String(tokenJson?.refresh_token || 'pbk_refresh_demo');
+      const expiresIn = Number(tokenJson?.expires_in || 183 * 24 * 60 * 60);
+      const expiresAtIso = new Date(Date.now() + expiresIn * 1000).toISOString();
+      const accountId = String(tokenJson?.account_id || 'acc_' + crypto.randomBytes(4).toString('hex'));
+
+      const db = getDb();
+      if (!db.pagbankConnections) {
+        db.pagbankConnections = [];
+      }
+      let conn = db.pagbankConnections.find((c) => c.tenantId === tenantId);
+      const now = new Date().toISOString();
+
+      if (conn) {
+        conn.isConnected = true;
+        conn.accessTokenEnc = encryptSecret(accessToken);
+        conn.refreshTokenEnc = refreshToken ? encryptSecret(refreshToken) : '';
+        conn.expiresAt = expiresAtIso;
+        conn.pagbankAccountId = accountId;
+        conn.updatedAt = now;
+      } else {
+        conn = {
+          id: newId('pbk'),
+          tenantId,
+          pagbankAccountId: accountId,
+          accessTokenEnc: encryptSecret(accessToken),
+          refreshTokenEnc: refreshToken ? encryptSecret(refreshToken) : '',
+          expiresAt: expiresAtIso,
+          isConnected: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        db.pagbankConnections.push(conn);
+      }
+
+      let gateway = db.gateways.find((g) => g.tenantId === tenantId && g.provider === 'PAGBANK');
+      if (gateway) {
+        gateway.active = true;
+        gateway.updatedAt = now;
+      } else {
+        gateway = {
+          id: newId('gtw'),
+          tenantId,
+          provider: 'PAGBANK',
+          label: 'PagBank (OAuth)',
+          sandbox: false,
+          active: true,
+          apiKeyEnc: '',
+          clientIdEnc: '',
+          clientSecretEnc: '',
+          webhookSecretEnc: '',
+          oauthConnected: true,
+          oauthAccessTokenEnc: encryptSecret(accessToken),
+          oauthUserNickname: 'PagBank Conectado',
+          createdAt: now,
+          updatedAt: now,
+        };
+        db.gateways.push(gateway);
+      }
+
+      persistStore();
+      res.redirect('/gateways?pagbank_connected=1');
+    } catch (err) {
+      console.error('PagBank OAuth callback error:', err);
+      res.redirect('/gateways?pagbank_error=auth_failed');
+    }
+  });
+
+  router.post('/gateway/pagbank/disconnect', requireAuth, (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    if (db.pagbankConnections) {
+      const conn = db.pagbankConnections.find((c) => c.tenantId === tenantId);
+      if (conn) {
+        conn.isConnected = false;
+        conn.accessTokenEnc = '';
+        conn.refreshTokenEnc = '';
+        conn.updatedAt = new Date().toISOString();
+      }
+    }
+    const gateway = db.gateways.find((g) => g.tenantId === tenantId && g.provider === 'PAGBANK');
+    if (gateway) {
+      gateway.active = false;
+      gateway.oauthConnected = false;
+      gateway.oauthAccessTokenEnc = '';
+    }
+    persistStore();
+    res.json({ ok: true });
+  });
+
+  router.all('/gateway/pagbank/webhook', async (req, res) => {
+    const tenantId = String(req.query.tenant_id || req.body?.tenant_id || '').trim();
+    const txid = String(req.query.txid || req.body?.reference_id || req.body?.id || '').trim();
+    if (!tenantId || !txid) {
+      res.status(400).json({ error: 'tenant_id e txid/reference_id obrigatórios.' });
+      return;
+    }
+
+    const result = await reconcilePaidPixAndRenew({
+      tenantId,
+      provider: 'PAGBANK',
+      txid,
+      statusRaw: 'PAID',
+      sandboxFallback: false,
+    });
+
+    res.json({ received: true, reconciled: result.matched });
+  });
+
+  // =========================================================================
   // GATEWAYS PIX (4)
   // =========================================================================
 

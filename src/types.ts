@@ -11,6 +11,7 @@ export type PixProvider =
   | 'ASAAS'
   | 'EFI_GERENCIANET'
   | 'PAGSEGURO'
+  | 'PAGBANK'
   | 'OPENPIX'
   | 'STRIPE_PIX'
   | 'PUSHINPAY'

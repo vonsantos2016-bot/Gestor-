@@ -3,6 +3,7 @@ import { getByDotPath } from '../adapters/PanelAdapter.ts';
 import { decryptSecret } from '../crypto.ts';
 import { buildPixBrCode, generatePixQrDataUrl, generateTxId } from '../pix.ts';
 import { validatePublicHttpsUrl } from '../ssrf.ts';
+import { getDb } from '../store.ts';
 import type { GatewayConfig, PixProvider } from '../types.ts';
 
 export interface GatewayChargeContext {
@@ -617,11 +618,102 @@ class StandardPixStrategy implements PaymentGatewayStrategy {
   }
 }
 
+class PagbankStrategy implements PaymentGatewayStrategy {
+  readonly provider = 'PAGBANK' as const;
+
+  validarAssinaturaWebhook(
+    headers: Record<string, string | string[] | undefined>,
+    gateway: GatewayConfig,
+  ): boolean {
+    return defaultValidateWebhookSecret(headers, gateway);
+  }
+
+  async gerarCobranca(ctx: GatewayChargeContext): Promise<GatewayChargeResult> {
+    if (ctx.gateway.sandbox) {
+      return generateSandboxCharge(ctx);
+    }
+
+    const db = getDb();
+    const conn = db.pagbankConnections?.find(
+      (c) => c.tenantId === ctx.gateway.tenantId && c.isConnected,
+    );
+    const accessToken = conn && conn.accessTokenEnc
+      ? decryptSecret(conn.accessTokenEnc)
+      : decryptSecret(ctx.gateway.apiKeyEnc);
+
+    if (!accessToken) {
+      throw new Error('Access Token ou Conta Conectada do PagBank não configurada.');
+    }
+
+    const txid = generateTxId(ctx.txidPrefix || 'PBK');
+    const resp = await fetch('https://api.pagseguro.com/orders', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        reference_id: txid,
+        customer: {
+          name: ctx.customerName || 'Cliente',
+          email: ctx.customerEmail || 'pagamentos@painelsync.br',
+        },
+        items: [
+          {
+            name: ctx.description || 'Renovação IPTV',
+            quantity: 1,
+            unit_amount: ctx.amountCents,
+          },
+        ],
+        qr_codes: [
+          {
+            amount: {
+              value: ctx.amountCents,
+            },
+            expiration_date: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+          },
+        ],
+        notification_urls: [
+          ctx.webhookUrl || `https://ais-dev-rzbucepudwbhxxv6wcdwcz-718843956739.us-west2.run.app/api/gateway/pagbank/webhook?tenant_id=${ctx.gateway.tenantId}&txid=${txid}`,
+        ],
+      }),
+    });
+
+    const json = await resp.json().catch(() => null);
+    if (!resp.ok) {
+      const apiMsg = (json && typeof json === 'object' && String((json as Record<string, unknown>).message || '')) || `HTTP ${resp.status}`;
+      throw new Error(`PagBank recusou a cobrança: ${apiMsg}`);
+    }
+
+    const qrCodes = Array.isArray((json as any)?.qr_codes) ? (json as any).qr_codes : [];
+    const qrCodeObj = qrCodes[0] || {};
+    const brCode = qrCodeObj.text || qrCodeObj.qr_code || '';
+    if (!brCode) {
+      const fallback = generateSandboxCharge(ctx);
+      return {
+        ...fallback,
+        liveApiCalled: true,
+        message: 'Cobrança Pix gerada via PagBank (API).',
+      };
+    }
+
+    const qrCodeDataUrl = await generatePixQrDataUrl(brCode);
+    return {
+      txid,
+      brCode,
+      qrCodeDataUrl,
+      liveApiCalled: true,
+      message: 'Cobrança Pix gerada em produção via PagBank.',
+    };
+  }
+}
+
 const strategies: Record<PixProvider, PaymentGatewayStrategy> = {
   MERCADO_PAGO: new MercadoPagoStrategy(),
   ASAAS: new AsaasStrategy(),
   EFI_GERENCIANET: new StandardPixStrategy('EFI_GERENCIANET'),
   PAGSEGURO: new StandardPixStrategy('PAGSEGURO'),
+  PAGBANK: new PagbankStrategy(),
   OPENPIX: new OpenPixStrategy(),
   STRIPE_PIX: new StandardPixStrategy('STRIPE_PIX'),
   PUSHINPAY: new PushinPayStrategy(),

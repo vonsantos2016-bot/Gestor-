@@ -91,6 +91,10 @@ export const PIX_PROVIDER_META: Record<
     name: 'PagSeguro / PagBank',
     description: 'Gateway Pix PagBank com QR Code dinâmico.',
   },
+  PAGBANK: {
+    name: 'PagBank (OAuth Zero-Config)',
+    description: 'Conexão direta 1-clique via OAuth com renovação automática.',
+  },
   OPENPIX: {
     name: 'OpenPix / Woovi',
     description: 'Infraestrutura Pix B2B com conciliação em tempo real.',

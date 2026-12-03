@@ -40,6 +40,7 @@ function createEmptyState(): DatabaseState {
     quotes: [],
     logs: [],
     passwordResets: [],
+    pagbankConnections: [],
   };
 }
 
@@ -80,6 +81,7 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
     quotes: Array.isArray(parsed.quotes) ? parsed.quotes : [],
     logs: Array.isArray(parsed.logs) ? parsed.logs : [],
     passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
+    pagbankConnections: Array.isArray(parsed.pagbankConnections) ? parsed.pagbankConnections : [],
   };
 }
 
@@ -275,6 +277,19 @@ export async function initStore(): Promise<{ mode: 'postgres' | 'supabase' | 'js
           payload JSONB NOT NULL,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        CREATE TABLE IF NOT EXISTS pagbank_connections (
+          id TEXT PRIMARY KEY,
+          tenant_id TEXT NOT NULL,
+          user_id TEXT,
+          pagbank_account_id TEXT NOT NULL,
+          access_token TEXT NOT NULL,
+          refresh_token TEXT,
+          expires_at TIMESTAMPTZ,
+          is_connected BOOLEAN NOT NULL DEFAULT TRUE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        ALTER TABLE pagbank_connections ENABLE ROW LEVEL SECURITY;
       `);
 
       const res = await pgPool.query<{ payload: Partial<DatabaseState> }>(

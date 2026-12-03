@@ -91,6 +91,13 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
     } else if (params.get('mp_error')) {
       onNotify('error', `Falha na autorização do Mercado Pago (${params.get('mp_error')}).`);
       window.history.replaceState({}, '', window.location.pathname);
+    } else if (params.get('pagbank_connected') === '1') {
+      onNotify('success', 'Conta do PagBank conectada com sucesso via OAuth!');
+      window.history.replaceState({}, '', window.location.pathname);
+      loadGateways();
+    } else if (params.get('pagbank_error')) {
+      onNotify('error', `Falha na autorização do PagBank (${params.get('pagbank_error')}).`);
+      window.history.replaceState({}, '', window.location.pathname);
     }
   }, [loadGateways, onNotify]);
 
@@ -107,6 +114,22 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
       loadGateways();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao desconectar.');
+    }
+  };
+
+  const handleConnectPagBankOAuth = () => {
+    const token = getAccessToken() || '';
+    const connectUrl = `/api/gateway/pagbank/connect?tenantId=${tenant.id}&token=${encodeURIComponent(token)}`;
+    window.location.href = connectUrl;
+  };
+
+  const handleDisconnectPagBankOAuth = async () => {
+    try {
+      await api.disconnectPagBankOAuth();
+      onNotify('success', 'Conta do PagBank desconectada.');
+      loadGateways();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao desconectar PagBank.');
     }
   };
 
@@ -369,6 +392,53 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
                   className="px-4 py-2 text-xs font-semibold text-blue-950 bg-white hover:bg-blue-50 rounded-lg transition-colors whitespace-nowrap shrink-0 shadow"
                 >
                   Conectar Mercado Pago
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* PagBank OAuth Connected Accounts */}
+      {(() => {
+        const pbkGateway = gateways.find((g) => g.provider === 'PAGBANK');
+        const isConnected = Boolean(pbkGateway?.active || pbkGateway?.oauthConnected);
+        return (
+          <div className="bg-gradient-to-r from-amber-950 to-orange-950 text-white rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-amber-600 text-white rounded-full">
+                  Novo · Zero Config
+                </span>
+                <h3 className="font-display text-sm font-bold">
+                  Conexão Direta PagBank (OAuth)
+                </h3>
+              </div>
+              <p className="text-xs text-amber-200 max-w-xl">
+                Conecte sua conta PagBank em 1 clique. Sem chaves manuais ou webhooks. Pix direto na sua conta com renovação automática.
+              </p>
+              {isConnected && (
+                <p className="text-xs font-mono text-emerald-300 pt-1">
+                  ✓ Conta PagBank Conectada ✅
+                </p>
+              )}
+            </div>
+            <div>
+              {isConnected ? (
+                <button
+                  type="button"
+                  onClick={() => handleDisconnectPagBankOAuth()}
+                  className="px-4 py-2 text-xs font-semibold text-red-700 bg-white hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  Desconectar PagBank
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleConnectPagBankOAuth}
+                  className="px-4 py-2 text-xs font-semibold text-amber-950 bg-white hover:bg-amber-50 rounded-lg transition-colors whitespace-nowrap shrink-0 shadow"
+                >
+                  Conectar PagBank
                 </button>
               )}
             </div>

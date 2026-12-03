@@ -15,6 +15,7 @@ export type PixProvider =
   | 'ASAAS'
   | 'EFI_GERENCIANET'
   | 'PAGSEGURO'
+  | 'PAGBANK'
   | 'OPENPIX'
   | 'STRIPE_PIX'
   | 'PUSHINPAY'
@@ -371,6 +372,19 @@ export interface Quote {
   createdAt: string;
 }
 
+export interface PagbankConnection {
+  id: string;
+  tenantId: string;
+  userId?: string;
+  pagbankAccountId: string;
+  accessTokenEnc: string;
+  refreshTokenEnc?: string;
+  expiresAt?: string;
+  isConnected: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DatabaseState {
   tenants: Tenant[];
   users: User[];
@@ -389,4 +403,5 @@ export interface DatabaseState {
   quotes: Quote[];
   logs: IntegrationLog[];
   passwordResets: PasswordResetRequest[];
+  pagbankConnections?: PagbankConnection[];
 }

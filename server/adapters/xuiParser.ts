@@ -653,29 +653,53 @@ export function parseCustomersWithMapping(
     const isTrialRow = /sou um teste|trial/i.test(rawUsername);
     const username = stripHtmlText(rawUsername);
 
-    const rawNameSource = stripHtmlNotes(
-      pickMappedString(row, mapping?.nameField, [
+    const explicitMappedName = mapping?.nameField
+      ? stripHtmlText(pickMappedString(row, mapping.nameField, []))
+      : '';
+
+    const cleanNotes = stripHtmlNotes(
+      pickMappedString(row, mapping?.notesField, [
+        row.reseller_notes,
+        row.admin_notes,
+        row.notes,
+        row.observacao,
+        row.obs,
+        row.observacoes,
+        row.comment,
+      ]) ||
+      row.reseller_notes ||
+      row.admin_notes ||
+      row.notes ||
+      row.observacao ||
+      row.obs ||
+      row.observacoes ||
+      row.comment ||
+      '',
+    );
+
+    const rawNameSource = explicitMappedName || cleanNotes || stripHtmlNotes(
+      pickMappedString(row, undefined, [
         row.name,
         row.nome,
         row.full_name,
         row.cliente,
         row.member_name,
-        row.reseller_notes,
-        row.admin_notes,
-        row.notes,
-        row.observacao,
       ]),
     );
 
     if (!rawNameSource && !username && !externalId) continue;
 
-    // 3-Stage NER / Heuristic Name Extraction Pipeline
+    // 3-Stage NER / Heuristic Name Extraction Pipeline (usado quando não há observação direta)
     const extracted = extractCustomerName(rawNameSource, { username, externalId });
 
+    // Regra: Ao puxar as observações do cliente no painel externo, usar também esse valor como nome no cadastro dentro do gestor
+    const effectiveName = explicitMappedName
+      ? explicitMappedName
+      : cleanNotes.trim()
+      ? cleanNotes.trim()
+      : (extracted.extractedName || username || (externalId ? `Cliente #${externalId}` : 'Cliente'));
+
     const password = stripHtmlText(row.password || row.senha || row.pass || '');
-    const cleanNotes = stripHtmlNotes(
-      row.reseller_notes || row.admin_notes || row.notes || row.observacao || row.obs || '',
-    );
     const rawPhoneField = stripHtmlText(
       pickMappedString(row, mapping?.whatsappField, [
         row.whatsapp,
@@ -777,9 +801,9 @@ export function parseCustomersWithMapping(
 
     out.push({
       externalId,
-      name: extracted.extractedName,
-      pendingReview: extracted.pendingReview,
-      username: username || extracted.extractedName.toLowerCase().replace(/\s+/g, '_'),
+      name: effectiveName,
+      pendingReview: (cleanNotes.trim() || explicitMappedName) ? false : extracted.pendingReview,
+      username: username || effectiveName.toLowerCase().replace(/\s+/g, '_'),
       password,
       whatsapp,
       email,
@@ -928,18 +952,30 @@ export function parseHtmlCustomers(
         normalizeBrWhatsapp(cells.find((c) => /\d{10,13}/.test(c.replace(/\D/g, ''))) || '') ||
         extractPhoneFromText(joined);
 
-      const rawNameCell =
-        (colNotes >= 0 && cells[colNotes] ? cells[colNotes] : '') ||
+      const rawNotes =
+        (colNotes >= 0 && cells[colNotes] ? cells[colNotes].trim() : '') ||
         cells.find(
-          (c) =>
+          (c, idx) =>
+            idx !== colId &&
+            idx !== colUser &&
+            idx !== colPass &&
+            idx !== colExp &&
+            idx !== colStatus &&
+            idx !== colPlan &&
             c !== externalId &&
             c !== usernameCandidate &&
             c !== password &&
             !/^\d{2}\/\d{2}/.test(c) &&
             !/^\d{4}-\d{2}-\d{2}/.test(c),
         ) ||
-        usernameCandidate;
-      const extracted = extractCustomerName(rawNameCell, { username: usernameCandidate, externalId });
+        '';
+      const cleanNotes = stripHtmlNotes(rawNotes);
+      const extracted = extractCustomerName(rawNotes || usernameCandidate, { username: usernameCandidate, externalId });
+
+      // Regra: Ao puxar as observações do cliente no painel externo, usar também esse valor como nome no cadastro dentro do gestor
+      const effectiveName = cleanNotes.trim()
+        ? cleanNotes.trim()
+        : (extracted.extractedName || usernameCandidate || (externalId ? `Cliente #${externalId}` : 'Cliente'));
 
       const statusText = (colStatus >= 0 ? cells[colStatus] : joined).toLowerCase();
       let status: ParsedExternalCustomer['status'] = 'ACTIVE';
@@ -961,8 +997,8 @@ export function parseHtmlCustomers(
 
       customers.push({
         externalId,
-        name: extracted.extractedName,
-        pendingReview: extracted.pendingReview,
+        name: effectiveName,
+        pendingReview: cleanNotes.trim() ? false : extracted.pendingReview,
         username: usernameCandidate,
         password,
         whatsapp,
@@ -970,7 +1006,7 @@ export function parseHtmlCustomers(
         expiresAt,
         status,
         planName,
-        notes: 'Sincronizado via Sessão Web (HTML)',
+        notes: cleanNotes || 'Sincronizado via Sessão Web (HTML)',
         rawMetadata: { cells: cells.map((c, idx) => (idx === colPass && c ? '[REDACTED]' : c)) },
       });
     });

@@ -117,14 +117,27 @@ function applyUpsertBatch(
           c.username.toLowerCase() === extCus.username.toLowerCase(),
       );
 
+    const hasRealNotes =
+      Boolean(extCus.notes) &&
+      extCus.notes !== 'Sincronizado via API externa' &&
+      extCus.notes !== 'Sincronizado via Sessão Web (HTML)';
+
     if (existingCustomer) {
       // Do not resurrect intentionally soft-deleted customers unless re-enabled explicitly
       if (existingCustomer.deletedAt) continue;
 
-      if (!existingCustomer.manualName && extCus.name) {
+      if (hasRealNotes) {
+        existingCustomer.notes = extCus.notes.trim();
+        // Regra: Ao puxar as observações do cliente no painel externo, usar também esse valor como nome no cadastro dentro do gestor
+        if (!existingCustomer.manualName) {
+          existingCustomer.name = extCus.notes.trim();
+          existingCustomer.pendingReview = false;
+        }
+      } else if (!existingCustomer.manualName && extCus.name) {
         existingCustomer.name = extCus.name;
         existingCustomer.pendingReview = extCus.pendingReview;
       }
+
       if (extCus.externalId) {
         existingCustomer.externalId = extCus.externalId;
       }
@@ -137,9 +150,7 @@ function applyUpsertBatch(
       if (typeof extCus.chargedValueCents === 'number' && extCus.chargedValueCents > 0) {
         existingCustomer.planPriceCents = extCus.chargedValueCents;
       }
-      if (extCus.notes && extCus.notes !== 'Sincronizado via API externa') {
-        existingCustomer.notes = extCus.notes;
-      } else if (!existingCustomer.notes && extCus.notes) {
+      if (!hasRealNotes && extCus.notes && !existingCustomer.notes) {
         existingCustomer.notes = extCus.notes;
       }
       existingCustomer.status = extCus.status;
@@ -152,15 +163,19 @@ function applyUpsertBatch(
       existingCustomer.updatedAt = nowIso;
       updatedCustomers += 1;
     } else {
+      const initialName = hasRealNotes
+        ? extCus.notes.trim()
+        : (extCus.name || extCus.username || (extCus.externalId ? `Cliente #${extCus.externalId}` : 'Cliente'));
+
       db.customers.unshift({
         id: newId('cus'),
         tenantId,
         serverId: server.id,
         planId: matchedPlan.id,
         externalId: extCus.externalId,
-        name: extCus.name,
+        name: initialName,
         manualName: false,
-        pendingReview: extCus.pendingReview,
+        pendingReview: hasRealNotes ? false : extCus.pendingReview,
         syncError: false,
         whatsapp: extCus.whatsapp,
         planPriceCents: extCus.chargedValueCents ?? null,

@@ -67,6 +67,7 @@ export interface ServerJsonFieldMapping {
   idField?: string;
   usernameField?: string;
   nameField?: string;
+  notesField?: string;
   expiresAtField?: string;
   whatsappField?: string;
   statusField?: string;

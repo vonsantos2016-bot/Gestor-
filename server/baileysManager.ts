@@ -135,6 +135,141 @@ function hasRegisteredCreds(authDir: string): boolean {
   }
 }
 
+export function parseSpintax(text: string): string {
+  if (!text) return '';
+  return text.replace(/\{([^}]+)\}/g, (match, group) => {
+    const options = group.split('|');
+    const selected = options[Math.floor(Math.random() * options.length)];
+    return selected !== undefined ? selected : match;
+  });
+}
+
+interface BotTask {
+  run: () => Promise<void>;
+}
+
+const sessionQueues = new Map<string, { queue: BotTask[]; processing: boolean }>();
+
+export async function enqueueBotTask(tenantId: string, task: () => Promise<void>): Promise<void> {
+  let entry = sessionQueues.get(tenantId);
+  if (!entry) {
+    entry = { queue: [], processing: false };
+    sessionQueues.set(tenantId, entry);
+  }
+  entry.queue.push({ run: task });
+  if (!entry.processing) {
+    void processQueue(tenantId);
+  }
+}
+
+async function processQueue(tenantId: string) {
+  const entry = sessionQueues.get(tenantId);
+  if (!entry || entry.processing) return;
+  entry.processing = true;
+
+  while (entry.queue.length > 0) {
+    const nextTask = entry.queue.shift();
+    if (nextTask) {
+      try {
+        await nextTask.run();
+      } catch (err) {
+        console.error('Error processing chatbot task in queue:', err);
+      }
+      const breathingMs = Math.floor(2000 + Math.random() * 2000);
+      await new Promise((r) => setTimeout(r, breathingMs));
+    }
+  }
+  entry.processing = false;
+}
+
+export interface HumanizedResponseParams {
+  sock: WASocket;
+  remoteJid: string;
+  msgKey?: any;
+  text?: string;
+  mediaType?: 'text' | 'image' | 'audio';
+  mediaUrl?: string;
+  antiBanLevel?: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY';
+}
+
+export async function enviarRespostaHumanizada(params: HumanizedResponseParams): Promise<void> {
+  const { sock, remoteJid, msgKey, text, mediaType = 'text', mediaUrl, antiBanLevel = 'REINFORCED' } = params;
+
+  if (msgKey) {
+    try {
+      await sock.readMessages([msgKey]);
+    } catch {
+      // ignore
+    }
+  }
+
+  let speedMultiplier = 1.0;
+  if (antiBanLevel === 'MODERATE') speedMultiplier = 0.7;
+  if (antiBanLevel === 'MAX_SECURITY') speedMultiplier = 1.4;
+
+  const readingDelayMs = Math.floor((2000 + Math.random() * 2500) * speedMultiplier);
+  await new Promise((r) => setTimeout(r, readingDelayMs));
+
+  const parsedText = parseSpintax(text || '');
+
+  if (mediaType === 'audio' || mediaUrl?.match(/\.(mp3|ogg|wav|m4a)$/i)) {
+    const recordingMs = Math.floor((4000 + Math.random() * 5000) * speedMultiplier);
+    await sock.sendPresenceUpdate('recording', remoteJid);
+    await new Promise((r) => setTimeout(r, recordingMs));
+    await sock.sendPresenceUpdate('paused', remoteJid);
+
+    if (mediaUrl) {
+      try {
+        await sock.sendMessage(remoteJid, {
+          audio: { url: mediaUrl },
+          mimetype: 'audio/mp4',
+          ptt: true,
+        });
+        return;
+      } catch (err) {
+        console.error('Failed to send audio PTT from URL:', err);
+      }
+    }
+    if (parsedText) {
+      await sock.sendPresenceUpdate('composing', remoteJid);
+      const typingMs = Math.min(14000, Math.max(2500, parsedText.length * 60 * speedMultiplier));
+      await new Promise((r) => setTimeout(r, typingMs));
+      await sock.sendPresenceUpdate('paused', remoteJid);
+      await sock.sendMessage(remoteJid, { text: parsedText });
+    }
+    return;
+  }
+
+  if (mediaType === 'image' || mediaUrl?.match(/\.(jpg|jpeg|png|webp)$/i)) {
+    const compMs = Math.floor((2500 + Math.random() * 2500) * speedMultiplier);
+    await sock.sendPresenceUpdate('composing', remoteJid);
+    await new Promise((r) => setTimeout(r, compMs));
+    await sock.sendPresenceUpdate('paused', remoteJid);
+
+    if (mediaUrl) {
+      try {
+        await sock.sendMessage(remoteJid, {
+          image: { url: mediaUrl },
+          caption: parsedText,
+        });
+        return;
+      } catch (err) {
+        console.error('Failed to send image from URL:', err);
+      }
+    }
+  }
+
+  const charCount = parsedText.length || 10;
+  const speedPerChar = 50 + Math.random() * 25;
+  const typingMs = Math.min(14000, Math.max(2500, charCount * speedPerChar * speedMultiplier));
+
+  await sock.sendPresenceUpdate('composing', remoteJid);
+  await new Promise((r) => setTimeout(r, typingMs));
+  await sock.sendPresenceUpdate('paused', remoteJid);
+
+  await sock.sendMessage(remoteJid, { text: parsedText });
+}
+
 export async function connectBaileysSession(
   tenantId: string,
   options?: { pairingPhone?: string; forceNew?: boolean },
@@ -159,7 +294,6 @@ export async function connectBaileysSession(
     return toSnapshot(rt);
   }
 
-  // Before starting a new pairing attempt, close any non-connected socket and wipe stale auth session
   if (options?.forceNew || (cleanPairingPhone && rt.status !== 'CONNECTED')) {
     await disconnectBaileysSession(tenantId, true);
   }
@@ -363,40 +497,50 @@ export async function connectBaileysSession(
         if (!incomingText.trim()) continue;
 
         const startedAt = Date.now();
-        try {
-          const result = await processWhatsappChatbotMessage({
-            tenantId,
-            remoteJid: phoneSourceJid,
-            pushName: msg.pushName || undefined,
-            incomingText,
-          });
+        void enqueueBotTask(tenantId, async () => {
+          try {
+            const result = await processWhatsappChatbotMessage({
+              tenantId,
+              remoteJid: phoneSourceJid,
+              pushName: msg.pushName || undefined,
+              incomingText,
+            });
 
-          if (result.ignored || !result.replyText) continue;
+            if (result.ignored || !result.replyText) return;
 
-          await sock.sendMessage(replyJid, { text: result.replyText });
+            await enviarRespostaHumanizada({
+              sock,
+              remoteJid: replyJid,
+              msgKey: msg.key,
+              text: result.replyText,
+              mediaType: result.mediaType || 'text',
+              mediaUrl: result.mediaUrl || undefined,
+              antiBanLevel: wpp.antiBanLevel || 'REINFORCED',
+            });
 
-          logChatbotInteraction({
-            tenantId,
-            engine: 'WHATSAPP_BAILEYS',
-            action: result.action || 'MENU',
-            whatsappNormalized: result.whatsappNormalized || phoneSourceJid,
-            customerName: result.customerName ?? null,
-            delivered: true,
-            durationMs: Date.now() - startedAt,
-          });
-        } catch (err) {
-          addIntegrationLog({
-            tenantId,
-            action: 'WHATSAPP_BOT_ERROR',
-            engine: 'WHATSAPP_BAILEYS',
-            status: 'ERROR',
-            summary: `Erro ao processar mensagem no chatbot Baileys: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
-            durationMs: Date.now() - startedAt,
-            sandbox: false,
-            errorScreenshot: null,
-            metadata: { replyJid },
-          });
-        }
+            logChatbotInteraction({
+              tenantId,
+              engine: 'WHATSAPP_BAILEYS',
+              action: result.action || 'MENU',
+              whatsappNormalized: result.whatsappNormalized || phoneSourceJid,
+              customerName: result.customerName ?? null,
+              delivered: true,
+              durationMs: Date.now() - startedAt,
+            });
+          } catch (err) {
+            addIntegrationLog({
+              tenantId,
+              action: 'WHATSAPP_BOT_ERROR',
+              engine: 'WHATSAPP_BAILEYS',
+              status: 'ERROR',
+              summary: `Erro ao processar mensagem no chatbot Baileys: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
+              durationMs: Date.now() - startedAt,
+              sandbox: false,
+              errorScreenshot: null,
+              metadata: { replyJid },
+            });
+          }
+        });
       }
     })();
   });

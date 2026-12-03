@@ -3664,6 +3664,14 @@ export function createApiRouter(): express.Router {
         billingMessageTemplate: config.billingMessageTemplate,
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
         reminderDaysBefore: config.reminderDaysBefore,
+        antiBanLevel: config.antiBanLevel || 'REINFORCED',
+        botWelcomeMessage: config.botWelcomeMessage || null,
+        botOption1Renew: config.botOption1Renew || null,
+        botOption2Data: config.botOption2Data || null,
+        botOption3Trial: config.botOption3Trial || null,
+        botOption0Handoff: config.botOption0Handoff || null,
+        botOption9Close: config.botOption9Close || null,
+        botFallback: config.botFallback || null,
         updatedAt: config.updatedAt,
         baileys: getBaileysSessionStatus(tenantId),
       },
@@ -3712,6 +3720,30 @@ export function createApiRouter(): express.Router {
         Math.min(15, Number.parseInt(String(req.body.reminderDaysBefore), 10) || 3),
       );
     }
+
+    if (req.body?.antiBanLevel !== undefined) {
+      const level = String(req.body.antiBanLevel).toUpperCase();
+      if (['MODERATE', 'REINFORCED', 'MAX_SECURITY'].includes(level)) {
+        config.antiBanLevel = level as any;
+      }
+    }
+
+    const parseBotTpl = (raw: any) => {
+      if (!raw || typeof raw !== 'object') return undefined;
+      return {
+        text: String(raw.text || '').trim(),
+        mediaType: ['text', 'image', 'audio'].includes(raw.mediaType) ? raw.mediaType : 'text',
+        mediaUrl: String(raw.mediaUrl || '').trim() || undefined,
+      };
+    };
+
+    if (req.body?.botWelcomeMessage !== undefined) config.botWelcomeMessage = parseBotTpl(req.body.botWelcomeMessage);
+    if (req.body?.botOption1Renew !== undefined) config.botOption1Renew = parseBotTpl(req.body.botOption1Renew);
+    if (req.body?.botOption2Data !== undefined) config.botOption2Data = parseBotTpl(req.body.botOption2Data);
+    if (req.body?.botOption3Trial !== undefined) config.botOption3Trial = parseBotTpl(req.body.botOption3Trial);
+    if (req.body?.botOption0Handoff !== undefined) config.botOption0Handoff = parseBotTpl(req.body.botOption0Handoff);
+    if (req.body?.botOption9Close !== undefined) config.botOption9Close = parseBotTpl(req.body.botOption9Close);
+    if (req.body?.botFallback !== undefined) config.botFallback = parseBotTpl(req.body.botFallback);
 
     config.updatedAt = new Date().toISOString();
     persistStore();

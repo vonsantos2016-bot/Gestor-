@@ -472,11 +472,41 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
         'Olá {{nome}}, seu acesso no plano {{plano}} vence em {{vencimento}}. Utilize o código Pix abaixo para renovar automaticamente por +{{dias}} dias.',
       renewalReceiptTemplate: DEFAULT_RENEWAL_RECEIPT_TEMPLATE,
       reminderDaysBefore: 3,
+      antiBanLevel: 'REINFORCED',
+      botWelcomeMessage: {
+        text: 'Olá {{{nome}}|Cliente}! Bem-vindo ao autoatendimento.\n\nResponda com o número da opção desejada:\n\n1 — Renovar Assinatura / Gerar PIX\n2 — Meus Dados de Acesso\n0 — Falar com Atendente\n9 — Encerrar Atendimento',
+        mediaType: 'text',
+      },
+      botOption1Renew: {
+        text: 'PIX gerado para {{nome}} ({{plano}}) — Valor: {{valor}}\n\nLink de pagamento:\n{{link_pagamento}}\n\nPix Copia e Cola:\n{{pix_copia_cola}}',
+        mediaType: 'text',
+      },
+      botOption2Data: {
+        text: 'Seus Dados de Acesso ({{nome}}):\nServidor: {{servidor}}\nUsuário: {{usuario}}\nSenha: {{senha}}\nPlano: {{plano}}\nVencimento: {{vencimento}}',
+        mediaType: 'text',
+      },
+      botOption3Trial: {
+        text: 'Teste Grátis gerado com sucesso!',
+        mediaType: 'text',
+      },
+      botOption0Handoff: {
+        text: 'Atendimento humano solicitado! As respostas automáticas foram pausadas por 4 horas e um operador já foi notificado.',
+        mediaType: 'text',
+      },
+      botOption9Close: {
+        text: 'Atendimento encerrado. Caso precise de algo mais, mande uma mensagem. Tenha um ótimo dia!',
+        mediaType: 'text',
+      },
+      botFallback: {
+        text: 'Opção inválida. Digite 1 para Renovar, 2 para Dados de Acesso, 0 para Atendente ou 9 para Encerrar.',
+        mediaType: 'text',
+      },
       updatedAt: new Date().toISOString(),
     };
     state.whatsappConfigs.push(existing);
     persistStore();
   } else {
+    if (existing.antiBanLevel === undefined) existing.antiBanLevel = 'REINFORCED';
     if (existing.renewalReceiptTemplate === undefined) {
       existing.renewalReceiptTemplate = DEFAULT_RENEWAL_RECEIPT_TEMPLATE;
     }

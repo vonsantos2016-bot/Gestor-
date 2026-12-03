@@ -8,3 +8,4 @@ coverage/
 !.env.example
 data/tmp/
 data/chrome-profile/
+.aistudio/

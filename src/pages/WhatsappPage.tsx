@@ -102,6 +102,14 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [billingMessageTemplate, setBillingMessageTemplate] = useState('');
   const [renewalReceiptTemplate, setRenewalReceiptTemplate] = useState('');
   const [reminderDaysBefore, setReminderDaysBefore] = useState(3);
+  const [antiBanLevel, setAntiBanLevel] = useState<'MODERATE' | 'REINFORCED' | 'MAX_SECURITY'>('REINFORCED');
+  const [botWelcomeMessage, setBotWelcomeMessage] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botOption1Renew, setBotOption1Renew] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botOption2Data, setBotOption2Data] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botOption3Trial, setBotOption3Trial] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botOption0Handoff, setBotOption0Handoff] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botOption9Close, setBotOption9Close] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botFallback, setBotFallback] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -127,6 +135,56 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       }
     },
     [onNotify],
+  );
+
+  const renderBotEditor = (
+    title: string,
+    desc: string,
+    tpl: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string },
+    setTpl: React.Dispatch<React.SetStateAction<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>>
+  ) => (
+    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 className="font-semibold text-xs text-slate-900">{title}</h4>
+          <p className="text-[11px] text-slate-500">{desc}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <label className="text-[11px] font-medium text-slate-600">Mídia:</label>
+          <select
+            value={tpl.mediaType}
+            onChange={(e) => setTpl({ ...tpl, mediaType: e.target.value as any })}
+            className="px-2 py-1 text-xs font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+          >
+            <option value="text">Texto Simples</option>
+            <option value="image">Texto + Imagem</option>
+            <option value="audio">Áudio PTT (Voz)</option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <textarea
+          rows={3}
+          value={tpl.text}
+          onChange={(e) => setTpl({ ...tpl, text: e.target.value })}
+          className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+        />
+      </div>
+      {tpl.mediaType !== 'text' && (
+        <div>
+          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+            URL da Mídia ({tpl.mediaType === 'image' ? 'Imagem JPG/PNG/WEBP' : 'Áudio MP3/OGG/M4A/PTT'}):
+          </label>
+          <input
+            type="url"
+            value={tpl.mediaUrl || ''}
+            onChange={(e) => setTpl({ ...tpl, mediaUrl: e.target.value })}
+            placeholder={tpl.mediaType === 'image' ? 'https://exemplo.com/banner.jpg' : 'https://exemplo.com/audio-voz.ogg'}
+            className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+          />
+        </div>
+      )}
+    </div>
   );
 
   const loadAlerts = useCallback(async () => {
@@ -155,6 +213,14 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         setBillingMessageTemplate(c.billingMessageTemplate);
         setRenewalReceiptTemplate(c.renewalReceiptTemplate || '');
         setReminderDaysBefore(c.reminderDaysBefore);
+        setAntiBanLevel(c.antiBanLevel || 'REINFORCED');
+        if (c.botWelcomeMessage) setBotWelcomeMessage(c.botWelcomeMessage);
+        if (c.botOption1Renew) setBotOption1Renew(c.botOption1Renew);
+        if (c.botOption2Data) setBotOption2Data(c.botOption2Data);
+        if (c.botOption3Trial) setBotOption3Trial(c.botOption3Trial);
+        if (c.botOption0Handoff) setBotOption0Handoff(c.botOption0Handoff);
+        if (c.botOption9Close) setBotOption9Close(c.botOption9Close);
+        if (c.botFallback) setBotFallback(c.botFallback);
         setBaileysSession(baileysRes.session);
         if (baileysRes.session.status === 'CONNECTED') {
           setActive(true);
@@ -287,6 +353,14 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         billingMessageTemplate,
         renewalReceiptTemplate,
         reminderDaysBefore,
+        antiBanLevel,
+        botWelcomeMessage,
+        botOption1Renew,
+        botOption2Data,
+        botOption3Trial,
+        botOption0Handoff,
+        botOption9Close,
+        botFallback,
       });
       if (res.config.baileys) {
         setBaileysSession(res.config.baileys);
@@ -752,6 +826,122 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
             </div>
           </div>
         )}
+
+        <div className="pt-4 border-t border-slate-100 space-y-4">
+          <div className="p-4 rounded-xl bg-blue-50/60 border border-blue-200 space-y-2">
+            <label className="block text-xs font-semibold text-blue-900">
+              Nível de Blindagem Anti-Banimento (Baileys)
+            </label>
+            <p className="text-[11px] text-blue-700">
+              Regula o tempo de leitura simulada, digitação progressiva e espaçamento da fila de mensagens para máxima segurança contra bloqueios do WhatsApp.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              {[
+                { id: 'MODERATE', label: 'Moderado', desc: 'Respostas mais rápidas (foco em velocidade)' },
+                { id: 'REINFORCED', label: 'Reforçado [Recomendado]', desc: 'Simulação de leitura, digitação natural e fila FIFO' },
+                { id: 'MAX_SECURITY', label: 'Máxima Segurança', desc: 'Delays estendidos e respiro prolongado entre mensagens' },
+              ].map((lvl) => {
+                const selected = antiBanLevel === lvl.id;
+                return (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    onClick={() => setAntiBanLevel(lvl.id as any)}
+                    className={`p-3 text-left rounded-lg border transition-all ${
+                      selected
+                        ? 'bg-blue-700 text-white border-blue-700 shadow-sm'
+                        : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <p className="text-xs font-bold">{lvl.label}</p>
+                    <p className={`text-[10px] mt-0.5 ${selected ? 'text-blue-100' : 'text-slate-500'}`}>{lvl.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <h4 className="font-display text-xs font-bold text-slate-900">
+              Editor de Falas, Menus e Mídias do Chatbot
+            </h4>
+            <p className="text-xs text-slate-600">
+              Personalize todas as respostas enviadas pelo robô em tempo real. Suporta Spintax (<code className="font-mono text-blue-700">{'{Olá|Oi|Tudo bem?}'}</code>) e envio de áudio PTT ou imagem.
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 pb-2">
+              <span className="text-[11px] font-medium text-slate-500">Variáveis disponíveis:</span>
+              {[
+                '{{nome}}',
+                '{{usuario}}',
+                '{{senha}}',
+                '{{servidor}}',
+                '{{plano}}',
+                '{{valor}}',
+                '{{vencimento}}',
+                '{{pix_copia_cola}}',
+                '{{link_pagamento}}',
+                '{{dias}}',
+              ].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => void handleCopy(v, `Variável ${v} copiada!`)}
+                  className="px-2 py-0.5 text-[11px] font-mono text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors"
+                  title="Clique para copiar"
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {renderBotEditor(
+              'Menu Principal / Boas-vindas',
+              'Exibida quando o cliente envia mensagem pela primeira vez ou solicita o menu.',
+              botWelcomeMessage,
+              setBotWelcomeMessage,
+            )}
+            {renderBotEditor(
+              'Opção 1 — Renovar / PIX',
+              'Mensagem enviada ao solicitar renovação e gerar o PIX automático.',
+              botOption1Renew,
+              setBotOption1Renew,
+            )}
+            {renderBotEditor(
+              'Opção 2 — Meus Dados de Acesso',
+              'Mensagem com os dados da conta, usuário, senha, servidor e vencimento.',
+              botOption2Data,
+              setBotOption2Data,
+            )}
+            {renderBotEditor(
+              'Opção 3 — Teste Grátis',
+              'Mensagem de entrega do teste grátis (ou aviso de uso nos últimos 30 dias).',
+              botOption3Trial,
+              setBotOption3Trial,
+            )}
+            {renderBotEditor(
+              'Opção 0 — Falar com Atendente',
+              'Mensagem de transferência e aviso de pausa de 4 horas no bot.',
+              botOption0Handoff,
+              setBotOption0Handoff,
+            )}
+            {renderBotEditor(
+              'Opção 9 — Encerrar Atendimento',
+              'Mensagem de encerramento de sessão e despedida.',
+              botOption9Close,
+              setBotOption9Close,
+            )}
+            <div className="md:col-span-2">
+              {renderBotEditor(
+                'Opção Inválida / Fallback',
+                'Enviada quando o cliente digita algo fora das opções do menu.',
+                botFallback,
+                setBotFallback,
+              )}
+            </div>
+          </div>
+        </div>
       </section>
 
       <form

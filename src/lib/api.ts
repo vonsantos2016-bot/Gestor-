@@ -438,6 +438,14 @@ export const api = {
     billingMessageTemplate: string;
     renewalReceiptTemplate?: string;
     reminderDaysBefore: number;
+    antiBanLevel?: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY';
+    botWelcomeMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    botOption1Renew?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    botOption2Data?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    botOption3Trial?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    botOption0Handoff?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    botOption9Close?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    botFallback?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
   }) =>
     request<{ config: WhatsappConfig }>('/api/whatsapp/config', {
       method: 'PUT',

@@ -332,6 +332,12 @@ export interface BaileysSessionStatus {
   updatedAt: string;
 }
 
+export interface BotMessageTemplate {
+  text: string;
+  mediaType: 'text' | 'image' | 'audio';
+  mediaUrl?: string;
+}
+
 export interface WhatsappConfig {
   id: string;
   tenantId: string;
@@ -347,6 +353,14 @@ export interface WhatsappConfig {
   billingMessageTemplate: string;
   renewalReceiptTemplate: string;
   reminderDaysBefore: number;
+  antiBanLevel?: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY';
+  botWelcomeMessage?: BotMessageTemplate;
+  botOption1Renew?: BotMessageTemplate;
+  botOption2Data?: BotMessageTemplate;
+  botOption3Trial?: BotMessageTemplate;
+  botOption0Handoff?: BotMessageTemplate;
+  botOption9Close?: BotMessageTemplate;
+  botFallback?: BotMessageTemplate;
   updatedAt: string;
   baileys?: BaileysSessionStatus;
 }

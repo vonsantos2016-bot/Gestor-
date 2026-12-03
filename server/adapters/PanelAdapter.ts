@@ -157,7 +157,10 @@ export interface PanelAdapter extends IExternalPanelAdapter {
     server: ServerRecord,
     params: { page: number; limit: number; actionHint?: string },
   ): Promise<CustomersBatchResult>;
-  createQuickTest(server: ServerRecord): Promise<PanelCallResult>;
+  createQuickTest(
+    server: ServerRecord,
+    options?: { actionName?: string; packageId?: string },
+  ): Promise<PanelCallResult>;
   renewCustomer(
     server: ServerRecord,
     params: { externalId?: string | null; username: string; days: number },
@@ -1174,12 +1177,23 @@ class RestApiPanelAdapter implements PanelAdapter {
     return server;
   }
 
-  async createQuickTest(server: ServerRecord): Promise<PanelCallResult> {
+  async createQuickTest(
+    server: ServerRecord,
+    options?: { actionName?: string; packageId?: string },
+  ): Promise<PanelCallResult> {
+    const customAction = options?.actionName?.trim();
+    const hasManagerPath = String(server.url || '').includes('/manager-api');
+    const customFromOpt = customAction
+      ? !hasManagerPath && !customAction.startsWith('/') && !customAction.startsWith('https://')
+        ? [`/manager-api?action=${encodeURIComponent(customAction)}`, customAction]
+        : [customAction]
+      : [];
     const custom = server.customActions?.quickTest ? [server.customActions.quickTest] : [];
     const isXuiOrManager =
-      server.type === 'XUI_ONE' || String(server.url || '').includes('/manager-api');
+      server.type === 'XUI_ONE' || hasManagerPath;
     const actions = isXuiOrManager
       ? [
+          ...customFromOpt,
           ...custom,
           'create_test',
           'generate_test',
@@ -1193,6 +1207,7 @@ class RestApiPanelAdapter implements PanelAdapter {
           'teste',
         ]
       : [
+          ...customFromOpt,
           ...custom,
           'gerar_teste',
           'criar_teste',
@@ -1205,10 +1220,18 @@ class RestApiPanelAdapter implements PanelAdapter {
           'trial',
           'create_trial',
         ];
+    const extraParams: Record<string, string | number> = {};
+    if (options?.packageId?.trim()) {
+      const pkg = options.packageId.trim();
+      extraParams.package_id = pkg;
+      extraParams.plano_id = pkg;
+      extraParams.plan_id = pkg;
+      extraParams.package = pkg;
+    }
     const res = await performManagerRequest(
       server,
       actions,
-      {},
+      extraParams,
       'POST',
       { isWriteOperation: true },
     );
@@ -1595,7 +1618,14 @@ class WebSessionPanelAdapter implements PanelAdapter {
     };
   }
 
-  async createQuickTest(server: ServerRecord): Promise<PanelCallResult> {
+  async createQuickTest(
+    server: ServerRecord,
+    options?: { actionName?: string; packageId?: string },
+  ): Promise<PanelCallResult> {
+    if (options?.actionName?.trim() || String(server.url || '').includes('/manager-api')) {
+      const apiRes = await restAdapter.createQuickTest(server, options);
+      if (apiRes.ok) return apiRes;
+    }
     if (this.shouldUseLightweightHttpRpa(server)) {
       return createQuickTestViaHttp(server);
     }

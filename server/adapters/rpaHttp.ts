@@ -2480,16 +2480,53 @@ export function interpretWritePanelResponse(
     const dataSub =
       obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
         ? (obj.data as Record<string, unknown>)
-        : undefined;
+        : obj.user && typeof obj.user === 'object' && !Array.isArray(obj.user)
+          ? (obj.user as Record<string, unknown>)
+          : obj.cliente && typeof obj.cliente === 'object' && !Array.isArray(obj.cliente)
+            ? (obj.cliente as Record<string, unknown>)
+            : obj.account && typeof obj.account === 'object' && !Array.isArray(obj.account)
+              ? (obj.account as Record<string, unknown>)
+              : undefined;
+
+    const pickString = (...vals: unknown[]): string | undefined => {
+      for (const v of vals) {
+        if (typeof v === 'string' && v.trim()) return v.trim();
+        if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+      }
+      return undefined;
+    };
+
+    const extractedUser = pickString(
+      obj.username,
+      obj.usuario,
+      obj.login,
+      typeof obj.user === 'string' ? obj.user : undefined,
+      dataSub?.username,
+      dataSub?.usuario,
+      dataSub?.login,
+      typeof dataSub?.user === 'string' ? dataSub.user : undefined,
+    );
+    const extractedPass = pickString(
+      obj.password,
+      obj.senha,
+      obj.pass,
+      dataSub?.password,
+      dataSub?.senha,
+      dataSub?.pass,
+    );
+
     const rawExp =
       obj.new_exp_date ??
       obj.exp_date ??
       obj.expires_at ??
       obj.expiresAt ??
       obj.vencimento ??
+      obj.data_expiracao ??
       dataSub?.exp_date ??
       dataSub?.expires_at ??
-      dataSub?.expiresAt;
+      dataSub?.expiresAt ??
+      dataSub?.vencimento ??
+      dataSub?.data_expiracao;
     const newExpiresAt = rawExp ? parseFlexibleExpiry(rawExp) : undefined;
     const creditsRemaining = extractCreditsFromJson(obj);
 
@@ -2506,8 +2543,8 @@ export function interpretWritePanelResponse(
       obj.unblocked === true ||
       obj.deleted === true ||
       Boolean(newExpiresAt) ||
-      Boolean(obj.username && obj.password) ||
-      /sucesso|renovad|renewed|extended|bloquead|desbloquead|excluid|success/i.test(msgLower);
+      Boolean(extractedUser && extractedPass) ||
+      /sucesso|renovad|renewed|extended|bloquead|desbloquead|excluid|success|criado|gerado/i.test(msgLower);
 
     if (strictConfirm && !hasExplicitPositive) {
       return {
@@ -2528,8 +2565,8 @@ export function interpretWritePanelResponse(
       message: msgText || `Operação confirmada pelo painel (HTTP ${status}).`,
       newExpiresAt,
       creditsRemaining,
-      username: typeof obj.username === 'string' ? obj.username : typeof dataSub?.username === 'string' ? dataSub.username : undefined,
-      password: typeof obj.password === 'string' ? obj.password : typeof dataSub?.password === 'string' ? dataSub.password : undefined,
+      username: extractedUser,
+      password: extractedPass,
       isAuthError: false,
       isRateLimited: false,
       isActionUnknown: false,

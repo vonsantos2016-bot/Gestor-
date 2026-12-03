@@ -537,17 +537,32 @@ test('processWhatsappChatbotMessage enforces pre-collection silence, removes fre
     incomingText: '2',
   });
   assert.equal(accessRes.action, 'ACCESS_DATA');
+  assert.ok(accessRes.replyText?.includes('Seus Dados de Acesso!'));
   assert.ok(accessRes.replyText?.includes('carlos_tv'));
   assert.ok(accessRes.replyText?.includes('senha_bot_123'));
+  assert.ok(accessRes.replyText?.includes('Plano Ouro'));
+  assert.ok(accessRes.replyText?.includes('username=carlos_tv&password=senha_bot_123'));
+  assert.ok(!accessRes.replyText?.includes('{{usuario}}'));
+  assert.ok(!accessRes.replyText?.includes('{{senha}}'));
+  assert.ok(!accessRes.replyText?.includes('{{plano}}'));
 
-  // Opção 3 não gera mais teste automático; cai no menu sem opção de teste
+  // Opção 3 deve gerar teste grátis via adapter (sandbox) e bloquear na segunda tentativa
   const option3Res = await processWhatsappChatbotMessage({
     tenantId,
     remoteJid,
     incomingText: '3',
   });
-  assert.equal(option3Res.action, 'MENU');
-  assert.ok(!option3Res.replyText?.includes('Teste Grátis'));
+  assert.equal(option3Res.action, 'FREE_TRIAL');
+  assert.ok(option3Res.replyText?.includes('Acesso liberado com sucesso!'));
+  assert.ok(!option3Res.replyText?.includes('{{usuario}}'));
+
+  const option3BlockedRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '3',
+  });
+  assert.equal(option3BlockedRes.action, 'FREE_TRIAL');
+  assert.ok(option3BlockedRes.replyText?.includes('30 dias'));
 
   // Encerrar atendimento (opção 9) deve fechar sessão até novo ciclo de cobrança
   const closeRes = await processWhatsappChatbotMessage({

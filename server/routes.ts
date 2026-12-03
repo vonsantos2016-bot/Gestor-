@@ -3669,6 +3669,10 @@ export function createApiRouter(): express.Router {
         botOption1Renew: config.botOption1Renew || null,
         botOption2Data: config.botOption2Data || null,
         botOption3Trial: config.botOption3Trial || null,
+        botOption3TrialBlocked: config.botOption3TrialBlocked || null,
+        botTrialActionName: config.botTrialActionName || 'create_test',
+        botTrialPackageId: config.botTrialPackageId || '',
+        botTrialBlockDays: config.botTrialBlockDays ?? 30,
         botOption0Handoff: config.botOption0Handoff || null,
         botOption9Close: config.botOption9Close || null,
         botFallback: config.botFallback || null,
@@ -3741,6 +3745,21 @@ export function createApiRouter(): express.Router {
     if (req.body?.botOption1Renew !== undefined) config.botOption1Renew = parseBotTpl(req.body.botOption1Renew);
     if (req.body?.botOption2Data !== undefined) config.botOption2Data = parseBotTpl(req.body.botOption2Data);
     if (req.body?.botOption3Trial !== undefined) config.botOption3Trial = parseBotTpl(req.body.botOption3Trial);
+    if (req.body?.botOption3TrialBlocked !== undefined) {
+      config.botOption3TrialBlocked = parseBotTpl(req.body.botOption3TrialBlocked);
+    }
+    if (req.body?.botTrialActionName !== undefined) {
+      config.botTrialActionName = String(req.body.botTrialActionName || '').trim() || 'create_test';
+    }
+    if (req.body?.botTrialPackageId !== undefined) {
+      config.botTrialPackageId = String(req.body.botTrialPackageId || '').trim();
+    }
+    if (req.body?.botTrialBlockDays !== undefined) {
+      config.botTrialBlockDays = Math.max(
+        1,
+        Math.min(365, Number.parseInt(String(req.body.botTrialBlockDays), 10) || 30),
+      );
+    }
     if (req.body?.botOption0Handoff !== undefined) config.botOption0Handoff = parseBotTpl(req.body.botOption0Handoff);
     if (req.body?.botOption9Close !== undefined) config.botOption9Close = parseBotTpl(req.body.botOption9Close);
     if (req.body?.botFallback !== undefined) config.botFallback = parseBotTpl(req.body.botFallback);
@@ -3776,6 +3795,18 @@ export function createApiRouter(): express.Router {
         billingMessageTemplate: config.billingMessageTemplate,
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
         reminderDaysBefore: config.reminderDaysBefore,
+        antiBanLevel: config.antiBanLevel || 'REINFORCED',
+        botWelcomeMessage: config.botWelcomeMessage || null,
+        botOption1Renew: config.botOption1Renew || null,
+        botOption2Data: config.botOption2Data || null,
+        botOption3Trial: config.botOption3Trial || null,
+        botOption3TrialBlocked: config.botOption3TrialBlocked || null,
+        botTrialActionName: config.botTrialActionName || 'create_test',
+        botTrialPackageId: config.botTrialPackageId || '',
+        botTrialBlockDays: config.botTrialBlockDays ?? 30,
+        botOption0Handoff: config.botOption0Handoff || null,
+        botOption9Close: config.botOption9Close || null,
+        botFallback: config.botFallback || null,
         updatedAt: config.updatedAt,
         baileys: getBaileysSessionStatus(tenantId),
       },

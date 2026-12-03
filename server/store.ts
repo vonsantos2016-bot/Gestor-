@@ -457,7 +457,7 @@ export function createDiagnosticErrorScreenshotSvg(title: string, detail: string
 export const DEFAULT_RENEWAL_RECEIPT_TEMPLATE =
   'Pagamento confirmado! Olá {{nome}}, seu acesso ({{usuario}}) no plano {{plano}} foi renovado até {{vencimento}} (+{{dias}} dias).';
 
-const DEFAULT_ACCESS_DELIVERY_TEMPLATE = `✅ *Acesso liberado com sucesso!*
+export const DEFAULT_ACCESS_DELIVERY_TEMPLATE = `✅ *Acesso liberado com sucesso!*
 
 👤 *Usuário:* {{usuario}}
 🔑 *Senha:* {{senha}}
@@ -502,6 +502,55 @@ _Disponíveis para LG, Samsung e Roku_
 • XC/API (recomendado): http://ded30.com
 • XC/API (recomendado): http://ded34.com`;
 
+export const DEFAULT_OPTION2_DATA_TEMPLATE = `✅ *Seus Dados de Acesso!*
+
+👤 *Usuário:* {{usuario}}
+🔑 *Senha:* {{senha}}
+📦 *Plano:* {{plano}}
+📅 *Vencimento:* {{vencimento}}
+
+📺 *LISTA M3U*
+http://ded15.com/get.php?username={{usuario}}&password={{senha}}&type=m3u_plus&output=ts
+
+📡 *LISTA SSIPTV*
+https://{{servidor}}/ssiptv/get/{{usuario}}/{{senha}}/download_m3u/
+
+🗓️ *EPG (guia de programação)*
+http://ded15.com/xmltv.php?username={{usuario}}&password={{senha}}
+
+━━━━━━━━━━━━━━━
+📲 *APLICATIVOS PARA SMART TV*
+_Disponíveis para LG, Samsung e Roku_
+
+👉 *Rx Purple*
+🔑 Código: *41333871* 🎉
+👉 *Connect TV Player* _(somente em TVs Roku)_
+🔑 Código: *1*
+
+ℹ️ *Como acessar:*
+1. Abra o aplicativo e digite o *código*, o *usuário* e a *senha*.
+2. Selecione a lista para carregar o conteúdo.
+3. Depois de carregar, aperte o botão *Voltar* do controle para acessar os conteúdos.
+
+💡 *Dicas:*
+• Para deixar o aplicativo mais leve, desative em *Configurações* a opção que busca as capas no TMDB. O servidor já possui capas e descrições.
+
+━━━━━━━━━━━━━━━
+🤖 *APLICATIVOS ANDROID*
+• Leve 2 (novo): wtwp1.com/2.apk
+• XC Mult: wtwp1.com/xc31.apk
+
+🛒 *Loja de aplicativos:* pep208.com/ab
+
+🌐 *DNS*
+• 64.31.61.14 – Layout v4
+• 103.195.100.208 – Layout v1
+• XC/API (recomendado): http://ded30.com
+• XC/API (recomendado): http://ded34.com`;
+
+export const DEFAULT_TRIAL_BLOCKED_TEMPLATE =
+  'Você já solicitou um teste grátis nos últimos {{dias}} dias. Para continuar com acesso, escolha a opção 1 para Renovar ou 0 para falar com um atendente.';
+
 export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
   let existing = state.whatsappConfigs.find((w) => w.tenantId === tenantId);
   if (!existing) {
@@ -527,13 +576,20 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
         mediaType: 'text',
       },
       botOption2Data: {
-        text: DEFAULT_ACCESS_DELIVERY_TEMPLATE,
+        text: DEFAULT_OPTION2_DATA_TEMPLATE,
         mediaType: 'text',
       },
       botOption3Trial: {
         text: DEFAULT_ACCESS_DELIVERY_TEMPLATE,
         mediaType: 'text',
       },
+      botOption3TrialBlocked: {
+        text: DEFAULT_TRIAL_BLOCKED_TEMPLATE,
+        mediaType: 'text',
+      },
+      botTrialActionName: 'create_test',
+      botTrialPackageId: '',
+      botTrialBlockDays: 30,
       botOption0Handoff: {
         text: 'Atendimento humano solicitado! As respostas automáticas foram pausadas por 4 horas e um operador já foi notificado.',
         mediaType: 'text',
@@ -558,11 +614,28 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
     if (existing.autoCollectionEnabled === undefined) {
       existing.autoCollectionEnabled = true;
     }
-    if (!existing.botOption2Data || existing.botOption2Data.text.includes('Seus Dados de Acesso')) {
-      existing.botOption2Data = { text: DEFAULT_ACCESS_DELIVERY_TEMPLATE, mediaType: 'text' };
+    if (
+      !existing.botOption2Data ||
+      existing.botOption2Data.text.includes('Seus Dados de Acesso ({{nome}}):') ||
+      (existing.botOption2Data.text.startsWith('✅ *Acesso liberado com sucesso!*') &&
+        !existing.botOption2Data.text.includes('📦 *Plano:*'))
+    ) {
+      existing.botOption2Data = { text: DEFAULT_OPTION2_DATA_TEMPLATE, mediaType: 'text' };
     }
     if (!existing.botOption3Trial || existing.botOption3Trial.text.includes('Teste Grátis gerado')) {
       existing.botOption3Trial = { text: DEFAULT_ACCESS_DELIVERY_TEMPLATE, mediaType: 'text' };
+    }
+    if (existing.botOption3TrialBlocked === undefined) {
+      existing.botOption3TrialBlocked = { text: DEFAULT_TRIAL_BLOCKED_TEMPLATE, mediaType: 'text' };
+    }
+    if (existing.botTrialActionName === undefined) {
+      existing.botTrialActionName = 'create_test';
+    }
+    if (existing.botTrialPackageId === undefined) {
+      existing.botTrialPackageId = '';
+    }
+    if (existing.botTrialBlockDays === undefined) {
+      existing.botTrialBlockDays = 30;
     }
   }
   return existing;

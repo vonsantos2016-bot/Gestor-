@@ -107,6 +107,10 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [botOption1Renew, setBotOption1Renew] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botOption2Data, setBotOption2Data] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botOption3Trial, setBotOption3Trial] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botOption3TrialBlocked, setBotOption3TrialBlocked] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botTrialActionName, setBotTrialActionName] = useState('create_test');
+  const [botTrialPackageId, setBotTrialPackageId] = useState('');
+  const [botTrialBlockDays, setBotTrialBlockDays] = useState(30);
   const [botOption0Handoff, setBotOption0Handoff] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botOption9Close, setBotOption9Close] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botFallback, setBotFallback] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
@@ -218,6 +222,16 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         if (c.botOption1Renew) setBotOption1Renew(c.botOption1Renew);
         if (c.botOption2Data) setBotOption2Data(c.botOption2Data);
         if (c.botOption3Trial) setBotOption3Trial(c.botOption3Trial);
+        if (c.botOption3TrialBlocked) setBotOption3TrialBlocked(c.botOption3TrialBlocked);
+        if (typeof c.botTrialActionName === 'string' && c.botTrialActionName.trim()) {
+          setBotTrialActionName(c.botTrialActionName);
+        }
+        if (typeof c.botTrialPackageId === 'string') {
+          setBotTrialPackageId(c.botTrialPackageId);
+        }
+        if (typeof c.botTrialBlockDays === 'number' && c.botTrialBlockDays >= 1) {
+          setBotTrialBlockDays(c.botTrialBlockDays);
+        }
         if (c.botOption0Handoff) setBotOption0Handoff(c.botOption0Handoff);
         if (c.botOption9Close) setBotOption9Close(c.botOption9Close);
         if (c.botFallback) setBotFallback(c.botFallback);
@@ -342,8 +356,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     }
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const saveWhatsappSettings = async () => {
     setSaving(true);
     try {
       const res = await api.updateWhatsappConfig({
@@ -358,6 +371,10 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         botOption1Renew,
         botOption2Data,
         botOption3Trial,
+        botOption3TrialBlocked,
+        botTrialActionName: botTrialActionName.trim() || 'create_test',
+        botTrialPackageId: botTrialPackageId.trim(),
+        botTrialBlockDays: Math.max(1, Number(botTrialBlockDays) || 30),
         botOption0Handoff,
         botOption9Close,
         botFallback,
@@ -371,6 +388,11 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await saveWhatsappSettings();
   };
 
   const handleRunCollectionSequence = async () => {
@@ -787,7 +809,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                 Ativo automaticamente assim que seu WhatsApp estiver conectado — sem precisar de
                 webhook externo. Opções disponíveis para seus clientes: <strong>1</strong>{' '}
                 Renovar/PIX, <strong>2</strong> Meus Dados de Acesso, <strong>3</strong> Teste
-                Grátis (1 por número a cada 30 dias), <strong>0</strong> Falar com Atendente (pausa
+                Grátis (1 por número a cada {botTrialBlockDays} dias), <strong>0</strong> Falar com Atendente (pausa
                 o bot por 4h).
               </p>
             </div>
@@ -915,10 +937,16 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               setBotOption2Data,
             )}
             {renderBotEditor(
-              'Opção 3 — Teste Grátis',
-              'Mensagem de entrega do teste grátis (ou aviso de uso nos últimos 30 dias).',
+              'Opção 3 — Teste Grátis (Entrega)',
+              'Mensagem enviada após criar o teste na manager-api com usuário, senha, plano e vencimento.',
               botOption3Trial,
               setBotOption3Trial,
+            )}
+            {renderBotEditor(
+              'Opção 3 — Aviso de Teste Já Utilizado (Trava Anti-Abuso)',
+              `Enviada se o número já solicitou teste grátis nos últimos ${botTrialBlockDays} dias.`,
+              botOption3TrialBlocked,
+              setBotOption3TrialBlocked,
             )}
             {renderBotEditor(
               'Opção 0 — Falar com Atendente',
@@ -940,6 +968,70 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                 setBotFallback,
               )}
             </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+            <div>
+              <h4 className="font-semibold text-xs text-slate-900">
+                Configuração da Opção 3 — Teste Grátis (Integração manager-api)
+              </h4>
+              <p className="text-[11px] text-slate-500">
+                Usa automaticamente a URL e a Chave do painel/pessoal já configuradas no servidor do cliente (ou primeiro servidor online) para gerar o teste via <code className="font-mono text-slate-700">/manager-api</code>.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Parâmetro <code className="font-mono">action</code> de teste
+                </label>
+                <input
+                  type="text"
+                  value={botTrialActionName}
+                  onChange={(e) => setBotTrialActionName(e.target.value)}
+                  placeholder="create_test"
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  ID do Pacote / Plano de Teste (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={botTrialPackageId}
+                  onChange={(e) => setBotTrialPackageId(e.target.value)}
+                  placeholder="Ex: 1 (deixe vazio se padrão)"
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Dias de bloqueio por número
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={botTrialBlockDays}
+                  onChange={(e) =>
+                    setBotTrialBlockDays(Math.max(1, Number.parseInt(e.target.value, 10) || 30))
+                  }
+                  className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-2 flex justify-end">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void saveWhatsappSettings()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {saving ? 'Salvando...' : 'Salvar Falas e Teste do Chatbot'}
+            </button>
           </div>
         </div>
       </section>

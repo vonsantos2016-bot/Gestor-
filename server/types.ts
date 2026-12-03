@@ -269,6 +269,10 @@ export interface WhatsappConfig {
   botOption1Renew?: BotMessageTemplate;
   botOption2Data?: BotMessageTemplate;
   botOption3Trial?: BotMessageTemplate;
+  botOption3TrialBlocked?: BotMessageTemplate;
+  botTrialActionName?: string;
+  botTrialPackageId?: string;
+  botTrialBlockDays?: number;
   botOption0Handoff?: BotMessageTemplate;
   botOption9Close?: BotMessageTemplate;
   botFallback?: BotMessageTemplate;

@@ -443,6 +443,10 @@ export const api = {
     botOption1Renew?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botOption2Data?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botOption3Trial?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    botOption3TrialBlocked?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    botTrialActionName?: string;
+    botTrialPackageId?: string;
+    botTrialBlockDays?: number;
     botOption0Handoff?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botOption9Close?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botFallback?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };

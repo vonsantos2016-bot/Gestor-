@@ -457,6 +457,51 @@ export function createDiagnosticErrorScreenshotSvg(title: string, detail: string
 export const DEFAULT_RENEWAL_RECEIPT_TEMPLATE =
   'Pagamento confirmado! Olá {{nome}}, seu acesso ({{usuario}}) no plano {{plano}} foi renovado até {{vencimento}} (+{{dias}} dias).';
 
+const DEFAULT_ACCESS_DELIVERY_TEMPLATE = `✅ *Acesso liberado com sucesso!*
+
+👤 *Usuário:* {{usuario}}
+🔑 *Senha:* {{senha}}
+📅 *Vencimento:* {{vencimento}}
+
+📺 *LISTA M3U*
+http://ded15.com/get.php?username={{usuario}}&password={{senha}}&type=m3u_plus&output=ts
+
+📡 *LISTA SSIPTV*
+https://{{servidor}}/ssiptv/get/{{usuario}}/{{senha}}/download_m3u/
+
+🗓️ *EPG (guia de programação)*
+http://ded15.com/xmltv.php?username={{usuario}}&password={{senha}}
+
+━━━━━━━━━━━━━━━
+📲 *APLICATIVOS PARA SMART TV*
+_Disponíveis para LG, Samsung e Roku_
+
+👉 *Rx Purple*
+🔑 Código: *41333871* 🎉
+👉 *Connect TV Player* _(somente em TVs Roku)_
+🔑 Código: *1*
+
+ℹ️ *Como acessar:*
+1. Abra o aplicativo e digite o *código*, o *usuário* e a *senha*.
+2. Selecione a lista para carregar o conteúdo.
+3. Depois de carregar, aperte o botão *Voltar* do controle para acessar os conteúdos.
+
+💡 *Dicas:*
+• Para deixar o aplicativo mais leve, desative em *Configurações* a opção que busca as capas no TMDB. O servidor já possui capas e descrições.
+
+━━━━━━━━━━━━━━━
+🤖 *APLICATIVOS ANDROID*
+• Leve 2 (novo): wtwp1.com/2.apk
+• XC Mult: wtwp1.com/xc31.apk
+
+🛒 *Loja de aplicativos:* pep208.com/ab
+
+🌐 *DNS*
+• 64.31.61.14 – Layout v4
+• 103.195.100.208 – Layout v1
+• XC/API (recomendado): http://ded30.com
+• XC/API (recomendado): http://ded34.com`;
+
 export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
   let existing = state.whatsappConfigs.find((w) => w.tenantId === tenantId);
   if (!existing) {
@@ -474,7 +519,7 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
       reminderDaysBefore: 3,
       antiBanLevel: 'REINFORCED',
       botWelcomeMessage: {
-        text: 'Olá {{{nome}}|Cliente}! Bem-vindo ao autoatendimento.\n\nResponda com o número da opção desejada:\n\n1 — Renovar Assinatura / Gerar PIX\n2 — Meus Dados de Acesso\n0 — Falar com Atendente\n9 — Encerrar Atendimento',
+        text: 'Olá {{{nome}}|Cliente}! Bem-vindo ao autoatendimento.\n\nResponda com o número da opção desejada:\n\n1 — Renovar Assinatura / Gerar PIX\n2 — Meus Dados de Acesso\n3 — Teste Grátis\n0 — Falar com Atendente\n9 — Encerrar Atendimento',
         mediaType: 'text',
       },
       botOption1Renew: {
@@ -482,11 +527,11 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
         mediaType: 'text',
       },
       botOption2Data: {
-        text: 'Seus Dados de Acesso ({{nome}}):\nServidor: {{servidor}}\nUsuário: {{usuario}}\nSenha: {{senha}}\nPlano: {{plano}}\nVencimento: {{vencimento}}',
+        text: DEFAULT_ACCESS_DELIVERY_TEMPLATE,
         mediaType: 'text',
       },
       botOption3Trial: {
-        text: 'Teste Grátis gerado com sucesso!',
+        text: DEFAULT_ACCESS_DELIVERY_TEMPLATE,
         mediaType: 'text',
       },
       botOption0Handoff: {
@@ -512,6 +557,12 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
     }
     if (existing.autoCollectionEnabled === undefined) {
       existing.autoCollectionEnabled = true;
+    }
+    if (!existing.botOption2Data || existing.botOption2Data.text.includes('Seus Dados de Acesso')) {
+      existing.botOption2Data = { text: DEFAULT_ACCESS_DELIVERY_TEMPLATE, mediaType: 'text' };
+    }
+    if (!existing.botOption3Trial || existing.botOption3Trial.text.includes('Teste Grátis gerado')) {
+      existing.botOption3Trial = { text: DEFAULT_ACCESS_DELIVERY_TEMPLATE, mediaType: 'text' };
     }
   }
   return existing;

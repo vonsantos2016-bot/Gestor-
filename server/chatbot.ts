@@ -194,11 +194,18 @@ function getBrtDateKey(nowMs = Date.now()): string {
   }).format(new Date(nowMs));
 }
 
+export function extractJidPhoneDigits(jid?: string | null): string {
+  if (!jid) return '';
+  return String(jid).split('@')[0].split(':')[0].replace(/\D/g, '');
+}
+
 export function resolveEffectiveAiConfig(
   tenantId: string,
   connectedPhoneNumber?: string | null,
+  sockUserId?: string | null,
 ): WhatsappConfig | null {
   const db = getDb();
+  const effectiveConnected = connectedPhoneNumber || extractJidPhoneDigits(sockUserId) || null;
   const ownWpp = ensureTenantWhatsappConfig(tenantId);
   if (ownWpp.botAiEnabled) {
     const targetTenantId = (ownWpp.botAiPrimarySessionTenantId || '').trim();
@@ -207,7 +214,7 @@ export function resolveEffectiveAiConfig(
       !targetTenantId ||
       targetTenantId === 'CURRENT' ||
       targetTenantId === tenantId ||
-      (connectedPhoneNumber && targetPhone && whatsappNumbersMatch(connectedPhoneNumber, targetPhone))
+      (effectiveConnected && targetPhone && whatsappNumbersMatch(effectiveConnected, targetPhone))
     ) {
       return ownWpp;
     }
@@ -220,7 +227,7 @@ export function resolveEffectiveAiConfig(
     if (targetTenantId && targetTenantId === tenantId) {
       return cfg;
     }
-    if (connectedPhoneNumber && targetPhone && whatsappNumbersMatch(connectedPhoneNumber, targetPhone)) {
+    if (effectiveConnected && targetPhone && whatsappNumbersMatch(effectiveConnected, targetPhone)) {
       return cfg;
     }
   }
@@ -243,21 +250,48 @@ export function isChatInAiSupportMode(tenantId: string, remoteJid: string): bool
   return true;
 }
 
-function isSenderAdminOwner(
-  aiConfig: WhatsappConfig,
-  senderNormalized: string,
-  connectedPhoneNumber?: string | null,
-  isFromMeSelfChat?: boolean,
-): boolean {
-  if (isFromMeSelfChat) return true;
-  if (connectedPhoneNumber && whatsappNumbersMatch(senderNormalized, connectedPhoneNumber)) {
-    return true;
+function isSenderAdminOwner(params: {
+  aiConfig: WhatsappConfig;
+  senderNormalized: string;
+  remoteJid?: string;
+  participant?: string | null;
+  connectedPhoneNumber?: string | null;
+  sockUserId?: string | null;
+  fromMe?: boolean;
+  isFromMeSelfChat?: boolean;
+}): boolean {
+  if (params.fromMe || params.isFromMeSelfChat) return true;
+
+  const db = getDb();
+  const senderCandidates = [
+    params.senderNormalized,
+    extractJidPhoneDigits(params.remoteJid),
+    extractJidPhoneDigits(params.participant),
+  ].filter(Boolean);
+
+  const ownerCandidates: string[] = [];
+  if (params.connectedPhoneNumber) {
+    ownerCandidates.push(extractJidPhoneDigits(params.connectedPhoneNumber));
   }
-  const extraAdmins = String(aiConfig.botAiAdminNumbers || '')
+  const sockUserDigits = extractJidPhoneDigits(params.sockUserId);
+  if (sockUserDigits) {
+    ownerCandidates.push(sockUserDigits);
+  }
+  if (params.aiConfig.botAiPrimaryPhoneNumber) {
+    ownerCandidates.push(extractJidPhoneDigits(params.aiConfig.botAiPrimaryPhoneNumber));
+  }
+  if (db.platformSupport?.supportWhatsapp) {
+    ownerCandidates.push(extractJidPhoneDigits(db.platformSupport.supportWhatsapp));
+  }
+  const extraAdmins = String(params.aiConfig.botAiAdminNumbers || '')
     .split(/[,;\n\r\s]+/)
-    .map((s) => s.trim())
+    .map((s) => extractJidPhoneDigits(s))
     .filter(Boolean);
-  return extraAdmins.some((num) => whatsappNumbersMatch(num, senderNormalized));
+  ownerCandidates.push(...extraAdmins);
+
+  return senderCandidates.some((sender) =>
+    ownerCandidates.some((owner) => whatsappNumbersMatch(sender, owner)),
+  );
 }
 
 function isTenantActiveAndUpToDate(tenant: Tenant, nowMs: number): boolean {
@@ -292,16 +326,42 @@ function incrementTenantDailyAiCount(tenantId: string, dateKey: string, nowIso: 
 function checkAiSupportAccess(params: {
   aiConfig: WhatsappConfig;
   senderNormalized: string;
+  remoteJid?: string;
+  participant?: string | null;
   customerName?: string;
   connectedPhoneNumber?: string | null;
+  sockUserId?: string | null;
+  fromMe?: boolean;
   isFromMeSelfChat?: boolean;
   nowMs: number;
 }):
   | { allowed: true; isAdminOwner: boolean; matchedTenant: Tenant | null; remainingDaily: number | null }
   | { allowed: false; reason: 'NOT_AUTHORIZED' | 'QUOTA_EXCEEDED'; replyText: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string } {
-  const { aiConfig, senderNormalized, customerName, connectedPhoneNumber, isFromMeSelfChat, nowMs } = params;
+  const {
+    aiConfig,
+    senderNormalized,
+    remoteJid,
+    participant,
+    customerName,
+    connectedPhoneNumber,
+    sockUserId,
+    fromMe,
+    isFromMeSelfChat,
+    nowMs,
+  } = params;
 
-  if (isSenderAdminOwner(aiConfig, senderNormalized, connectedPhoneNumber, isFromMeSelfChat)) {
+  if (
+    isSenderAdminOwner({
+      aiConfig,
+      senderNormalized,
+      remoteJid,
+      participant,
+      connectedPhoneNumber,
+      sockUserId,
+      fromMe,
+      isFromMeSelfChat,
+    })
+  ) {
     return { allowed: true, isAdminOwner: true, matchedTenant: null, remainingDaily: null };
   }
 
@@ -366,6 +426,9 @@ export interface ChatbotProcessParams {
   incomingText: string;
   baseHostUrl?: string;
   connectedPhoneNumber?: string | null;
+  sockUserId?: string | null;
+  participant?: string | null;
+  fromMe?: boolean;
   isFromMeSelfChat?: boolean;
   imageBuffer?: Buffer;
   imageMimeType?: string;
@@ -407,7 +470,8 @@ export async function processWhatsappChatbotMessage(
     return { ignored: true, reason: 'Mensagem sem conteúdo textual.' };
   }
 
-  const rawDigits = remoteJid.split('@')[0].split(':')[0].replace(/\D/g, '');
+  const rawDigits =
+    extractJidPhoneDigits(remoteJid) || extractJidPhoneDigits(params.participant);
   const whatsappNormalized = normalizeBrWhatsapp(rawDigits);
   if (!whatsappNormalized) {
     return { ignored: true, reason: 'Telefone não reconhecido.' };
@@ -437,7 +501,11 @@ export async function processWhatsappChatbotMessage(
   }
   botSession.lastInteractionAt = nowIso;
 
-  const effectiveAiConfig = resolveEffectiveAiConfig(tenantId, params.connectedPhoneNumber);
+  const effectiveAiConfig = resolveEffectiveAiConfig(
+    tenantId,
+    params.connectedPhoneNumber,
+    params.sockUserId,
+  );
   const isAiOption5Enabled = Boolean(effectiveAiConfig);
   if (!isAiOption5Enabled && botSession.aiSupportMode) {
     botSession.aiSupportMode = false;
@@ -482,12 +550,16 @@ export async function processWhatsappChatbotMessage(
     : [];
 
   const isAdminOwner = effectiveAiConfig
-    ? isSenderAdminOwner(
-        effectiveAiConfig,
-        whatsappNormalized,
-        params.connectedPhoneNumber,
-        params.isFromMeSelfChat,
-      )
+    ? isSenderAdminOwner({
+        aiConfig: effectiveAiConfig,
+        senderNormalized: whatsappNormalized,
+        remoteJid,
+        participant: params.participant,
+        connectedPhoneNumber: params.connectedPhoneNumber,
+        sockUserId: params.sockUserId,
+        fromMe: params.fromMe,
+        isFromMeSelfChat: params.isFromMeSelfChat,
+      })
     : false;
 
   const triggerRule = wpp.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH';
@@ -501,7 +573,7 @@ export async function processWhatsappChatbotMessage(
   const isExactMatchTrigger =
     isGreetingOrMenuKeyword || isKnownMenuCommand || isOption5Trigger;
 
-  if (!params.isFromMeSelfChat && !isInActiveAiMode) {
+  if (!params.isFromMeSelfChat && !params.fromMe && !isInActiveAiMode) {
     if (triggerRule === 'AFTER_COLLECTION_ONLY') {
       const allowedByAi = isAiOption5Enabled && (isOption5Trigger || isAdminOwner);
       if (!hasActiveCollection && !allowedByAi) {
@@ -611,8 +683,12 @@ export async function processWhatsappChatbotMessage(
       const access = checkAiSupportAccess({
         aiConfig: effectiveAiConfig,
         senderNormalized: whatsappNormalized,
+        remoteJid,
+        participant: params.participant,
         customerName: displayName,
         connectedPhoneNumber: params.connectedPhoneNumber,
+        sockUserId: params.sockUserId,
+        fromMe: params.fromMe,
         isFromMeSelfChat: params.isFromMeSelfChat,
         nowMs,
       });
@@ -662,8 +738,12 @@ export async function processWhatsappChatbotMessage(
     const access = checkAiSupportAccess({
       aiConfig: effectiveAiConfig,
       senderNormalized: whatsappNormalized,
+      remoteJid,
+      participant: params.participant,
       customerName: displayName,
       connectedPhoneNumber: params.connectedPhoneNumber,
+      sockUserId: params.sockUserId,
+      fromMe: params.fromMe,
       isFromMeSelfChat: params.isFromMeSelfChat,
       nowMs,
     });

@@ -12,6 +12,7 @@ import makeWASocket, {
 import pino from 'pino';
 import QRCode from 'qrcode';
 import {
+  extractJidPhoneDigits,
   isChatInAiSupportMode,
   logChatbotInteraction,
   processWhatsappChatbotMessage,
@@ -563,13 +564,23 @@ export async function connectBaileysSession(
         }
 
         const ownLidBase = String(sock.user?.lid || '').split('@')[0].split(':')[0];
+        const sockUserDigits = extractJidPhoneDigits(sock.user?.id);
+        const connectedOwnerPhone = rt.phoneNumber || sockUserDigits || null;
         const replyJidBase = replyJid.split('@')[0].split(':')[0];
-        const phoneSourceDigits = phoneSourceJid.split('@')[0].split(':')[0].replace(/\D/g, '');
+        const phoneSourceDigits = extractJidPhoneDigits(phoneSourceJid);
+        const participantJid =
+          msg.key.participant ||
+          (msg.key as { participantAlt?: string }).participantAlt ||
+          null;
+        const participantDigits = extractJidPhoneDigits(participantJid);
         const isFromMeSelfChat = Boolean(
           msg.key.fromMe &&
-            ((rt.phoneNumber &&
+            ((connectedOwnerPhone &&
               phoneSourceDigits &&
-              whatsappNumbersMatch(phoneSourceDigits, rt.phoneNumber)) ||
+              whatsappNumbersMatch(phoneSourceDigits, connectedOwnerPhone)) ||
+              (connectedOwnerPhone &&
+                participantDigits &&
+                whatsappNumbersMatch(participantDigits, connectedOwnerPhone)) ||
               (ownLidBase && replyJid.endsWith('@lid') && replyJidBase === ownLidBase)),
         );
 
@@ -578,8 +589,8 @@ export async function connectBaileysSession(
         }
 
         const effectiveRemoteJid =
-          isFromMeSelfChat && !phoneSourceJid.includes('@s.whatsapp.net') && rt.phoneNumber
-            ? `${rt.phoneNumber}@s.whatsapp.net`
+          isFromMeSelfChat && !phoneSourceJid.includes('@s.whatsapp.net') && connectedOwnerPhone
+            ? `${connectedOwnerPhone}@s.whatsapp.net`
             : phoneSourceJid;
 
         const m = msg.message;
@@ -592,7 +603,9 @@ export async function connectBaileysSession(
           m?.listResponseMessage?.title ||
           '';
 
-        const aiActiveOnSession = Boolean(resolveEffectiveAiConfig(tenantId, rt.phoneNumber));
+        const aiActiveOnSession = Boolean(
+          resolveEffectiveAiConfig(tenantId, connectedOwnerPhone, sock.user?.id),
+        );
         const chatInAiMode = aiActiveOnSession && isChatInAiSupportMode(tenantId, effectiveRemoteJid);
         const hasImage = Boolean(m?.imageMessage);
 
@@ -639,7 +652,10 @@ export async function connectBaileysSession(
               remoteJid: effectiveRemoteJid,
               pushName: msg.pushName || undefined,
               incomingText,
-              connectedPhoneNumber: rt.phoneNumber,
+              connectedPhoneNumber: connectedOwnerPhone,
+              sockUserId: sock.user?.id || null,
+              participant: participantJid,
+              fromMe: Boolean(msg.key.fromMe),
               isFromMeSelfChat,
               imageBuffer,
               imageMimeType,

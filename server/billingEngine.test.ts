@@ -1186,6 +1186,103 @@ test('chatbot menu preserves full options and annexes Option 5, while AI mode pr
   assert.ok(exitRes.replyText?.endsWith('5 ✨ Ajuda para Integrar Painel / Gateway'));
 });
 
+test('Option 5 recognizes Admin/Owner via fromMe, sock.user.id device suffix + 9th digit, and Super Admin WhatsApp while blocking unauthorized clients', async (t) => {
+  const db = getDb();
+  const tenantId = newId('tnt_adm');
+  const now = new Date().toISOString();
+  const prevSupportWhatsapp = db.platformSupport?.supportWhatsapp || '';
 
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((item) => item.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((item) => item.tenantId !== tenantId);
+    if (db.platformSupport) {
+      db.platformSupport.supportWhatsapp = prevSupportWhatsapp;
+    }
+  });
 
+  db.tenants.push({
+    id: tenantId,
+    name: 'Admin Recognition Tenant',
+    slug: `adm-rec-${Date.now()}`,
+    planType: 'ENTERPRISE',
+    maxServers: 10,
+    maxClients: 500,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: now,
+  });
 
+  const cfg = ensureTenantWhatsappConfig(tenantId);
+  cfg.active = true;
+  cfg.botAiEnabled = true;
+  cfg.botAiAdminNumbers = '';
+  if (!db.platformSupport) {
+    db.platformSupport = {
+      supportWhatsapp: '5511977776666',
+      gatewayTutorialUrl: '',
+      panelTutorialUrl: '',
+      updatedAt: now,
+    };
+  } else {
+    db.platformSupport.supportWhatsapp = '5511977776666';
+  }
+
+  // 1. Unauthorized external client stays blocked
+  const clientDenied = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5511912345678@s.whatsapp.net',
+    pushName: 'Cliente Comum',
+    incomingText: '5',
+    sockUserId: '5571999999999:14@s.whatsapp.net',
+  });
+  assert.equal(clientDenied.action, 'AI_SUPPORT_DENIED');
+
+  // 2. msg.key.fromMe === true automatically recognizes Owner and activates Option 5
+  const fromMeRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5571988881111@s.whatsapp.net',
+    incomingText: '5',
+    fromMe: true,
+    sockUserId: '5571999999999:14@s.whatsapp.net',
+  });
+  assert.equal(fromMeRes.action, 'AI_SUPPORT_START');
+  assert.equal(fromMeRes.replyText, 'Em que posso te ajudar hoje?');
+
+  // 3. remoteJid without 9th digit & with :device suffix matches sock.user.id with 9th digit & :14 suffix
+  const sockMatchRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '557199999999:3@s.whatsapp.net',
+    incomingText: '5',
+    sockUserId: '5571999999999:14@s.whatsapp.net',
+  });
+  assert.equal(sockMatchRes.action, 'AI_SUPPORT_START');
+  assert.equal(sockMatchRes.replyText, 'Em que posso te ajudar hoje?');
+
+  // 4. Exiting AI mode and re-entering via participant matching sock.user.id also grants Owner access
+  await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '557199999999:3@s.whatsapp.net',
+    incomingText: 'sair',
+    sockUserId: '5571999999999:14@s.whatsapp.net',
+  });
+  const participantMatchRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '557199999999@s.whatsapp.net',
+    participant: '557199999999:22@s.whatsapp.net',
+    incomingText: '5',
+    sockUserId: '5571999999999:14@s.whatsapp.net',
+  });
+  assert.equal(participantMatchRes.action, 'AI_SUPPORT_START');
+  assert.equal(participantMatchRes.replyText, 'Em que posso te ajudar hoje?');
+
+  // 5. Super Admin WhatsApp (without 9th digit variation) grants Owner access
+  const superAdminRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '551177776666@s.whatsapp.net',
+    incomingText: '5',
+    sockUserId: '5571999999999:14@s.whatsapp.net',
+  });
+  assert.equal(superAdminRes.action, 'AI_SUPPORT_START');
+  assert.equal(superAdminRes.replyText, 'Em que posso te ajudar hoje?');
+});

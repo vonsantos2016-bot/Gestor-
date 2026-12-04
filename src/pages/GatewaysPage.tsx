@@ -4,7 +4,6 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  Download,
   Edit3,
   Plus,
   QrCode,
@@ -173,30 +172,7 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
     }
   };
 
-  const handleDownloadAuditReport = async () => {
-    try {
-      const resp = await fetch('/relatorio-auditoria-pix.md');
-      if (!resp.ok) {
-        throw new Error('Relatório não encontrado no servidor.');
-      }
-      const markdownText = await resp.text();
-      const blob = new Blob([markdownText], { type: 'text/markdown;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = 'relatorio-auditoria-pix.md';
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(url);
-      onNotify('success', 'Relatório relatorio-auditoria-pix.md baixado!');
-    } catch (err) {
-      onNotify(
-        'error',
-        err instanceof Error ? err.message : 'Falha ao baixar o relatório de auditoria.',
-      );
-    }
-  };
+
 
   const openCreate = () => {
     const firstAvailable = availableToCreate[0] || supportedProviders[0];
@@ -373,14 +349,6 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => void handleDownloadAuditReport()}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Download className="w-4 h-4" />
-            Baixar Relatório (.md)
-          </button>
           {gateways.length < 8 && (
             <button
               type="button"

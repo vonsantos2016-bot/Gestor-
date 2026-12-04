@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronRight,
   CreditCard,
-  Download,
   FileText,
   Info,
   Layers,
@@ -287,13 +286,6 @@ export function Layout({
 
       {/* Footer Actions */}
       <div className="p-4 border-t border-slate-800 space-y-2">
-        <a
-          href="/download-project"
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-sky-300 bg-slate-900 border border-slate-800 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-        >
-          <Download className="w-3.5 h-3.5 shrink-0" />
-          Baixar Projeto (.zip)
-        </a>
         <button
           type="button"
           onClick={onLogout}

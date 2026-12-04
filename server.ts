@@ -33,36 +33,6 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
-  app.get('/download-project', (_req, res) => {
-    const zipPath = path.resolve(process.cwd(), 'PainelSync-Project-Source.zip');
-    const tgzPath = path.resolve(process.cwd(), 'PainelSync-Project-Source.tar.gz');
-    if (fs.existsSync(tgzPath)) {
-      res.download(tgzPath, 'PainelSync-Project-Source.tar.gz');
-    } else if (fs.existsSync(zipPath)) {
-      res.download(zipPath, 'PainelSync-Project-Source.zip');
-    } else {
-      res.status(404).send('Arquivo do projeto não encontrado.');
-    }
-  });
-
-  app.get('/download-baileys-update', (_req, res) => {
-    const patchZipPath = path.resolve(process.cwd(), 'PainelSync-Baileys-Update.zip');
-    if (fs.existsSync(patchZipPath)) {
-      res.download(patchZipPath, 'PainelSync-Baileys-Update.zip');
-    } else {
-      res.status(404).send('Pacote de atualização do Baileys não encontrado.');
-    }
-  });
-
-  app.get('/download-audit-report', (_req, res) => {
-    const reportPath = path.resolve(process.cwd(), 'public', 'relatorio-auditoria-pix.md');
-    if (fs.existsSync(reportPath)) {
-      res.download(reportPath, 'relatorio-auditoria-pix.md');
-    } else {
-      res.status(404).send('Relatório de auditoria não encontrado.');
-    }
-  });
-
   app.use('/api', createApiRouter());
 
   const isProd = process.env.NODE_ENV === 'production';

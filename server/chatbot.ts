@@ -21,7 +21,7 @@ import {
   persistStore,
 } from './store.ts';
 import { getPaymentGatewayStrategy } from './strategies/PaymentGatewayStrategy.ts';
-import type { CustomerRecord, OperatorNotification, PixCharge, ServerRecord, Tenant, WhatsappConfig } from './types.ts';
+import type { Customer, OperatorNotification, PixCharge, ServerRecord, Tenant, WhatsappConfig } from './types.ts';
 import { buildPublicPayUrl, formatBrl } from './whatsapp.ts';
 
 function formatBotTemplate(
@@ -44,7 +44,7 @@ function formatBotTemplate(
 
 export function buildOption2AccessDataMessage(params: {
   wpp: WhatsappConfig;
-  customer: Pick<CustomerRecord, 'name' | 'username' | 'passwordEnc' | 'expiresAt'>;
+  customer: Pick<Customer, 'name' | 'username' | 'passwordEnc' | 'expiresAt'>;
   planName?: string | null;
   serverName?: string | null;
 }): { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string } {

@@ -1447,6 +1447,7 @@ test('Reenviar Acesso (POST /api/customers/:id/send-whatsapp) usa exatamente o m
     name: 'Plano VIP 30D',
     durationDays: 30,
     priceCents: 3500,
+    externalPlanId: 'PKG_VIP',
     createdAt: now,
     updatedAt: now,
   });

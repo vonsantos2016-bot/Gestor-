@@ -675,7 +675,7 @@ test('MercadoPagoStrategy em produção envia Bearer APP_USR sem x-test-scope, b
     'comprador@gmail.com',
   );
 
-  // 2. Reject TEST- sandbox credentials in production mode
+  // 2. Reject TEST- sandbox credentials, Public Key UUIDs, and non-APP_USR- tokens in production mode
   const testTokenGw = buildGateway({
     provider: 'MERCADO_PAGO',
     sandbox: false,
@@ -692,9 +692,53 @@ test('MercadoPagoStrategy em produção envia Bearer APP_USR sem x-test-scope, b
     /Credencial de teste/,
   );
 
-  // 3. Verify live POST /v1/payments has no x-test-scope, uses APP_USR token, and avoids self-payment email
+  const publicKeyGw = buildGateway({
+    provider: 'MERCADO_PAGO',
+    sandbox: false,
+    apiKeyEnc: encryptSecret('APP_USR-11223344-5566-7788-99aa-bbccddeeff00'),
+  });
+  await assert.rejects(
+    () =>
+      strategy.gerarCobranca({
+        gateway: publicKeyGw,
+        amountCents: 3500,
+        merchantName: 'TopGestor',
+        description: 'Renovação',
+      }),
+    /Public Key/,
+  );
+
+  const invalidPrefixGw = buildGateway({
+    provider: 'MERCADO_PAGO',
+    sandbox: false,
+    apiKeyEnc: encryptSecret('random_invalid_key_123'),
+  });
+  await assert.rejects(
+    () =>
+      strategy.gerarCobranca({
+        gateway: invalidPrefixGw,
+        amountCents: 3500,
+        merchantName: 'TopGestor',
+        description: 'Renovação',
+      }),
+    /deve começar com APP_USR-/,
+  );
+
+  // @testuser.com must also be neutralized in production
+  assert.equal(
+    resolveMercadoPagoPayerEmail({
+      customerEmail: 'test_user_999@testuser.com',
+      customerPhone: '5511988887777',
+      txid: 'MP_TSTUSER',
+      merchantEmail: 'dono@loja.com',
+    }),
+    'cliente_5511988887777@pagamentos.topgestor.app',
+  );
+
+  // 3. Verify live POST /v1/payments has no x-test-scope, uses APP_USR token, avoids self-payment/@testuser.com, sets CPF and unified /api/webhooks/pix notification_url
   const prodGw = buildGateway({
     provider: 'MERCADO_PAGO',
+    tenantId: 'tnt_mp_prod_unit',
     sandbox: false,
     oauthConnected: true,
     oauthAccessTokenEnc: encryptSecret('APP_USR-live-prod-token-abc'),
@@ -736,6 +780,8 @@ test('MercadoPagoStrategy em produção envia Bearer APP_USR sem x-test-scope, b
       customerEmail: 'vendedor@topgestor.app',
       customerPhone: '5571999990000',
       customerId: 'cus_123',
+      customerCpfCnpj: '123.456.789-01',
+      webhookUrl: 'https://ais-dev-preview.run.app/api/webhooks/pix/tnt_mp_prod_unit/MERCADO_PAGO',
     });
 
     assert.equal(res.liveApiCalled, true);
@@ -744,9 +790,442 @@ test('MercadoPagoStrategy em produção envia Bearer APP_USR sem x-test-scope, b
     assert.equal(reqSent.headers.Authorization, 'Bearer APP_USR-live-prod-token-abc');
     assert.equal(reqSent.headers['x-test-scope'], undefined);
     assert.equal(reqSent.headers['X-Test-Scope'], undefined);
-    const payer = reqSent.body.payer as { email: string; first_name: string };
+    assert.equal(
+      reqSent.body.notification_url,
+      'https://topgestor.shardweb.app/api/webhooks/pix/tnt_mp_prod_unit/MERCADO_PAGO',
+    );
+    const payer = reqSent.body.payer as {
+      email: string;
+      first_name: string;
+      identification?: { type: string; number: string };
+    };
     assert.equal(payer.email, 'cliente_5571999990000@pagamentos.topgestor.app');
+    assert.deepEqual(payer.identification, { type: 'CPF', number: '12345678901' });
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('Fluxo completo Webhook PIX -> MP API -> manager-api renew -> WhatsApp receipt com idempotência', async (t) => {
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const { createApiRouter } = await import('../routes.ts');
+  const { ensureTenantWhatsappConfig, getDb, initStore } = await import('../store.ts');
+
+  await initStore();
+  const db = getDb();
+  const now = new Date().toISOString();
+  const tenantId = 'tnt_e2e_renew';
+  const serverId = 'srv_e2e_renew';
+  const planId = 'pln_e2e_renew';
+  const gatewayId = 'gtw_e2e_renew';
+  const customerId = 'cus_e2e_renew';
+  const chargeId = 'pix_e2e_renew';
+  const txid = 'MP_E2E_RENEW_01';
+  const mpPaymentId = '777888999';
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId);
+    db.servers = db.servers.filter((item) => item.id !== serverId);
+    db.plans = db.plans.filter((item) => item.id !== planId);
+    db.gateways = db.gateways.filter((item) => item.id !== gatewayId);
+    db.customers = db.customers.filter((item) => item.id !== customerId);
+    db.pixCharges = db.pixCharges.filter((item) => item.id !== chargeId);
+    db.invoices = db.invoices.filter((item) => item.tenantId !== tenantId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((item) => item.tenantId !== tenantId);
+  });
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'E2E Auto Renew Workspace',
+    slug: 'e2e-renew',
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 100,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: now,
+  });
+
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Painel XUI Live Test',
+    type: 'XUI_ONE',
+    url: 'https://1.1.1.1/manager-api',
+    integrationMode: 'REST_API',
+    sandbox: false,
+    creditsTotal: 100,
+    creditsRemaining: 50,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: {
+      usernameEnc: encryptSecret('revenda'),
+      passwordEnc: encryptSecret('segredo'),
+      apiKeyEnc: encryptSecret('xui_api_key_e2e'),
+      proxyEnc: '',
+    },
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Mensal 30 Dias',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: '30D',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.gateways.push(
+    buildGateway({
+      id: gatewayId,
+      tenantId,
+      provider: 'MERCADO_PAGO',
+      sandbox: false,
+      active: true,
+      webhookSecretEnc: '',
+      apiKeyEnc: encryptSecret('APP_USR-e2e-live-token-001'),
+    }),
+  );
+
+  db.customers.push({
+    id: customerId,
+    tenantId,
+    serverId,
+    planId,
+    externalId: '4567',
+    name: 'João Renovado',
+    whatsapp: '5511999998888',
+    email: 'joao@cliente.com',
+    username: 'joao_tv',
+    passwordEnc: encryptSecret('1234'),
+    status: 'EXPIRING',
+    expiresAt: new Date(Date.now() + 86400_000).toISOString(),
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.active = false; // avoids opening real Baileys socket while still exercising renewal path cleanly
+
+  db.pixCharges.push({
+    id: chargeId,
+    tenantId,
+    gatewayId,
+    provider: 'MERCADO_PAGO',
+    customerId,
+    chargeToken: 'tok_e2e_renew',
+    txid,
+    providerReferenceId: mpPaymentId,
+    amountCents: 3500,
+    brCode: '000201E2E',
+    qrCodeDataUrl: 'data:image/png;base64,abc',
+    status: 'PENDING',
+    sandbox: false,
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    paidAt: null,
+    createdAt: now,
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createApiRouter());
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const originalFetch = globalThis.fetch;
+  let mpVerifyCalls = 0;
+  let panelRenewCalls = 0;
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes(`api.mercadopago.com/v1/payments/${mpPaymentId}`)) {
+      mpVerifyCalls += 1;
+      return new Response(
+        JSON.stringify({ id: mpPaymentId, external_reference: txid, status: 'approved' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('1.1.1.1/manager-api')) {
+      panelRenewCalls += 1;
+      return new Response(
+        JSON.stringify({ success: true, message: 'Linha renovada +30 dias', credits: 49 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    // 1. First webhook triggers MP verification -> DB PAID -> manager-api renew
+    const firstResp = await originalFetch(
+      `${baseUrl}/api/webhooks/pix/${tenantId}/MERCADO_PAGO`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'payment', data: { id: mpPaymentId } }),
+      },
+    );
+    assert.equal(firstResp.status, 200);
+    const firstJson = (await firstResp.json()) as {
+      reconciled: boolean;
+      remoteRenewed: boolean;
+      renewedCustomer: string;
+    };
+    assert.equal(firstJson.reconciled, true);
+    assert.equal(firstJson.remoteRenewed, true);
+    assert.equal(firstJson.renewedCustomer, 'João Renovado');
+    assert.equal(mpVerifyCalls, 1);
+    assert.equal(panelRenewCalls, 1);
+
+    const updatedCust = db.customers.find((c) => c.id === customerId)!;
+    assert.equal(updatedCust.status, 'ACTIVE');
+    const updatedSrv = db.servers.find((s) => s.id === serverId)!;
+    assert.equal(updatedSrv.creditsRemaining, 49);
+
+    // 2. Duplicate webhook (e.g. MP IPN retry via POST query params) is strictly idempotent and does NOT re-renew
+    const dupResp = await originalFetch(
+      `${baseUrl}/api/webhooks/pix/${tenantId}/MERCADO_PAGO?topic=payment&id=${mpPaymentId}`,
+      { method: 'POST' },
+    );
+    assert.equal(dupResp.status, 200);
+    const dupJson = (await dupResp.json()) as { reconciled: boolean };
+    assert.equal(dupJson.reconciled, false);
+    assert.equal(panelRenewCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Desacoplamento Zero Config (OAuth) vs Manual: modoConexao isola tokens, limpa credenciais opostas e ignora Client ID/Secret no MP/PagBank', async (t) => {
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const { signAccessToken } = await import('../crypto.ts');
+  const { createApiRouter, sanitizeGateway } = await import('../routes.ts');
+  const { ensureFreshGatewayAccessToken } = await import('../gatewayOAuth.ts');
+  const { getDb, initStore } = await import('../store.ts');
+
+  await initStore();
+  const db = getDb();
+  const now = new Date().toISOString();
+  const tenantId = 'tnt_decouple_e2e';
+  const userId = 'usr_decouple_e2e';
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId);
+    db.users = db.users.filter((item) => item.id !== userId);
+    db.gateways = db.gateways.filter((item) => item.tenantId !== tenantId);
+    if (db.pagbankConnections) {
+      db.pagbankConnections = db.pagbankConnections.filter((item) => item.tenantId !== tenantId);
+    }
+  });
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Workspace Decouple',
+    slug: 'workspace-decouple',
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 100,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: now,
+  });
+  db.users.push({
+    id: userId,
+    tenantId,
+    name: 'Decouple Tester',
+    email: 'decouple@example.com',
+    passwordHash: 'hash',
+    role: 'TENANT_ADMIN',
+    createdAt: now,
+  });
+
+  // 1. Token resolver strictness
+  const manualWithStaleOAuth = buildGateway({
+    id: 'gtw_dec_mp_unit_1',
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    sandbox: false,
+    modoConexao: 'manual',
+    apiKeyEnc: encryptSecret('APP_USR-manual-only-token'),
+    oauthConnected: true,
+    oauthAccessTokenEnc: encryptSecret('APP_USR-stale-oauth-token'),
+  });
+  assert.equal(
+    await ensureFreshGatewayAccessToken(manualWithStaleOAuth),
+    'APP_USR-manual-only-token',
+  );
+  assert.equal(sanitizeGateway(manualWithStaleOAuth).connectionMode, 'MANUAL');
+  assert.equal(sanitizeGateway(manualWithStaleOAuth).oauthConnected, false);
+
+  const oauthMissingToken = buildGateway({
+    id: 'gtw_dec_mp_unit_2',
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    sandbox: false,
+    modoConexao: 'oauth',
+    oauthConnected: true,
+    oauthAccessTokenEnc: '',
+    oauthRefreshTokenEnc: '',
+    apiKeyEnc: encryptSecret('APP_USR-should-never-fallback-manual'),
+  });
+  await assert.rejects(() => ensureFreshGatewayAccessToken(oauthMissingToken), /Reconecte sua conta/);
+
+  // 2. Seed an OAuth-connected Mercado Pago gateway and a PagBank OAuth gateway
+  const mpGatewayId = 'gtw_dec_mp_http';
+  const pbkGatewayId = 'gtw_dec_pbk_http';
+  db.gateways.push(
+    buildGateway({
+      id: mpGatewayId,
+      tenantId,
+      provider: 'MERCADO_PAGO',
+      label: 'Mercado Pago (OAuth)',
+      sandbox: false,
+      active: true,
+      modoConexao: 'oauth',
+      apiKeyEnc: '',
+      oauthConnected: true,
+      oauthAccessTokenEnc: encryptSecret('APP_USR-oauth-live-111'),
+      oauthRefreshTokenEnc: encryptSecret('TG-oauth-refresh-111'),
+      oauthTokenExpiresAt: new Date(Date.now() + 86400_000).toISOString(),
+      oauthUserNickname: 'LOJA_OAUTH',
+    }),
+    buildGateway({
+      id: pbkGatewayId,
+      tenantId,
+      provider: 'PAGBANK',
+      label: 'PagBank (OAuth)',
+      sandbox: false,
+      active: true,
+      modoConexao: 'oauth',
+      apiKeyEnc: '',
+      oauthConnected: true,
+      oauthAccessTokenEnc: encryptSecret('PBK_OAUTH_TOKEN_222'),
+      oauthRefreshTokenEnc: encryptSecret('PBK_OAUTH_REFRESH_222'),
+      oauthTokenExpiresAt: new Date(Date.now() + 86400_000).toISOString(),
+      oauthUserNickname: 'PagBank (acc_222)',
+    }),
+  );
+  if (!db.pagbankConnections) db.pagbankConnections = [];
+  db.pagbankConnections.push({
+    id: 'pbk_dec_conn',
+    tenantId,
+    pagbankAccountId: 'acc_222',
+    accessTokenEnc: encryptSecret('PBK_OAUTH_TOKEN_222'),
+    refreshTokenEnc: encryptSecret('PBK_OAUTH_REFRESH_222'),
+    expiresAt: new Date(Date.now() + 86400_000).toISOString(),
+    isConnected: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createApiRouter());
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const jwt = signAccessToken({ id: userId, tenantId, role: 'TENANT_ADMIN', email: 'decouple@example.com' });
+
+  try {
+    // A. Editing MP label/sandbox without entering a new apiKey MUST preserve OAuth mode
+    const keepOAuthResp = await fetch(`${baseUrl}/api/gateways/${mpGatewayId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwt}` },
+      body: JSON.stringify({
+        label: 'MP OAuth Renomeado',
+        sandbox: false,
+        active: true,
+        apiKey: '',
+        clientId: 'should_be_ignored',
+        clientSecret: 'should_be_ignored',
+      }),
+    });
+    assert.equal(keepOAuthResp.status, 200);
+    const keepOAuthJson = (await keepOAuthResp.json()) as {
+      item: { modoConexao: string; connectionMode: string; oauthConnected: boolean; hasClientId: boolean; hasClientSecret: boolean };
+    };
+    assert.equal(keepOAuthJson.item.modoConexao, 'oauth');
+    assert.equal(keepOAuthJson.item.connectionMode, 'OAUTH');
+    assert.equal(keepOAuthJson.item.oauthConnected, true);
+    assert.equal(keepOAuthJson.item.hasClientId, false);
+    assert.equal(keepOAuthJson.item.hasClientSecret, false);
+
+    // B. Saving a manual Access Token on MP MUST cleanly switch to 'manual' and wipe OAuth fields
+    const switchManualResp = await fetch(`${baseUrl}/api/gateways/${mpGatewayId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwt}` },
+      body: JSON.stringify({
+        label: 'MP Manual',
+        sandbox: false,
+        active: true,
+        apiKey: 'APP_USR-998877665544-manual-prod-token',
+        clientId: 'rogue_client_id',
+        clientSecret: 'rogue_client_secret',
+      }),
+    });
+    assert.equal(switchManualResp.status, 200);
+    const switchManualJson = (await switchManualResp.json()) as {
+      item: { modoConexao: string; connectionMode: string; oauthConnected: boolean; hasApiKey: boolean; hasClientId: boolean };
+    };
+    assert.equal(switchManualJson.item.modoConexao, 'manual');
+    assert.equal(switchManualJson.item.connectionMode, 'MANUAL');
+    assert.equal(switchManualJson.item.oauthConnected, false);
+    assert.equal(switchManualJson.item.hasApiKey, true);
+    assert.equal(switchManualJson.item.hasClientId, false);
+
+    const mpRecord = db.gateways.find((g) => g.id === mpGatewayId)!;
+    assert.equal(mpRecord.oauthAccessTokenEnc, '');
+    assert.equal(mpRecord.oauthRefreshTokenEnc, '');
+    assert.equal(await ensureFreshGatewayAccessToken(mpRecord), 'APP_USR-998877665544-manual-prod-token');
+
+    // C. Disconnecting PagBank OAuth leaves it cleanly DISCONNECTED with active=false
+    const pbkDisconnectResp = await fetch(`${baseUrl}/api/gateway/pagbank/disconnect`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    assert.equal(pbkDisconnectResp.status, 200);
+    const pbkRecord = db.gateways.find((g) => g.id === pbkGatewayId)!;
+    const pbkSanitized = sanitizeGateway(pbkRecord);
+    assert.equal(pbkSanitized.connectionMode, 'NONE');
+    assert.equal(pbkSanitized.connectionStatus, 'DISCONNECTED');
+    assert.equal(pbkSanitized.oauthConnected, false);
+    assert.equal(pbkRecord.active, false);
+    assert.equal(db.pagbankConnections.find((c) => c.tenantId === tenantId)?.isConnected, false);
+
+    // D. EFI_GERENCIANET still preserves Client ID & Client Secret
+    const efiCreateResp = await fetch(`${baseUrl}/api/gateways`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwt}` },
+      body: JSON.stringify({
+        provider: 'EFI_GERENCIANET',
+        label: 'Efí Principal',
+        sandbox: true,
+        active: true,
+        clientId: 'Client_Id_Efi_12345',
+        clientSecret: 'Client_Secret_Efi_12345',
+      }),
+    });
+    assert.equal(efiCreateResp.status, 201);
+    const efiJson = (await efiCreateResp.json()) as {
+      item: { hasClientId: boolean; hasClientSecret: boolean };
+    };
+    assert.equal(efiJson.item.hasClientId, true);
+    assert.equal(efiJson.item.hasClientSecret, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

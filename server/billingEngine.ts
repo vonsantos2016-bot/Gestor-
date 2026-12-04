@@ -175,7 +175,10 @@ export async function reconcilePaidPixAndRenew(params: {
   }
 
   let charge = db.pixCharges.find(
-    (c) => c.tenantId === tenantId && c.provider === provider && c.txid === txid,
+    (c) =>
+      c.tenantId === tenantId &&
+      c.provider === provider &&
+      (c.txid === txid || c.providerReferenceId === txid),
   );
 
   if (!charge) {
@@ -243,6 +246,18 @@ export async function reconcilePaidPixAndRenew(params: {
       invoice,
       renewedCustomerName: null,
       remoteRenewed: invoice?.remoteRenewed ?? false,
+      whatsappReceiptSent: false,
+    };
+  }
+
+  if (charge.status === 'PAID' && (!invoice || invoice.status === 'PAID')) {
+    return {
+      matched: true,
+      reconciled: false,
+      charge,
+      invoice,
+      renewedCustomerName: null,
+      remoteRenewed: invoice?.remoteRenewed ?? true,
       whatsappReceiptSent: false,
     };
   }

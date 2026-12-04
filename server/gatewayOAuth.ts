@@ -173,7 +173,11 @@ export async function refreshMercadoPagoGatewayToken(
   gateway: GatewayConfig,
   force = false,
 ): Promise<string> {
-  if (!gateway.oauthConnected) {
+  const isOAuthMode =
+    gateway.modoConexao === 'oauth' ||
+    (!gateway.modoConexao && Boolean(gateway.oauthConnected));
+
+  if (!isOAuthMode) {
     return decryptSecret(gateway.apiKeyEnc);
   }
 
@@ -195,7 +199,9 @@ export async function refreshMercadoPagoGatewayToken(
     if (currentAccessToken && !isTokenHardExpired(gateway.oauthTokenExpiresAt)) {
       return currentAccessToken;
     }
-    return decryptSecret(gateway.apiKeyEnc);
+    throw new Error(
+      'Token OAuth do Mercado Pago ausente ou expirado sem refresh_token. Reconecte sua conta via Zero Configuração.',
+    );
   }
 
   const db = getDb();
@@ -248,10 +254,23 @@ export async function refreshPagBankGatewayToken(
   gateway: GatewayConfig,
   force = false,
 ): Promise<string> {
+  if (gateway.modoConexao === 'manual') {
+    return decryptSecret(gateway.apiKeyEnc);
+  }
+
   const db = getDb();
   const conn = db.pagbankConnections?.find(
     (c) => c.tenantId === gateway.tenantId && c.isConnected,
   );
+
+  const isOAuthMode =
+    gateway.modoConexao === 'oauth' ||
+    Boolean(gateway.oauthConnected) ||
+    Boolean(conn?.isConnected);
+
+  if (!isOAuthMode) {
+    return decryptSecret(gateway.apiKeyEnc);
+  }
 
   const currentAccessToken =
     (conn?.accessTokenEnc ? decryptSecret(conn.accessTokenEnc) : '') ||
@@ -260,10 +279,6 @@ export async function refreshPagBankGatewayToken(
     (conn?.refreshTokenEnc ? decryptSecret(conn.refreshTokenEnc) : '') ||
     (gateway.oauthRefreshTokenEnc ? decryptSecret(gateway.oauthRefreshTokenEnc) : '');
   const expiresAtIso = conn?.expiresAt || gateway.oauthTokenExpiresAt;
-
-  if (!gateway.oauthConnected && !conn?.isConnected) {
-    return decryptSecret(gateway.apiKeyEnc);
-  }
 
   const needsRefresh = force || !currentAccessToken || isTokenExpiringSoon(expiresAtIso);
   if (!needsRefresh && currentAccessToken) {
@@ -274,7 +289,9 @@ export async function refreshPagBankGatewayToken(
     if (currentAccessToken && !isTokenHardExpired(expiresAtIso)) {
       return currentAccessToken;
     }
-    return decryptSecret(gateway.apiKeyEnc);
+    throw new Error(
+      'Token OAuth do PagBank ausente ou expirado sem refresh_token. Reconecte sua conta via Zero Configuração.',
+    );
   }
 
   const creds = resolvePlatformCredentials(db);

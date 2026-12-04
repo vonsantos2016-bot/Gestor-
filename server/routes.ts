@@ -21,6 +21,7 @@ import { normalizeOptionalRoutePath } from './panelAuthHelpers.ts';
 import {
   getPaymentGatewayStrategy,
   normalizeCpfCnpj,
+  validateMercadoPagoProductionToken,
 } from './strategies/PaymentGatewayStrategy.ts';
 import {
   buildMercadoPagoAuthorizeUrl,
@@ -315,17 +316,31 @@ export function sanitizeGateway(gateway: GatewayConfig) {
   );
   const hasManualCreds = hasManualGatewayCredentials(gateway);
 
+  const modoConexao: 'oauth' | 'manual' | undefined =
+    gateway.modoConexao === 'manual'
+      ? 'manual'
+      : gateway.modoConexao === 'oauth'
+        ? 'oauth'
+        : hasOAuthCreds
+          ? 'oauth'
+          : hasManualCreds
+            ? 'manual'
+            : undefined;
+
+  const isOAuthMode = modoConexao === 'oauth';
   const expiresAtMs = effectiveExpiresAt ? Date.parse(effectiveExpiresAt) : Number.NaN;
   const isAccessExpired = Boolean(
-    effectiveOAuthConnected && Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now(),
+    isOAuthMode && effectiveOAuthConnected && Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now(),
   );
   const isTokenExpired = Boolean(
-    effectiveOAuthConnected && (!effectiveAccessEnc || isAccessExpired) && !hasRefreshToken,
+    isOAuthMode && effectiveOAuthConnected && (!effectiveAccessEnc || isAccessExpired) && !hasRefreshToken,
   );
 
-  const connectionMode: 'OAUTH' | 'MANUAL' | 'NONE' = hasOAuthCreds
-    ? 'OAUTH'
-    : hasManualCreds
+  const connectionMode: 'OAUTH' | 'MANUAL' | 'NONE' = isOAuthMode
+    ? hasOAuthCreds
+      ? 'OAUTH'
+      : 'NONE'
+    : modoConexao === 'manual' && hasManualCreds
       ? 'MANUAL'
       : 'NONE';
 
@@ -352,6 +367,7 @@ export function sanitizeGateway(gateway: GatewayConfig) {
     label: gateway.label,
     sandbox: gateway.sandbox,
     active: gateway.active,
+    modoConexao,
     hasApiKey: isRealGatewaySecret(gateway.apiKeyEnc),
     apiKeyMasked: maskSecret(gateway.apiKeyEnc),
     hasClientId: isRealGatewaySecret(gateway.clientIdEnc),
@@ -369,13 +385,13 @@ export function sanitizeGateway(gateway: GatewayConfig) {
     customTxidPath: gateway.customTxidPath || '',
     fallbackCpfCnpj: gateway.fallbackCpfCnpj || '',
     webhookPath: `/api/webhooks/pix/${gateway.tenantId}/${gateway.provider}`,
-    oauthConnected: effectiveOAuthConnected,
-    oauthUserNickname: gateway.oauthUserNickname || undefined,
-    oauthTokenExpiresAt: effectiveExpiresAt || undefined,
+    oauthConnected: isOAuthMode && effectiveOAuthConnected,
+    oauthUserNickname: isOAuthMode ? gateway.oauthUserNickname || undefined : undefined,
+    oauthTokenExpiresAt: isOAuthMode ? effectiveExpiresAt || undefined : undefined,
     connectionMode,
     connectionStatus,
     isTokenExpired,
-    hasRefreshToken,
+    hasRefreshToken: isOAuthMode && hasRefreshToken,
     createdAt: gateway.createdAt,
     updatedAt: gateway.updatedAt,
   };
@@ -782,11 +798,13 @@ export function createApiRouter(): express.Router {
     // Production Anti-Fraud Verification: NEVER trust incoming webhook status alone for Mercado Pago / PagBank.
     // Always re-query the gateway's live API to confirm the real transaction status.
     if (gatewayParam === 'MERCADO_PAGO') {
+      const resourceMatch = String(bodyObj.resource || '').match(/(\d+)$/);
       const mpPaymentId = String(
         dataSub?.id ||
           req.query['data.id'] ||
           req.query.id ||
           (bodyObj.type === 'payment' ? bodyObj.id : '') ||
+          (resourceMatch ? resourceMatch[1] : '') ||
           '',
       ).trim();
 
@@ -809,28 +827,60 @@ export function createApiRouter(): express.Router {
 
         if (gatewayConfig) {
           try {
-            const mpToken = await ensureFreshGatewayAccessToken(gatewayConfig);
+            let mpToken = await ensureFreshGatewayAccessToken(gatewayConfig);
             if (mpToken) {
               let mpJson: Record<string, unknown> | null = null;
               if (targetMpId) {
-                const mpResp = await fetch(
+                let mpResp = await fetch(
                   `https://api.mercadopago.com/v1/payments/${encodeURIComponent(targetMpId)}`,
                   {
                     signal: AbortSignal.timeout(8000),
                     headers: { Authorization: `Bearer ${mpToken}` },
                   },
                 );
+                if (
+                  mpResp.status === 401 &&
+                  gatewayConfig.oauthConnected &&
+                  gatewayConfig.oauthRefreshTokenEnc
+                ) {
+                  mpToken = await ensureFreshGatewayAccessToken(gatewayConfig, true);
+                  mpResp = await fetch(
+                    `https://api.mercadopago.com/v1/payments/${encodeURIComponent(targetMpId)}`,
+                    {
+                      signal: AbortSignal.timeout(8000),
+                      headers: { Authorization: `Bearer ${mpToken}` },
+                    },
+                  );
+                }
                 if (mpResp.ok) {
                   mpJson = (await mpResp.json().catch(() => null)) as Record<string, unknown> | null;
+                } else {
+                  console.warn(
+                    `[Webhook][MercadoPago] GET /v1/payments/${targetMpId} retornou HTTP ${mpResp.status}`,
+                  );
                 }
               } else if (txid) {
-                const searchResp = await fetch(
+                let searchResp = await fetch(
                   `https://api.mercadopago.com/v1/payments/search?external_reference=${encodeURIComponent(txid)}&sort=date_created&criteria=desc`,
                   {
                     signal: AbortSignal.timeout(8000),
                     headers: { Authorization: `Bearer ${mpToken}` },
                   },
                 );
+                if (
+                  searchResp.status === 401 &&
+                  gatewayConfig.oauthConnected &&
+                  gatewayConfig.oauthRefreshTokenEnc
+                ) {
+                  mpToken = await ensureFreshGatewayAccessToken(gatewayConfig, true);
+                  searchResp = await fetch(
+                    `https://api.mercadopago.com/v1/payments/search?external_reference=${encodeURIComponent(txid)}&sort=date_created&criteria=desc`,
+                    {
+                      signal: AbortSignal.timeout(8000),
+                      headers: { Authorization: `Bearer ${mpToken}` },
+                    },
+                  );
+                }
                 const searchJson = (await searchResp.json().catch(() => null)) as {
                   results?: Array<Record<string, unknown>>;
                 } | null;
@@ -892,11 +942,11 @@ export function createApiRouter(): express.Router {
 
         if (gatewayConfig) {
           try {
-            const pbkToken = await ensureFreshGatewayAccessToken(gatewayConfig);
+            let pbkToken = await ensureFreshGatewayAccessToken(gatewayConfig);
             if (pbkToken) {
               let orderObj: Record<string, unknown> | null = null;
               if (lookupOrderId) {
-                const pbkResp = await fetch(
+                let pbkResp = await fetch(
                   `https://api.pagseguro.com/orders/${encodeURIComponent(lookupOrderId)}`,
                   {
                     signal: AbortSignal.timeout(8000),
@@ -906,6 +956,22 @@ export function createApiRouter(): express.Router {
                     },
                   },
                 );
+                if (
+                  pbkResp.status === 401 &&
+                  (gatewayConfig.oauthConnected || gatewayConfig.oauthRefreshTokenEnc)
+                ) {
+                  pbkToken = await ensureFreshGatewayAccessToken(gatewayConfig, true);
+                  pbkResp = await fetch(
+                    `https://api.pagseguro.com/orders/${encodeURIComponent(lookupOrderId)}`,
+                    {
+                      signal: AbortSignal.timeout(8000),
+                      headers: {
+                        Authorization: `Bearer ${pbkToken}`,
+                        Accept: 'application/json',
+                      },
+                    },
+                  );
+                }
                 if (pbkResp.ok) {
                   orderObj = (await pbkResp.json().catch(() => null)) as Record<
                     string,
@@ -1013,8 +1079,8 @@ export function createApiRouter(): express.Router {
     void handlePaymentWebhook(req, res, gatewayParam, tenantId);
   });
 
-  // POST /api/webhooks/pix/:tenantId/:provider
-  router.post('/webhooks/pix/:tenantId/:provider', (req, res) => {
+  // ALL /api/webhooks/pix/:tenantId/:provider (supports JSON Webhook v2 POST & IPN POST/GET)
+  router.all('/webhooks/pix/:tenantId/:provider', (req, res) => {
     const tenantId = String(req.params.tenantId || '').trim();
     const gatewayParam = String(req.params.provider || '').toUpperCase() as PixProvider;
     void handlePaymentWebhook(req, res, gatewayParam, tenantId);
@@ -1345,6 +1411,10 @@ export function createApiRouter(): express.Router {
       if (gateway) {
         gateway.active = true;
         gateway.sandbox = false;
+        gateway.modoConexao = 'oauth';
+        gateway.apiKeyEnc = '';
+        gateway.clientIdEnc = '';
+        gateway.clientSecretEnc = '';
         gateway.oauthConnected = true;
         gateway.oauthAccessTokenEnc = encryptSecret(accessToken);
         gateway.oauthRefreshTokenEnc = refreshToken ? encryptSecret(refreshToken) : '';
@@ -1361,6 +1431,7 @@ export function createApiRouter(): express.Router {
           label: 'Mercado Pago (OAuth)',
           sandbox: false,
           active: true,
+          modoConexao: 'oauth',
           apiKeyEnc: '',
           clientIdEnc: '',
           clientSecretEnc: '',
@@ -1476,6 +1547,10 @@ export function createApiRouter(): express.Router {
       if (gateway) {
         gateway.active = true;
         gateway.sandbox = false;
+        gateway.modoConexao = 'oauth';
+        gateway.apiKeyEnc = '';
+        gateway.clientIdEnc = '';
+        gateway.clientSecretEnc = '';
         gateway.oauthConnected = true;
         gateway.oauthAccessTokenEnc = encryptSecret(accessToken);
         gateway.oauthRefreshTokenEnc = refreshToken ? encryptSecret(refreshToken) : '';
@@ -1491,6 +1566,7 @@ export function createApiRouter(): express.Router {
           label: 'PagBank (OAuth)',
           sandbox: false,
           active: true,
+          modoConexao: 'oauth',
           apiKeyEnc: '',
           clientIdEnc: '',
           clientSecretEnc: '',
@@ -3243,6 +3319,17 @@ export function createApiRouter(): express.Router {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Falha ao gerar cobrança Pix no gateway.';
+      addIntegrationLog({
+        tenantId,
+        action: 'GENERATE_PIX',
+        engine: `PIX_${gateway.provider}`,
+        status: 'ERROR',
+        summary: `Falha ao gerar Pix para "${customer.name}": ${msg}`,
+        durationMs: Math.max(50, Date.now() - start),
+        sandbox: gateway.sandbox,
+        errorScreenshot: null,
+        metadata: { customerId: customer.id, gateway: gateway.provider },
+      });
       res.status(400).json({ error: msg });
       return;
     }
@@ -3355,6 +3442,17 @@ export function createApiRouter(): express.Router {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Falha ao gerar cobrança Pix no gateway.';
+      addIntegrationLog({
+        tenantId,
+        action: 'CHARGE_WHATSAPP',
+        engine: `PIX_${gateway.provider}`,
+        status: 'ERROR',
+        summary: `Falha ao gerar Pix para cobrança WhatsApp de "${customer.name}": ${msg}`,
+        durationMs: Math.max(50, Date.now() - start),
+        sandbox: gateway.sandbox,
+        errorScreenshot: null,
+        metadata: { customerId: customer.id, gateway: gateway.provider },
+      });
       res.status(400).json({ error: msg });
       return;
     }
@@ -3573,7 +3671,12 @@ export function createApiRouter(): express.Router {
     gateway.oauthRefreshTokenEnc = '';
     gateway.oauthTokenExpiresAt = undefined;
     gateway.oauthUserNickname = undefined;
+    gateway.oauthUserEmail = undefined;
     gateway.oauthUserId = undefined;
+    if (gateway.modoConexao === 'oauth' || !hasManualGatewayCredentials(gateway)) {
+      gateway.modoConexao = undefined;
+      gateway.active = false;
+    }
     gateway.updatedAt = new Date().toISOString();
     persistStore();
     res.json({ ok: true });
@@ -3632,13 +3735,17 @@ export function createApiRouter(): express.Router {
     }
     const gateway = db.gateways.find((g) => g.tenantId === tenantId && g.provider === 'PAGBANK');
     if (gateway) {
-      gateway.active = false;
       gateway.oauthConnected = false;
       gateway.oauthAccessTokenEnc = '';
       gateway.oauthRefreshTokenEnc = '';
       gateway.oauthTokenExpiresAt = undefined;
       gateway.oauthUserNickname = undefined;
+      gateway.oauthUserEmail = undefined;
       gateway.oauthUserId = undefined;
+      if (gateway.modoConexao === 'oauth' || !hasManualGatewayCredentials(gateway)) {
+        gateway.modoConexao = undefined;
+        gateway.active = false;
+      }
       gateway.updatedAt = new Date().toISOString();
     }
     persistStore();
@@ -3720,14 +3827,19 @@ export function createApiRouter(): express.Router {
     }
 
     const now = new Date().toISOString();
+    const isOAuthManagedProvider = provider === 'MERCADO_PAGO' || provider === 'PAGBANK';
+    const hasNewManualApiKey = Boolean(apiKey && apiKey !== '••••••••');
 
     if (existing) {
-      const nextApiKeyEnc =
-        apiKey && apiKey !== '••••••••' ? encryptSecret(apiKey) : existing.apiKeyEnc;
-      const nextClientIdEnc =
-        clientId && clientId !== '••••••••' ? encryptSecret(clientId) : existing.clientIdEnc;
-      const nextClientSecretEnc =
-        clientSecret && clientSecret !== '••••••••'
+      const nextApiKeyEnc = hasNewManualApiKey ? encryptSecret(apiKey) : existing.apiKeyEnc;
+      const nextClientIdEnc = isOAuthManagedProvider
+        ? ''
+        : clientId && clientId !== '••••••••'
+          ? encryptSecret(clientId)
+          : existing.clientIdEnc;
+      const nextClientSecretEnc = isOAuthManagedProvider
+        ? ''
+        : clientSecret && clientSecret !== '••••••••'
           ? encryptSecret(clientSecret)
           : existing.clientSecretEnc;
       const nextCertEnc =
@@ -3735,11 +3847,37 @@ export function createApiRouter(): express.Router {
           ? encryptSecret(certificateData)
           : existing.certificateEnc;
 
+      const switchingToManual = isOAuthManagedProvider && hasNewManualApiKey;
+      const nextModoConexao: 'oauth' | 'manual' | undefined = switchingToManual
+        ? 'manual'
+        : existing.modoConexao ||
+          (existing.oauthConnected
+            ? 'oauth'
+            : isRealGatewaySecret(nextApiKeyEnc)
+              ? 'manual'
+              : undefined);
+      const nextOAuthConnected = switchingToManual ? false : Boolean(existing.oauthConnected);
+
       if (!sandbox && active) {
+        if (provider === 'MERCADO_PAGO') {
+          const tokenToValidate =
+            nextModoConexao === 'oauth' && nextOAuthConnected
+              ? decryptSecret(existing.oauthAccessTokenEnc || '')
+              : decryptSecret(nextApiKeyEnc);
+          const mpCheck = validateMercadoPagoProductionToken(tokenToValidate);
+          if (!mpCheck.valid) {
+            res.status(400).json({ error: mpCheck.error });
+            return;
+          }
+        }
         const candidate: GatewayConfig = {
           ...existing,
           sandbox,
           active,
+          modoConexao: nextModoConexao,
+          oauthConnected: nextOAuthConnected,
+          oauthAccessTokenEnc: switchingToManual ? '' : existing.oauthAccessTokenEnc,
+          oauthRefreshTokenEnc: switchingToManual ? '' : existing.oauthRefreshTokenEnc,
           apiKeyEnc: nextApiKeyEnc,
           clientIdEnc: nextClientIdEnc,
           clientSecretEnc: nextClientSecretEnc,
@@ -3756,9 +3894,29 @@ export function createApiRouter(): express.Router {
         }
       }
 
+      if (switchingToManual) {
+        existing.oauthConnected = false;
+        existing.oauthAccessTokenEnc = '';
+        existing.oauthRefreshTokenEnc = '';
+        existing.oauthTokenExpiresAt = undefined;
+        existing.oauthUserNickname = undefined;
+        existing.oauthUserEmail = undefined;
+        existing.oauthUserId = undefined;
+        if (provider === 'PAGBANK' && db.pagbankConnections) {
+          const pbkConn = db.pagbankConnections.find((c) => c.tenantId === tenantId);
+          if (pbkConn) {
+            pbkConn.isConnected = false;
+            pbkConn.accessTokenEnc = '';
+            pbkConn.refreshTokenEnc = '';
+            pbkConn.updatedAt = now;
+          }
+        }
+      }
+
       existing.label = label;
       existing.sandbox = sandbox;
       existing.active = active;
+      existing.modoConexao = nextModoConexao;
       existing.apiKeyEnc = nextApiKeyEnc;
       existing.clientIdEnc = nextClientIdEnc;
       existing.clientSecretEnc = nextClientSecretEnc;
@@ -3780,6 +3938,7 @@ export function createApiRouter(): express.Router {
       return;
     }
 
+    const initialApiKeyEnc = encryptSecret(apiKey);
     const created: GatewayConfig = {
       id: newId('gtw'),
       tenantId,
@@ -3787,9 +3946,10 @@ export function createApiRouter(): express.Router {
       label,
       sandbox,
       active,
-      apiKeyEnc: encryptSecret(apiKey),
-      clientIdEnc: encryptSecret(clientId),
-      clientSecretEnc: encryptSecret(clientSecret),
+      modoConexao: isRealGatewaySecret(initialApiKeyEnc) ? 'manual' : undefined,
+      apiKeyEnc: initialApiKeyEnc,
+      clientIdEnc: isOAuthManagedProvider ? '' : encryptSecret(clientId),
+      clientSecretEnc: isOAuthManagedProvider ? '' : encryptSecret(clientSecret),
       webhookSecretEnc: encryptSecret(webhookSecret),
       certificateEnc: certificateData ? encryptSecret(certificateData) : undefined,
       certificatePasswordEnc: certificatePassword ? encryptSecret(certificatePassword) : undefined,
@@ -3802,12 +3962,21 @@ export function createApiRouter(): express.Router {
       updatedAt: now,
     };
 
-    if (!sandbox && active && sanitizeGateway(created).connectionMode === 'NONE') {
-      res.status(400).json({
-        error:
-          'Para ativar o Modo Produção, informe um Token / API Key válido ou conecte via Zero Configuração (OAuth).',
-      });
-      return;
+    if (!sandbox && active) {
+      if (provider === 'MERCADO_PAGO') {
+        const mpCheck = validateMercadoPagoProductionToken(apiKey);
+        if (!mpCheck.valid) {
+          res.status(400).json({ error: mpCheck.error });
+          return;
+        }
+      }
+      if (sanitizeGateway(created).connectionMode === 'NONE') {
+        res.status(400).json({
+          error:
+            'Para ativar o Modo Produção, informe um Token / API Key válido ou conecte via Zero Configuração (OAuth).',
+        });
+        return;
+      }
     }
 
     db.gateways.push(created);
@@ -3858,20 +4027,26 @@ export function createApiRouter(): express.Router {
       }
     }
 
+    const isOAuthManagedProvider =
+      gateway.provider === 'MERCADO_PAGO' || gateway.provider === 'PAGBANK';
+    const hasNewManualApiKey = Boolean(req.body?.apiKey && req.body.apiKey !== '••••••••');
+    const switchingToManual = isOAuthManagedProvider && hasNewManualApiKey;
+
     const nextSandbox =
       req.body?.sandbox !== undefined ? Boolean(req.body.sandbox) : gateway.sandbox;
     const nextActive =
       req.body?.active !== undefined ? Boolean(req.body.active) : gateway.active;
-    const nextApiKeyEnc =
-      req.body?.apiKey && req.body.apiKey !== '••••••••'
-        ? encryptSecret(String(req.body.apiKey))
-        : gateway.apiKeyEnc;
-    const nextClientIdEnc =
-      req.body?.clientId && req.body.clientId !== '••••••••'
+    const nextApiKeyEnc = hasNewManualApiKey
+      ? encryptSecret(String(req.body.apiKey))
+      : gateway.apiKeyEnc;
+    const nextClientIdEnc = isOAuthManagedProvider
+      ? ''
+      : req.body?.clientId && req.body.clientId !== '••••••••'
         ? encryptSecret(String(req.body.clientId))
         : gateway.clientIdEnc;
-    const nextClientSecretEnc =
-      req.body?.clientSecret && req.body.clientSecret !== '••••••••'
+    const nextClientSecretEnc = isOAuthManagedProvider
+      ? ''
+      : req.body?.clientSecret && req.body.clientSecret !== '••••••••'
         ? encryptSecret(String(req.body.clientSecret))
         : gateway.clientSecretEnc;
     const nextCertificateEnc =
@@ -3879,11 +4054,36 @@ export function createApiRouter(): express.Router {
         ? encryptSecret(String(req.body.certificateData))
         : gateway.certificateEnc;
 
+    const nextModoConexao: 'oauth' | 'manual' | undefined = switchingToManual
+      ? 'manual'
+      : gateway.modoConexao ||
+        (gateway.oauthConnected
+          ? 'oauth'
+          : isRealGatewaySecret(nextApiKeyEnc)
+            ? 'manual'
+            : undefined);
+    const nextOAuthConnected = switchingToManual ? false : Boolean(gateway.oauthConnected);
+
     if (!nextSandbox && nextActive) {
+      if (gateway.provider === 'MERCADO_PAGO') {
+        const tokenToValidate =
+          nextModoConexao === 'oauth' && nextOAuthConnected
+            ? decryptSecret(gateway.oauthAccessTokenEnc || '')
+            : decryptSecret(nextApiKeyEnc);
+        const mpCheck = validateMercadoPagoProductionToken(tokenToValidate);
+        if (!mpCheck.valid) {
+          res.status(400).json({ error: mpCheck.error });
+          return;
+        }
+      }
       const candidate: GatewayConfig = {
         ...gateway,
         sandbox: nextSandbox,
         active: nextActive,
+        modoConexao: nextModoConexao,
+        oauthConnected: nextOAuthConnected,
+        oauthAccessTokenEnc: switchingToManual ? '' : gateway.oauthAccessTokenEnc,
+        oauthRefreshTokenEnc: switchingToManual ? '' : gateway.oauthRefreshTokenEnc,
         apiKeyEnc: nextApiKeyEnc,
         clientIdEnc: nextClientIdEnc,
         clientSecretEnc: nextClientSecretEnc,
@@ -3899,9 +4099,30 @@ export function createApiRouter(): express.Router {
       }
     }
 
+    const now = new Date().toISOString();
+    if (switchingToManual) {
+      gateway.oauthConnected = false;
+      gateway.oauthAccessTokenEnc = '';
+      gateway.oauthRefreshTokenEnc = '';
+      gateway.oauthTokenExpiresAt = undefined;
+      gateway.oauthUserNickname = undefined;
+      gateway.oauthUserEmail = undefined;
+      gateway.oauthUserId = undefined;
+      if (gateway.provider === 'PAGBANK' && db.pagbankConnections) {
+        const pbkConn = db.pagbankConnections.find((c) => c.tenantId === tenantId);
+        if (pbkConn) {
+          pbkConn.isConnected = false;
+          pbkConn.accessTokenEnc = '';
+          pbkConn.refreshTokenEnc = '';
+          pbkConn.updatedAt = now;
+        }
+      }
+    }
+
     if (req.body?.label !== undefined) gateway.label = String(req.body.label).trim() || gateway.label;
     gateway.sandbox = nextSandbox;
     gateway.active = nextActive;
+    gateway.modoConexao = nextModoConexao;
     gateway.customApiUrl = nextCustomApiUrl;
     gateway.fallbackCpfCnpj = nextFallbackCpf;
     if (req.body?.pixKey !== undefined) gateway.pixKey = String(req.body.pixKey).trim() || undefined;
@@ -3922,7 +4143,7 @@ export function createApiRouter(): express.Router {
       gateway.certificatePasswordEnc = encryptSecret(String(req.body.certificatePassword));
     }
 
-    gateway.updatedAt = new Date().toISOString();
+    gateway.updatedAt = now;
     persistStore();
     res.json({ item: sanitizeGateway(gateway) });
   });
@@ -3965,7 +4186,7 @@ export function createApiRouter(): express.Router {
           signal: AbortSignal.timeout(8000),
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (resp.status === 401 && gateway.oauthConnected && gateway.oauthRefreshTokenEnc) {
+        if (resp.status === 401 && sanitizedBefore.connectionMode === 'OAUTH' && gateway.oauthRefreshTokenEnc) {
           token = await ensureFreshGatewayAccessToken(gateway, true);
           resp = await fetch('https://api.mercadopago.com/users/me', {
             signal: AbortSignal.timeout(8000),
@@ -3978,8 +4199,8 @@ export function createApiRouter(): express.Router {
             String(json?.message || `Mercado Pago recusou a credencial (HTTP ${resp.status}).`),
           );
         }
-        if (json.email || (gateway.oauthConnected && json.nickname)) {
-          if (gateway.oauthConnected && json.nickname) {
+        if (json.email || (sanitizedBefore.connectionMode === 'OAUTH' && json.nickname)) {
+          if (sanitizedBefore.connectionMode === 'OAUTH' && json.nickname) {
             gateway.oauthUserNickname = String(json.nickname);
           }
           if (json.email) {

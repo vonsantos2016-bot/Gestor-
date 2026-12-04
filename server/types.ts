@@ -191,6 +191,7 @@ export interface GatewayConfig {
   customBrCodePath?: string;
   customTxidPath?: string;
   fallbackCpfCnpj?: string;
+  modoConexao?: 'oauth' | 'manual';
   oauthConnected?: boolean;
   oauthAccessTokenEnc?: string;
   oauthRefreshTokenEnc?: string;

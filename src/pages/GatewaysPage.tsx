@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   Edit3,
   Plus,
   QrCode,
@@ -172,6 +173,31 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
     }
   };
 
+  const handleDownloadAuditReport = async () => {
+    try {
+      const resp = await fetch('/relatorio-auditoria-pix.md');
+      if (!resp.ok) {
+        throw new Error('Relatório não encontrado no servidor.');
+      }
+      const markdownText = await resp.text();
+      const blob = new Blob([markdownText], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'relatorio-auditoria-pix.md';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+      onNotify('success', 'Relatório relatorio-auditoria-pix.md baixado!');
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Falha ao baixar o relatório de auditoria.',
+      );
+    }
+  };
+
   const openCreate = () => {
     const firstAvailable = availableToCreate[0] || supportedProviders[0];
     setEditing(null);
@@ -203,8 +229,8 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
     setSandbox(gtw.sandbox);
     setActive(gtw.active);
     setApiKey(gtw.hasApiKey ? '••••••••' : '');
-    setClientId(gtw.hasClientId ? '••••••••' : '');
-    setClientSecret(gtw.hasClientSecret ? '••••••••' : '');
+    setClientId(gtw.provider === 'EFI_GERENCIANET' && gtw.hasClientId ? '••••••••' : '');
+    setClientSecret(gtw.provider === 'EFI_GERENCIANET' && gtw.hasClientSecret ? '••••••••' : '');
     setWebhookSecret(gtw.hasWebhookSecret ? '••••••••' : '');
     setCertificateData(gtw.hasCertificate ? '••••••••' : '');
     setCertificateFileName(gtw.hasCertificate ? 'Certificado armazenado (criptografado)' : '');
@@ -248,8 +274,8 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
           sandbox,
           active,
           apiKey,
-          clientId,
-          clientSecret,
+          clientId: requiresClientCredentials ? clientId : '',
+          clientSecret: requiresClientCredentials ? clientSecret : '',
           webhookSecret,
           certificateData,
           certificatePassword,
@@ -267,8 +293,8 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
           sandbox,
           active,
           apiKey,
-          clientId,
-          clientSecret,
+          clientId: requiresClientCredentials ? clientId : '',
+          clientSecret: requiresClientCredentials ? clientSecret : '',
           webhookSecret,
           certificateData,
           certificatePassword,
@@ -331,6 +357,7 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
   };
 
   const modalWebhookUrl = `${origin}/api/webhooks/pix/${tenant.id}/${provider}`;
+  const requiresClientCredentials = provider === 'EFI_GERENCIANET';
   const supportsCertificate =
     provider === 'EFI_GERENCIANET' || provider === 'PAGSEGURO' || provider === 'CUSTOM_API';
   const isAsaas = provider === 'ASAAS';
@@ -345,16 +372,26 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
             Configure provedores nativos ou APIs Pix customizadas com chaves e certificados criptografados e validação em R$ 1,00.
           </p>
         </div>
-        {gateways.length < 8 && (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            onClick={() => void handleDownloadAuditReport()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
-            <Plus className="w-4 h-4" />
-            Adicionar Gateway ({gateways.length}/8)
+            <Download className="w-4 h-4" />
+            Baixar Relatório (.md)
           </button>
-        )}
+          {gateways.length < 8 && (
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              Adicionar Gateway ({gateways.length}/8)
+            </button>
+          )}
+        </div>
       </div>
 
       <SupportBanner kind="gateway" />
@@ -395,7 +432,10 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
       {/* Mercado Pago OAuth Connected Accounts */}
       {(() => {
         const mpGateway = gateways.find((g) => g.provider === 'MERCADO_PAGO');
-        const isOAuthConnected = Boolean(mpGateway?.oauthConnected);
+        const isOAuthConnected = Boolean(
+          mpGateway?.connectionMode === 'OAUTH' ||
+            (mpGateway?.modoConexao !== 'manual' && mpGateway?.oauthConnected),
+        );
         const status =
           mpGateway?.connectionStatus ||
           (isOAuthConnected
@@ -407,9 +447,22 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
             : mpGateway?.active && mpGateway?.hasApiKey && !mpGateway?.sandbox
               ? 'PRODUCTION_CONNECTED'
               : 'DISCONNECTED');
+        const effectiveMode =
+          mpGateway?.connectionMode ||
+          (isOAuthConnected
+            ? 'OAUTH'
+            : mpGateway?.hasApiKey
+              ? 'MANUAL'
+              : 'NONE');
         const statusBadge =
           status === 'PRODUCTION_CONNECTED'
-            ? { text: 'Modo Produção (Real)', cls: 'bg-emerald-500 text-white' }
+            ? {
+                text:
+                  effectiveMode === 'OAUTH'
+                    ? 'Conectado via Zero Config (OAuth)'
+                    : 'Conectado via Token Manual',
+                cls: 'bg-emerald-500 text-white',
+              }
             : status === 'TOKEN_EXPIRED'
               ? { text: 'Token Expirado · Reconectar', cls: 'bg-red-600 text-white' }
               : status === 'SANDBOX'
@@ -488,7 +541,10 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
       {/* PagBank OAuth Connected Accounts */}
       {(() => {
         const pbkGateway = gateways.find((g) => g.provider === 'PAGBANK');
-        const isOAuthConnected = Boolean(pbkGateway?.oauthConnected);
+        const isOAuthConnected = Boolean(
+          pbkGateway?.connectionMode === 'OAUTH' ||
+            (pbkGateway?.modoConexao !== 'manual' && pbkGateway?.oauthConnected),
+        );
         const status =
           pbkGateway?.connectionStatus ||
           (isOAuthConnected
@@ -500,9 +556,22 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
             : pbkGateway?.active && pbkGateway?.hasApiKey && !pbkGateway?.sandbox
               ? 'PRODUCTION_CONNECTED'
               : 'DISCONNECTED');
+        const effectiveMode =
+          pbkGateway?.connectionMode ||
+          (isOAuthConnected
+            ? 'OAUTH'
+            : pbkGateway?.hasApiKey
+              ? 'MANUAL'
+              : 'NONE');
         const statusBadge =
           status === 'PRODUCTION_CONNECTED'
-            ? { text: 'Modo Produção (Real)', cls: 'bg-emerald-500 text-white' }
+            ? {
+                text:
+                  effectiveMode === 'OAUTH'
+                    ? 'Conectado via Zero Config (OAuth)'
+                    : 'Conectado via Token Manual',
+                cls: 'bg-emerald-500 text-white',
+              }
             : status === 'TOKEN_EXPIRED'
               ? { text: 'Token Expirado · Reconectar', cls: 'bg-red-600 text-white' }
               : status === 'SANDBOX'
@@ -862,6 +931,17 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
                 </button>
               </div>
 
+              {editing &&
+                (editing.provider === 'MERCADO_PAGO' || editing.provider === 'PAGBANK') &&
+                (editing.modoConexao === 'oauth' || editing.oauthConnected) && (
+                  <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-900">
+                    Este gateway está conectado atualmente via <strong>Zero Configuração (OAuth)</strong>.
+                    Caso preencha um novo <strong>Access Token</strong> manual abaixo e salve, o modo
+                    será alternado para <strong>Token Manual</strong> e as credenciais OAuth serão
+                    desvinculadas com segurança.
+                  </div>
+                )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -875,7 +955,7 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
                     className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
                   />
                   <p className="mt-1 text-[11px] text-slate-500">
-                    Obrigatória em modo Produção (exceto Efí que usa Client ID + Secret).
+                    Obrigatória em modo Produção (exceto Efí que usa Client ID + Secret, ou conexão Zero Config).
                   </p>
                 </div>
 
@@ -896,32 +976,34 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Client ID (OAuth2 / Efí / PagBank)
-                  </label>
-                  <input
-                    type="text"
-                    value={clientId}
-                    onChange={(e) => setClientId(e.target.value)}
-                    placeholder="Client_Id_..."
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
-                  />
+              {requiresClientCredentials && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Client ID (Efí / Gerencianet)
+                    </label>
+                    <input
+                      type="text"
+                      value={clientId}
+                      onChange={(e) => setClientId(e.target.value)}
+                      placeholder="Client_Id_..."
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Client Secret (Efí / Gerencianet)
+                    </label>
+                    <input
+                      type="password"
+                      value={clientSecret}
+                      onChange={(e) => setClientSecret(e.target.value)}
+                      placeholder="Client_Secret_..."
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Client Secret (OAuth2 / Efí / PagBank)
-                  </label>
-                  <input
-                    type="password"
-                    value={clientSecret}
-                    onChange={(e) => setClientSecret(e.target.value)}
-                    placeholder="Client_Secret_..."
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
-                  />
-                </div>
-              </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">

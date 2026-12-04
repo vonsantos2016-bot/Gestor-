@@ -1608,8 +1608,8 @@
       "name": "OAuth Test Workspace",
       "slug": "oauth-test",
       "planType": "PRO",
-      "createdAt": "2026-12-04T12:50:34.949Z",
-      "expiresAt": "2026-12-05T12:50:34.950Z",
+      "createdAt": "2026-12-04T13:24:21.698Z",
+      "expiresAt": "2026-12-05T13:24:21.698Z",
       "maxClients": 100,
       "maxServers": 5,
       "subscriptionStatus": "ACTIVE",
@@ -1618,15 +1618,15 @@
       "aiSupportNumbers": []
     },
     {
-      "id": "tnt_golive_audit",
-      "name": "GoLive Audit Workspace",
-      "slug": "golive-audit",
+      "id": "tnt_decouple_e2e",
+      "name": "Workspace Decouple",
+      "slug": "workspace-decouple",
       "planType": "PRO",
       "maxServers": 5,
       "maxClients": 100,
       "subscriptionStatus": "ACTIVE",
-      "expiresAt": "2026-12-05T12:50:46.848Z",
-      "createdAt": "2026-12-04T12:50:46.848Z"
+      "expiresAt": "2028-01-01T00:00:00Z",
+      "createdAt": "2026-12-04T13:24:34.624Z"
     }
   ],
   "users": [
@@ -1645,17 +1645,17 @@
       "role": "TENANT_ADMIN",
       "email": "oauth-tester@example.com",
       "tenantId": "tnt_oauth_test",
-      "createdAt": "2026-12-04T12:50:34.949Z",
+      "createdAt": "2026-12-04T13:24:21.698Z",
       "passwordHash": "hash"
     },
     {
-      "id": "usr_golive_audit",
-      "tenantId": "tnt_golive_audit",
-      "name": "Auditor",
-      "email": "auditor@example.com",
+      "id": "usr_decouple_e2e",
+      "tenantId": "tnt_decouple_e2e",
+      "name": "Decouple Tester",
+      "email": "decouple@example.com",
       "passwordHash": "hash",
       "role": "TENANT_ADMIN",
-      "createdAt": "2026-12-04T12:50:46.848Z"
+      "createdAt": "2026-12-04T13:24:34.624Z"
     }
   ],
   "servers": [
@@ -11754,38 +11754,60 @@
       "tenantId": "tnt_20d8dae0c18fbb3b",
       "apiKeyEnc": "SiUzJVG6XtRaXYAl:6Sw/llo0p54TsDAHsttJWQ==:R3y3cEu+D5sPm+NXxcBh5XuJUR/q9Gpj6a8ysVpf0QQB3lQuSxpZIPOgmbMuHPq6/l9umx9CG1fTF0LFDXcoAlmRw+TAnG0DVP3e",
       "createdAt": "2026-12-04T12:16:17.569Z",
-      "updatedAt": "2026-12-04T12:42:59.128Z",
+      "updatedAt": "2026-12-04T12:54:23.422Z",
       "clientIdEnc": "kJahmkF00DD5BAB+:dQQ8SFJG3vO6sA9qNsixpw==:HLPDsSDEhBD3aNkWNn2q06vzdYZEzrg=",
+      "oauthUserEmail": "test_user_2212664656667523700@testuser.com",
       "clientSecretEnc": "",
       "webhookSecretEnc": ""
     },
     {
-      "id": "gtw_audit_mp",
-      "tenantId": "tnt_golive_audit",
+      "id": "gtw_dec_mp_http",
+      "tenantId": "tnt_decouple_e2e",
       "provider": "MERCADO_PAGO",
-      "label": "Gateway Teste",
+      "label": "MP Manual",
       "sandbox": false,
       "active": true,
-      "apiKeyEnc": "RUVrIWfXF69p/cm6:9SXVNmMy55J1icKDflRImg==:Z9OzzPtSlRVXWfUqNoApngrtEA==",
+      "apiKeyEnc": "K9ynb9QIHF+5W7Sf:t6a+elClDFuqCijAJmTPAQ==:OYyK8VtVIgVk86fb4/kFV6Xa+GvVoqA0fq1hzKvqHj3mqCBpTfw=",
       "clientIdEnc": "",
       "clientSecretEnc": "",
-      "webhookSecretEnc": "",
-      "createdAt": "2026-12-04T12:50:46.849Z",
-      "updatedAt": "2026-12-04T12:50:46.849Z"
+      "webhookSecretEnc": "gMe6ca0bVkG/+PpZ:3Efjn+3pUYJ78/0/WQaFsQ==:Gjs+KRVJSnYH9k2IhhzOa0KKQw==",
+      "createdAt": "2026-12-04T13:24:34.630Z",
+      "updatedAt": "2026-12-04T13:24:34.727Z",
+      "modoConexao": "manual",
+      "oauthConnected": false,
+      "oauthAccessTokenEnc": "",
+      "oauthRefreshTokenEnc": ""
     },
     {
-      "id": "gtw_audit_pbk",
-      "tenantId": "tnt_golive_audit",
+      "id": "gtw_dec_pbk_http",
+      "tenantId": "tnt_decouple_e2e",
       "provider": "PAGBANK",
-      "label": "Gateway Teste",
+      "label": "PagBank (OAuth)",
       "sandbox": false,
-      "active": true,
-      "apiKeyEnc": "0HbMHPzADIg6+ehO:Pncg+ZCj8RA1EhWW+5u2lg==:Q7GyqFL3g22EM61d",
+      "active": false,
+      "apiKeyEnc": "",
       "clientIdEnc": "",
       "clientSecretEnc": "",
+      "webhookSecretEnc": "9FKN+8Z1ipbs22dQ:6y5la7R8b1yQASqct7Nu7A==:Xp44cEQilmmcanQqE+81tUqJXA==",
+      "createdAt": "2026-12-04T13:24:34.630Z",
+      "updatedAt": "2026-12-04T13:24:34.808Z",
+      "oauthConnected": false,
+      "oauthAccessTokenEnc": "",
+      "oauthRefreshTokenEnc": ""
+    },
+    {
+      "id": "gtw_7a91fa2072e3d460",
+      "tenantId": "tnt_decouple_e2e",
+      "provider": "EFI_GERENCIANET",
+      "label": "Efí Principal",
+      "sandbox": true,
+      "active": true,
+      "apiKeyEnc": "",
+      "clientIdEnc": "ubNr6HvWtiKT5Bhq:1IZJVtVlCKfIOgOXlmrTBg==:XzGQUeLkzijP/DSzfplokXTo4g==",
+      "clientSecretEnc": "VdKsd6DF+CHH+dmY:CEQFW8JKlrjQkxX+XyS1ZA==:patm9TzPW0u5Kd5+EFUMTUHtNLZfvnM=",
       "webhookSecretEnc": "",
-      "createdAt": "2026-12-04T12:50:46.849Z",
-      "updatedAt": "2026-12-04T12:50:46.849Z"
+      "createdAt": "2026-12-04T13:24:34.891Z",
+      "updatedAt": "2026-12-04T13:24:34.891Z"
     }
   ],
   "pixCharges": [
@@ -19004,59 +19026,6 @@
       "description": "Voucher App 12 Meses (x1)",
       "storeOrderId": "ord_e6218e8f9e79e071",
       "qrCodeDataUrl": ""
-    },
-    {
-      "id": "pix_audit_mp",
-      "tenantId": "tnt_golive_audit",
-      "gatewayId": "gtw_audit_mp",
-      "provider": "MERCADO_PAGO",
-      "customerId": null,
-      "chargeToken": "tok_audit_prod_mp",
-      "txid": "CUS_MP_REAL_01",
-      "providerReferenceId": "9988776655",
-      "amountCents": 3500,
-      "brCode": "000201",
-      "qrCodeDataUrl": "data:image/png;base64,abc",
-      "status": "PAID",
-      "sandbox": false,
-      "expiresAt": "2026-12-04T13:50:46.849Z",
-      "paidAt": "2026-12-04T12:50:46.985Z",
-      "createdAt": "2026-12-04T12:50:46.848Z"
-    },
-    {
-      "id": "pix_audit_pbk",
-      "tenantId": "tnt_golive_audit",
-      "gatewayId": "gtw_audit_pbk",
-      "provider": "PAGBANK",
-      "customerId": null,
-      "chargeToken": "tok_audit_prod_pbk",
-      "txid": "CUS_PBK_REAL_01",
-      "providerReferenceId": "ORDE_LIVE_01",
-      "amountCents": 3500,
-      "brCode": "000201",
-      "qrCodeDataUrl": "data:image/png;base64,abc",
-      "status": "PAID",
-      "sandbox": false,
-      "expiresAt": "2026-12-04T13:50:46.849Z",
-      "paidAt": "2026-12-04T12:50:47.238Z",
-      "createdAt": "2026-12-04T12:50:46.848Z"
-    },
-    {
-      "id": "pix_audit_sandbox",
-      "tenantId": "tnt_golive_audit",
-      "gatewayId": "gtw_audit_mp",
-      "provider": "MERCADO_PAGO",
-      "customerId": null,
-      "chargeToken": "tok_audit_sbx",
-      "txid": "SBX_01",
-      "amountCents": 3500,
-      "brCode": "000201",
-      "qrCodeDataUrl": "data:image/png;base64,abc",
-      "status": "PENDING",
-      "sandbox": true,
-      "expiresAt": "2026-12-04T13:50:46.849Z",
-      "paidAt": null,
-      "createdAt": "2026-12-04T12:50:46.848Z"
     }
   ],
   "invoices": [
@@ -27593,7 +27562,7 @@
       "apiUrl": "https://evolution-demo.exemplo.com",
       "tenantId": "tnt_20d8dae0c18fbb3b",
       "apiKeyEnc": "2NEevEbCY+0BZN5R:DFGQe7vzuo/gQXQtzLSJlw==:Lf1ODXrScf6Ro1lSqUyimdce+UoX",
-      "updatedAt": "2026-12-04T12:41:50.428Z",
+      "updatedAt": "2026-12-04T12:53:51.900Z",
       "botFallback": {
         "text": "",
         "mediaType": "text"
@@ -34103,9 +34072,9 @@
       "pausedUntil": null,
       "aiSupportMode": false,
       "aiIsAdminOwner": true,
-      "sessionClosedAt": null,
+      "sessionClosedAt": "2026-12-04T12:51:40.349Z",
       "aiMatchedTenantId": null,
-      "lastInteractionAt": "2026-12-04T12:50:26.584Z",
+      "lastInteractionAt": "2026-12-04T12:51:40.349Z",
       "lastTestCreatedAt": "2026-12-03T14:20:29.522Z",
       "whatsappNormalized": "557184028710"
     },
@@ -36131,81 +36100,7 @@
   "quotes": [],
   "logs": [
     {
-      "id": "log_8d0fd664cb97f7c9",
-      "createdAt": "2026-12-04T12:50:47.320Z",
-      "tenantId": "tnt_golive_audit",
-      "action": "WEBHOOK_RECONCILED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SUCCESS",
-      "summary": "Cobrança Pix CUS_PBK_REAL_01 conciliada via webhook (PAGBANK).",
-      "durationMs": 82,
-      "sandbox": false,
-      "errorScreenshot": null,
-      "metadata": {
-        "gateway": "PAGBANK",
-        "txid": "CUS_PBK_REAL_01",
-        "amountCents": 3500,
-        "customer": null,
-        "remoteRenewed": false,
-        "whatsappReceiptSent": false
-      }
-    },
-    {
-      "id": "log_af496452c16bd332",
-      "createdAt": "2026-12-04T12:50:47.152Z",
-      "tenantId": "tnt_golive_audit",
-      "action": "WEBHOOK_RECEIVED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SUCCESS",
-      "summary": "Webhook recebido de PAGBANK para CUS_PBK_REAL_01 com status \"WAITING\" (não conciliado).",
-      "durationMs": 0,
-      "sandbox": false,
-      "errorScreenshot": null,
-      "metadata": {
-        "gateway": "PAGBANK",
-        "txid": "CUS_PBK_REAL_01",
-        "status": "WAITING"
-      }
-    },
-    {
-      "id": "log_063d77e8061610af",
-      "createdAt": "2026-12-04T12:50:47.068Z",
-      "tenantId": "tnt_golive_audit",
-      "action": "WEBHOOK_RECONCILED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SUCCESS",
-      "summary": "Cobrança Pix CUS_MP_REAL_01 conciliada via webhook (MERCADO_PAGO).",
-      "durationMs": 83,
-      "sandbox": false,
-      "errorScreenshot": null,
-      "metadata": {
-        "gateway": "MERCADO_PAGO",
-        "txid": "CUS_MP_REAL_01",
-        "amountCents": 3500,
-        "customer": null,
-        "remoteRenewed": false,
-        "whatsappReceiptSent": false
-      }
-    },
-    {
-      "id": "log_45895b0b8d7bc2b8",
-      "createdAt": "2026-12-04T12:50:46.895Z",
-      "tenantId": "tnt_golive_audit",
-      "action": "WEBHOOK_RECEIVED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SUCCESS",
-      "summary": "Webhook recebido de MERCADO_PAGO para CUS_MP_REAL_01 com status \"PENDING\" (não conciliado).",
-      "durationMs": 1,
-      "sandbox": false,
-      "errorScreenshot": null,
-      "metadata": {
-        "gateway": "MERCADO_PAGO",
-        "txid": "CUS_MP_REAL_01",
-        "status": "PENDING"
-      }
-    },
-    {
-      "id": "log_a66f94db51a3575b",
+      "id": "log_52060589e847ce01",
       "action": "WEBHOOK_RECEIVED",
       "engine": "PIX_WEBHOOK",
       "status": "SUCCESS",
@@ -36217,8 +36112,153 @@
         "gateway": "PAGBANK"
       },
       "tenantId": "tnt_oauth_test",
-      "createdAt": "2026-12-04T12:50:35.037Z",
+      "createdAt": "2026-12-04T13:24:21.840Z",
       "durationMs": 0,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_1d01f620c067cba5",
+      "action": "WEBHOOK_RECONCILED",
+      "engine": "PIX_WEBHOOK",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Pagamento Pix MP_E2E_RENEW_01 confirmado via MERCADO_PAGO. Cliente João Renovado renovado automaticamente.",
+      "metadata": {
+        "txid": "MP_E2E_RENEW_01",
+        "gateway": "MERCADO_PAGO",
+        "customer": "João Renovado",
+        "amountCents": 3500,
+        "remoteRenewed": true,
+        "whatsappReceiptSent": false
+      },
+      "tenantId": "tnt_e2e_renew",
+      "createdAt": "2026-12-04T13:23:42.376Z",
+      "durationMs": 200,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_127c0d702f1917f6",
+      "action": "WEBHOOK_RECONCILED",
+      "engine": "PIX_WEBHOOK",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Pagamento Pix MP_E2E_RENEW_01 confirmado via MERCADO_PAGO. Cliente João Renovado renovado automaticamente.",
+      "metadata": {
+        "txid": "MP_E2E_RENEW_01",
+        "gateway": "MERCADO_PAGO",
+        "customer": "João Renovado",
+        "amountCents": 3500,
+        "remoteRenewed": true,
+        "whatsappReceiptSent": false
+      },
+      "tenantId": "tnt_e2e_renew",
+      "createdAt": "2026-12-04T13:08:04.679Z",
+      "durationMs": 186,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_d277d759323c1c24",
+      "action": "WEBHOOK_RECONCILED",
+      "engine": "PIX_WEBHOOK",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Pagamento Pix MP_E2E_RENEW_01 confirmado via MERCADO_PAGO. Cliente João Renovado pago (pendência na renovação remota).",
+      "metadata": {
+        "txid": "MP_E2E_RENEW_01",
+        "gateway": "MERCADO_PAGO",
+        "customer": "João Renovado",
+        "amountCents": 3500,
+        "remoteRenewed": false,
+        "whatsappReceiptSent": false
+      },
+      "tenantId": "tnt_e2e_renew",
+      "createdAt": "2026-12-04T13:07:14.882Z",
+      "durationMs": 317,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_af4de3798c29c506",
+      "action": "WEBHOOK_REMOTE_RENEW",
+      "engine": "REST_API",
+      "status": "ERROR",
+      "sandbox": false,
+      "summary": "Pagamento MP_E2E_RENEW_01 confirmado, mas renovação remota de \"João Renovado\" falhou: Falha na resolução DNS do domínio público informado.",
+      "metadata": {
+        "txid": "MP_E2E_RENEW_01",
+        "serverId": "srv_e2e_renew",
+        "customerId": "cus_e2e_renew",
+        "httpStatus": null
+      },
+      "tenantId": "tnt_e2e_renew",
+      "createdAt": "2026-12-04T13:07:14.706Z",
+      "durationMs": 141,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_1df4d3f5387b28d2",
+      "action": "WHATSAPP_CONNECTED",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "WhatsApp conectado via Baileys (557196121806).",
+      "metadata": {
+        "pushName": "Von Santos Digital",
+        "phoneNumber": "557196121806"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T12:53:51.947Z",
+      "durationMs": 50,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_8bd6e2352bedaacc",
+      "action": "WHATSAPP_BOT_CLOSE_SESSION",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [CLOSE_SESSION] para 557184028710 (628776218).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "CLOSE_SESSION",
+        "whatsappNormalized": "557184028710"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T12:51:51.913Z",
+      "durationMs": 11564,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_a72bd4e63a9ce59c",
+      "action": "WHATSAPP_BOT_ACCESS_DATA",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [ACCESS_DATA] para 557184028710 (628776218).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "ACCESS_DATA",
+        "whatsappNormalized": "557184028710"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T12:51:15.353Z",
+      "durationMs": 18282,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_ee0bd83b46661169",
+      "action": "WHATSAPP_BOT_FREE_TRIAL",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [FREE_TRIAL] para 557184028710 (628776218).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "FREE_TRIAL",
+        "whatsappNormalized": "557184028710"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T12:50:40.114Z",
+      "durationMs": 13530,
       "errorScreenshot": null
     },
     {
@@ -45258,79 +45298,6 @@
       "createdAt": "2026-12-02T02:20:46.173Z",
       "durationMs": 95,
       "errorScreenshot": null
-    },
-    {
-      "id": "log_4b609cd11cf83a1b",
-      "action": "WEBHOOK_RECONCILED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pagamento Pix LOJ_1796177219901 confirmado via MERCADO_PAGO. Cliente Lucas Comprador renovado automaticamente.",
-      "metadata": {
-        "txid": "LOJ_1796177219901",
-        "gateway": "MERCADO_PAGO",
-        "customer": "Lucas Comprador",
-        "amountCents": 4500,
-        "remoteRenewed": true,
-        "whatsappReceiptSent": false
-      },
-      "tenantId": "tnt_ac7b9093b3040066",
-      "createdAt": "2026-12-02T02:06:59.924Z",
-      "durationMs": 23,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_7827715be9a58849",
-      "action": "STORE_ORDER_DELIVERED",
-      "engine": "STORE_FULFILLMENT",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pedido da loja \"Voucher App 12 Meses\" pago por Lucas Comprador. 1 código(s) entregue(s).",
-      "metadata": {
-        "txid": "LOJ_1796177219901",
-        "orderId": "ord_7f8767686d963609",
-        "deliveredCount": 1,
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_ac7b9093b3040066",
-      "createdAt": "2026-12-02T02:06:59.912Z",
-      "durationMs": 11,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_44ab856ff2b9a2ad",
-      "action": "WEBHOOK_RECONCILED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pagamento Pix D3B5414DE059AB6BF11FA4 confirmado via MERCADO_PAGO. Cliente Cliente D3 renovado automaticamente.",
-      "metadata": {
-        "txid": "D3B5414DE059AB6BF11FA4",
-        "gateway": "MERCADO_PAGO",
-        "customer": "Cliente D3",
-        "amountCents": 3500,
-        "remoteRenewed": true,
-        "whatsappReceiptSent": false
-      },
-      "tenantId": "tnt_92a79bebb71edcba",
-      "createdAt": "2026-12-02T02:06:59.894Z",
-      "durationMs": 7,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_7fcc7b864f400c78",
-      "action": "WEBHOOK_RECEIVED",
-      "engine": "PIX_WEBHOOK",
-      "status": "ERROR",
-      "sandbox": true,
-      "summary": "Webhook recebido de MERCADO_PAGO sem txid obrigatório.",
-      "metadata": {
-        "gateway": "MERCADO_PAGO"
-      },
-      "tenantId": "tnt_92a79bebb71edcba",
-      "createdAt": "2026-12-02T02:06:59.881Z",
-      "durationMs": 0,
-      "errorScreenshot": null
     }
   ],
   "passwordResets": [],
@@ -45345,6 +45312,17 @@
       "accessTokenEnc": "Cype9AYVpjyscEpN:Ox1y48sU0pYJVeH7L3vo0w==:0LGtzMisis6heXw1L7JI9SM+",
       "refreshTokenEnc": "mDZ8KiS2trjSpZo7:xJIkcPCwGB7c09dcSbY3wQ==:bz/6qLOH5c9QqPLmwPy4nTYDqg==",
       "pagbankAccountId": "acc_test"
+    },
+    {
+      "id": "pbk_dec_conn",
+      "tenantId": "tnt_decouple_e2e",
+      "pagbankAccountId": "acc_222",
+      "accessTokenEnc": "",
+      "refreshTokenEnc": "",
+      "expiresAt": "2026-12-05T13:24:34.630Z",
+      "isConnected": false,
+      "createdAt": "2026-12-04T13:24:34.624Z",
+      "updatedAt": "2026-12-04T13:24:34.808Z"
     }
   ],
   "platformSupport": {

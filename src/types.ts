@@ -243,6 +243,7 @@ export interface GatewayItem {
   fallbackCpfCnpj: string;
   webhookPath: string;
   oauthConnected: boolean;
+  modoConexao?: 'oauth' | 'manual';
   oauthUserNickname?: string;
   oauthTokenExpiresAt?: string;
   connectionMode?: 'OAUTH' | 'MANUAL' | 'NONE';

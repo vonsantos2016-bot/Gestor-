@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import { getByDotPath } from '../adapters/PanelAdapter.ts';
 import { decryptSecret } from '../crypto.ts';
-import { buildGatewayWebhookUrl, ensureFreshGatewayAccessToken } from '../gatewayOAuth.ts';
+import { ensureFreshGatewayAccessToken, resolveWebhookOrigin } from '../gatewayOAuth.ts';
 import { buildPixBrCode, generatePixQrDataUrl, generateTxId } from '../pix.ts';
 import { validatePublicHttpsUrl } from '../ssrf.ts';
+import { persistStore } from '../store.ts';
 import type { GatewayConfig, PixProvider } from '../types.ts';
 
 export interface GatewayChargeContext {
@@ -57,6 +58,91 @@ export function resolveAsaasCpfCnpj(
   return null;
 }
 
+const MP_PUBLIC_KEY_UUID_RE =
+  /^APP_USR-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const PROHIBITED_MP_PAYER_DOMAINS = new Set([
+  'testuser.com',
+  'mercadopago.com',
+  'mercadolibre.com',
+  'mercadolivre.com',
+  'painelsync.br',
+  'exemplo.com',
+  'example.com',
+  'teste.com',
+]);
+
+export function validateMercadoPagoProductionToken(rawToken: string): {
+  valid: boolean;
+  error?: string;
+} {
+  const token = String(rawToken || '').trim();
+  if (!token || token === 'APP_USR_SANDBOX_DEMO_KEY') {
+    return {
+      valid: false,
+      error: 'Access Token ou Conta Conectada do Mercado Pago não configurada para produção.',
+    };
+  }
+  if (token.startsWith('TEST-')) {
+    return {
+      valid: false,
+      error:
+        'Credencial de teste (TEST-...) não pode ser usada em Modo Produção no Mercado Pago. Conecte sua conta de produção via Zero Configuração ou informe um Access Token APP_USR-...',
+    };
+  }
+  if (MP_PUBLIC_KEY_UUID_RE.test(token)) {
+    return {
+      valid: false,
+      error:
+        'Chave Pública (Public Key) detectada em vez do Access Token! No Mercado Pago, informe o Access Token de Produção (APP_USR-...) ou conecte via Zero Configuração.',
+    };
+  }
+  if (!token.startsWith('APP_USR-')) {
+    return {
+      valid: false,
+      error:
+        'Access Token de Produção do Mercado Pago inválido: a credencial deve começar com APP_USR-...',
+    };
+  }
+  return { valid: true };
+}
+
+function maskTokenForDiagnostic(token: string): string {
+  const clean = String(token || '').trim();
+  if (!clean) return '<empty>';
+  if (clean.length <= 16) return `${clean.slice(0, 6)}***`;
+  return `${clean.slice(0, 12)}...${clean.slice(-4)}`;
+}
+
+function resolvePublicPixWebhookUrl(
+  provider: PixProvider,
+  tenantId: string,
+  rawWebhookUrl?: string,
+  txid?: string,
+): string {
+  let candidateOrigin: string | undefined;
+  let pathWithSearch = `/api/webhooks/pix/${encodeURIComponent(tenantId)}/${provider}`;
+
+  if (rawWebhookUrl) {
+    try {
+      const parsed = new URL(rawWebhookUrl);
+      candidateOrigin = parsed.origin;
+      if (parsed.pathname && parsed.pathname !== '/') {
+        pathWithSearch = `${parsed.pathname}${parsed.search}`;
+      }
+    } catch {
+      candidateOrigin = undefined;
+    }
+  }
+
+  const publicOrigin = resolveWebhookOrigin(candidateOrigin);
+  let resolved = `${publicOrigin}${pathWithSearch.startsWith('/') ? pathWithSearch : `/${pathWithSearch}`}`;
+  if (provider === 'PAGBANK' && txid && !resolved.includes('txid=')) {
+    resolved += `${resolved.includes('?') ? '&' : '?'}txid=${encodeURIComponent(txid)}`;
+  }
+  return resolved;
+}
+
 export function resolveMercadoPagoPayerEmail(params: {
   customerEmail?: string | null;
   customerPhone?: string | null;
@@ -69,7 +155,14 @@ export function resolveMercadoPagoPayerEmail(params: {
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
   if (candidate && emailRegex.test(candidate) && (!merchant || candidate !== merchant)) {
-    return candidate;
+    const domain = candidate.split('@')[1] || '';
+    const isProhibitedDomain =
+      PROHIBITED_MP_PAYER_DOMAINS.has(domain) ||
+      domain.endsWith('.testuser.com') ||
+      domain.endsWith('.mercadopago.com');
+    if (!isProhibitedDomain) {
+      return candidate;
+    }
   }
 
   const phoneDigits = String(params.customerPhone || '').replace(/\D/g, '');
@@ -202,33 +295,20 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
     }
 
     let accessToken = (await ensureFreshGatewayAccessToken(ctx.gateway)).trim();
-    if (!accessToken || accessToken === 'APP_USR_SANDBOX_DEMO_KEY') {
-      throw new Error('Access Token ou Conta Conectada do Mercado Pago não configurada para produção.');
-    }
-    if (accessToken.startsWith('TEST-')) {
+    const tokenValidation = validateMercadoPagoProductionToken(accessToken);
+    if (!tokenValidation.valid) {
       throw new Error(
-        'Credencial de teste (TEST-...) não pode ser usada em Modo Produção no Mercado Pago. Conecte sua conta de produção via Zero Configuração ou informe um Access Token APP_USR-...',
+        tokenValidation.error ||
+          'Access Token ou Conta Conectada do Mercado Pago inválida para produção.',
       );
     }
 
     const txid = generateTxId(ctx.txidPrefix || 'MP');
-    let candidateOrigin: string | undefined;
-    if (ctx.webhookUrl) {
-      try {
-        candidateOrigin = new URL(ctx.webhookUrl).origin;
-      } catch {
-        candidateOrigin = undefined;
-      }
-    }
-    const notificationUrl =
-      ctx.webhookUrl &&
-      ctx.webhookUrl.startsWith('https://') &&
-      !ctx.webhookUrl.includes('localhost') &&
-      !ctx.webhookUrl.includes('127.0.0.1') &&
-      !ctx.webhookUrl.includes('ais-dev-') &&
-      !ctx.webhookUrl.includes('ais-pre-')
-        ? ctx.webhookUrl
-        : buildGatewayWebhookUrl('MERCADO_PAGO', ctx.gateway.tenantId, candidateOrigin);
+    const notificationUrl = resolvePublicPixWebhookUrl(
+      'MERCADO_PAGO',
+      ctx.gateway.tenantId,
+      ctx.webhookUrl,
+    );
 
     let merchantEmail = String(ctx.gateway.oauthUserEmail || '').trim().toLowerCase();
     if (!merchantEmail && ctx.customerEmail) {
@@ -240,8 +320,14 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
         if (meResp.ok) {
           const meJson = (await meResp.json().catch(() => null)) as Record<string, unknown> | null;
           if (meJson?.email) {
-            merchantEmail = String(meJson.email).trim().toLowerCase();
-            ctx.gateway.oauthUserEmail = merchantEmail;
+            const fetchedEmail = String(meJson.email).trim().toLowerCase();
+            if (fetchedEmail) {
+              merchantEmail = fetchedEmail;
+              if (ctx.gateway.oauthUserEmail !== fetchedEmail) {
+                ctx.gateway.oauthUserEmail = fetchedEmail;
+                persistStore();
+              }
+            }
           }
         }
       } catch {
@@ -256,6 +342,12 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
       txid,
       merchantEmail,
     });
+    const cleanFirstName =
+      String(ctx.customerName || 'Cliente')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 60) || 'Cliente';
+    const cpfCnpjDigits = normalizeCpfCnpj(ctx.customerCpfCnpj);
 
     const callMpPayments = async (token: string) => {
       const headers: Record<string, string> = {
@@ -266,6 +358,17 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
       // Explicitly guarantee no x-test-scope / sandbox headers are sent in production
       delete headers['x-test-scope'];
       delete headers['X-Test-Scope'];
+
+      const payerPayload: Record<string, unknown> = {
+        email: payerEmail,
+        first_name: cleanFirstName,
+      };
+      if (cpfCnpjDigits) {
+        payerPayload.identification = {
+          type: cpfCnpjDigits.length === 14 ? 'CNPJ' : 'CPF',
+          number: cpfCnpjDigits,
+        };
+      }
 
       const resp = await fetch('https://api.mercadopago.com/v1/payments', {
         method: 'POST',
@@ -278,10 +381,7 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
           payment_method_id: 'pix',
           external_reference: txid,
           notification_url: notificationUrl,
-          payer: {
-            email: payerEmail,
-            first_name: (ctx.customerName || 'Cliente').trim() || 'Cliente',
-          },
+          payer: payerPayload,
         }),
       });
       const json = await resp.json().catch(() => null);
@@ -290,7 +390,11 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
 
     let { resp, json } = await callMpPayments(accessToken);
     if (resp.status === 401 && ctx.gateway.oauthConnected && ctx.gateway.oauthRefreshTokenEnc) {
-      accessToken = await ensureFreshGatewayAccessToken(ctx.gateway, true);
+      accessToken = (await ensureFreshGatewayAccessToken(ctx.gateway, true)).trim();
+      const refreshedCheck = validateMercadoPagoProductionToken(accessToken);
+      if (!refreshedCheck.valid) {
+        throw new Error(refreshedCheck.error || 'Token OAuth renovado inválido.');
+      }
       ({ resp, json } = await callMpPayments(accessToken));
     }
 
@@ -305,6 +409,16 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
       const apiMsg =
         (jsonObj && String(jsonObj.message || jsonObj.error_description || jsonObj.error || '')) ||
         `HTTP ${resp.status}`;
+      console.error('[MercadoPago][POST /v1/payments] Falha ao criar cobrança PIX:', {
+        httpStatus: resp.status,
+        tenantId: ctx.gateway.tenantId,
+        oauthConnected: Boolean(ctx.gateway.oauthConnected),
+        tokenMasked: maskTokenForDiagnostic(accessToken),
+        payerEmail,
+        notificationUrl,
+        mpMessage: apiMsg,
+        mpCauses: jsonObj?.cause || null,
+      });
       throw new Error(`Mercado Pago recusou a cobrança: ${apiMsg}${causes ? ` (${causes})` : ''}`);
     }
 
@@ -736,23 +850,12 @@ class PagbankStrategy implements PaymentGatewayStrategy {
     }
 
     const txid = generateTxId(ctx.txidPrefix || 'PBK');
-    let candidateOrigin: string | undefined;
-    if (ctx.webhookUrl) {
-      try {
-        candidateOrigin = new URL(ctx.webhookUrl).origin;
-      } catch {
-        candidateOrigin = undefined;
-      }
-    }
-    const notificationUrl =
-      ctx.webhookUrl &&
-      ctx.webhookUrl.startsWith('https://') &&
-      !ctx.webhookUrl.includes('localhost') &&
-      !ctx.webhookUrl.includes('127.0.0.1') &&
-      !ctx.webhookUrl.includes('ais-dev-') &&
-      !ctx.webhookUrl.includes('ais-pre-')
-        ? ctx.webhookUrl
-        : buildGatewayWebhookUrl('PAGBANK', ctx.gateway.tenantId, candidateOrigin, txid);
+    const notificationUrl = resolvePublicPixWebhookUrl(
+      'PAGBANK',
+      ctx.gateway.tenantId,
+      ctx.webhookUrl,
+      txid,
+    );
 
     const callPagbankOrders = async (token: string) => {
       const resp = await fetch('https://api.pagseguro.com/orders', {

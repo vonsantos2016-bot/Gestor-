@@ -54,6 +54,15 @@ async function startServer() {
     }
   });
 
+  app.get('/download-audit-report', (_req, res) => {
+    const reportPath = path.resolve(process.cwd(), 'public', 'relatorio-auditoria-pix.md');
+    if (fs.existsSync(reportPath)) {
+      res.download(reportPath, 'relatorio-auditoria-pix.md');
+    } else {
+      res.status(404).send('Relatório de auditoria não encontrado.');
+    }
+  });
+
   app.use('/api', createApiRouter());
 
   const isProd = process.env.NODE_ENV === 'production';

@@ -929,6 +929,11 @@ export async function sendBaileysText(
   toWhatsapp: string,
   text: string,
   antiBanLevel: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY' = 'REINFORCED',
+  mediaOptions?: {
+    mediaType?: 'text' | 'image' | 'audio';
+    mediaUrl?: string;
+    spintax?: boolean;
+  },
 ): Promise<{ delivered: boolean; reason: string }> {
   const rt = runtimes.get(tenantId);
   if (!rt || rt.status !== 'CONNECTED' || !rt.socket) {
@@ -963,6 +968,35 @@ export async function sendBaileysText(
         // keep fallback jid
       }
 
+      const finalText = mediaOptions?.spintax ? parseSpintax(text) : text;
+      const mediaType = mediaOptions?.mediaType || 'text';
+      const mediaUrl = mediaOptions?.mediaUrl?.trim() || '';
+
+      if (mediaUrl && (mediaType === 'audio' || mediaUrl.match(/\.(mp3|ogg|wav|m4a)$/i))) {
+        try {
+          await currentRt.socket.sendPresenceUpdate('recording', targetJid).catch(() => undefined);
+          const recordingDelay =
+            antiBanLevel === 'MAX_SECURITY'
+              ? 4000
+              : antiBanLevel === 'MODERATE'
+                ? 1500
+                : 2500;
+          await new Promise((r) => setTimeout(r, recordingDelay));
+          await currentRt.socket.sendPresenceUpdate('paused', targetJid).catch(() => undefined);
+
+          const botMsgId = generateBotMessageId();
+          const sentAudio = await currentRt.socket.sendMessage(
+            targetJid,
+            { audio: { url: mediaUrl }, mimetype: 'audio/mp4', ptt: true },
+            { messageId: botMsgId },
+          );
+          trackSentMessage(sentAudio);
+          return { delivered: true, reason: 'Enviado via fila anti-banimento WhatsApp (Baileys).' };
+        } catch (mediaErr) {
+          console.error('Failed to send audio PTT via sendBaileysText, falling back to text:', mediaErr);
+        }
+      }
+
       try {
         await currentRt.socket.sendPresenceUpdate('composing', targetJid);
       } catch {
@@ -984,8 +1018,23 @@ export async function sendBaileysText(
         // ignore presence error
       }
 
+      if (mediaUrl && (mediaType === 'image' || mediaUrl.match(/\.(jpg|jpeg|png|webp)$/i))) {
+        try {
+          const botMsgId = generateBotMessageId();
+          const sentImg = await currentRt.socket.sendMessage(
+            targetJid,
+            { image: { url: mediaUrl }, caption: finalText },
+            { messageId: botMsgId },
+          );
+          trackSentMessage(sentImg);
+          return { delivered: true, reason: 'Enviado via fila anti-banimento WhatsApp (Baileys).' };
+        } catch (mediaErr) {
+          console.error('Failed to send image via sendBaileysText, falling back to text:', mediaErr);
+        }
+      }
+
       const botMsgId = generateBotMessageId();
-      const sent = await currentRt.socket.sendMessage(targetJid, { text }, { messageId: botMsgId });
+      const sent = await currentRt.socket.sendMessage(targetJid, { text: finalText }, { messageId: botMsgId });
       trackSentMessage(sent);
       return { delivered: true, reason: 'Enviado via fila anti-banimento WhatsApp (Baileys).' };
     } catch (err) {

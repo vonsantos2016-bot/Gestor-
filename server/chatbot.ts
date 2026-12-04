@@ -21,7 +21,7 @@ import {
   persistStore,
 } from './store.ts';
 import { getPaymentGatewayStrategy } from './strategies/PaymentGatewayStrategy.ts';
-import type { OperatorNotification, PixCharge, ServerRecord, Tenant, WhatsappConfig } from './types.ts';
+import type { CustomerRecord, OperatorNotification, PixCharge, ServerRecord, Tenant, WhatsappConfig } from './types.ts';
 import { buildPublicPayUrl, formatBrl } from './whatsapp.ts';
 
 function formatBotTemplate(
@@ -40,6 +40,31 @@ function formatBotTemplate(
     mediaType: template?.mediaType || 'text',
     mediaUrl: template?.mediaUrl || undefined,
   };
+}
+
+export function buildOption2AccessDataMessage(params: {
+  wpp: WhatsappConfig;
+  customer: Pick<CustomerRecord, 'name' | 'username' | 'passwordEnc' | 'expiresAt'>;
+  planName?: string | null;
+  serverName?: string | null;
+}): { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string } {
+  const plainPass = decryptSecret(params.customer.passwordEnc);
+  const expiryPt = new Date(params.customer.expiresAt).toLocaleDateString('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+  });
+
+  return formatBotTemplate(
+    params.wpp.botOption2Data,
+    DEFAULT_OPTION2_DATA_TEMPLATE,
+    {
+      nome: params.customer.name || 'Cliente',
+      usuario: params.customer.username,
+      senha: plainPass || '******',
+      servidor: params.serverName || 'Principal',
+      plano: params.planName || 'Mensal',
+      vencimento: expiryPt,
+    },
+  );
 }
 
 function extractTrialDetailsFromApiResult(
@@ -931,18 +956,12 @@ export async function processWhatsappChatbotMessage(
         'Não encontramos dados de acesso vinculados a este número.\n\nDigite *3* para gerar um Teste Grátis, *0* para falar com um atendente ou *menu* para ver as opções.';
     } else {
       actionTaken = 'ACCESS_DATA';
-      const resTpl = formatBotTemplate(
-        wpp.botOption2Data,
-        DEFAULT_OPTION2_DATA_TEMPLATE,
-        {
-          nome: customer.name || 'Cliente',
-          usuario: customer.username,
-          senha: plainPass || '******',
-          servidor: server?.name || 'Principal',
-          plano: plan?.name || 'Mensal',
-          vencimento: expiryPt,
-        },
-      );
+      const resTpl = buildOption2AccessDataMessage({
+        wpp,
+        customer,
+        planName: plan?.name,
+        serverName: server?.name,
+      });
       replyText = resTpl.text;
       mediaType = resTpl.mediaType;
       mediaUrl = resTpl.mediaUrl;

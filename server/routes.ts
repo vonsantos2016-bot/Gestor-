@@ -58,6 +58,7 @@ import {
   sendBaileysText,
 } from './baileysManager.ts';
 import {
+  buildOption2AccessDataMessage,
   logChatbotInteraction,
   processWhatsappChatbotMessage,
   whatsappNumbersMatch,
@@ -3577,21 +3578,21 @@ export function createApiRouter(): express.Router {
 
     const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
     const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
-    const plainPass = decryptSecret(customer.passwordEnc);
-    const expiryPt = new Date(customer.expiresAt).toLocaleDateString('pt-BR');
 
-    const messageText = [
-      `Olá ${customer.name}, aqui estão suas credenciais de acesso:`,
-      `Servidor: ${server?.name || 'Principal'}`,
-      `Usuário: ${customer.username}`,
-      `Senha: ${plainPass}`,
-      `Plano: ${plan?.name || 'Mensal'} (Vencimento: ${expiryPt})`,
-    ].join('\n');
+    const accessTemplate = buildOption2AccessDataMessage({
+      wpp,
+      customer,
+      planName: plan?.name,
+      serverName: server?.name,
+    });
 
     const delivery = await sendWhatsappText({
       config: wpp,
       toWhatsapp: customer.whatsapp,
-      text: messageText,
+      text: accessTemplate.text,
+      mediaType: accessTemplate.mediaType,
+      mediaUrl: accessTemplate.mediaUrl,
+      spintax: true,
     });
     const deliveredViaLiveApi = delivery.delivered;
 
@@ -3601,18 +3602,24 @@ export function createApiRouter(): express.Router {
       engine: 'WHATSAPP_BAILEYS',
       status: deliveredViaLiveApi ? 'SUCCESS' : 'SANDBOX',
       summary: deliveredViaLiveApi
-        ? `Credenciais enviadas via WhatsApp (Baileys) para ${customer.whatsapp}.`
-        : `Mensagem preparada para ${customer.name} (${customer.whatsapp}) — ${delivery.reason}`,
+        ? `Dados de acesso (Opção 2) reenviados via WhatsApp (Baileys) para ${customer.whatsapp}.`
+        : `Dados de acesso (Opção 2) preparados para ${customer.name} (${customer.whatsapp}) — ${delivery.reason}`,
       durationMs: Math.max(92, Date.now() - start),
       sandbox: !deliveredViaLiveApi,
       errorScreenshot: null,
-      metadata: { customerId: customer.id, whatsapp: customer.whatsapp, instance: wpp.instanceName },
+      metadata: {
+        customerId: customer.id,
+        whatsapp: customer.whatsapp,
+        instance: wpp.instanceName,
+        templateSource: 'BOT_OPTION_2',
+        mediaType: accessTemplate.mediaType,
+      },
     });
 
     res.json({
       sent: deliveredViaLiveApi,
       recipient: customer.whatsapp,
-      previewMessage: messageText,
+      previewMessage: accessTemplate.text,
       log,
     });
   });

@@ -99,16 +99,21 @@ export async function sendWhatsappText(params: {
   config: WhatsappConfig;
   toWhatsapp: string;
   text: string;
+  mediaType?: 'text' | 'image' | 'audio';
+  mediaUrl?: string;
+  spintax?: boolean;
 }): Promise<{ delivered: boolean; reason: string }> {
-  const { config, toWhatsapp, text } = params;
+  const { config, toWhatsapp, text, mediaType, mediaUrl, spintax } = params;
   if (!config.active) {
     return { delivered: false, reason: 'WhatsApp (Baileys) desativado.' };
   }
+  const hasMediaOpts = Boolean(mediaUrl || spintax || (mediaType && mediaType !== 'text'));
   return sendBaileysText(
     config.tenantId,
     toWhatsapp,
     text,
     config.antiBanLevel || 'REINFORCED',
+    hasMediaOpts ? { mediaType, mediaUrl, spintax } : undefined,
   );
 }
 

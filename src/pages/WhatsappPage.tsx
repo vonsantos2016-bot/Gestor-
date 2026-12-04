@@ -1121,7 +1121,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               )}
               {renderBotEditor(
                 'Opção 2 — Meus Dados de Acesso',
-                'Mensagem com os dados da conta, usuário, senha, servidor e vencimento.',
+                'Mensagem com os dados da conta, usuário, senha, servidor e vencimento. Também usada automaticamente pelo botão "Reenviar Acesso" no gerenciamento de clientes.',
                 botOption2Data,
                 setBotOption2Data,
               )}

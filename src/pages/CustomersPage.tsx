@@ -555,7 +555,7 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
 
                           <TooltipActionButton
                             label="Reenviar Acesso"
-                            tooltip="Envia login, senha e instruções de acesso para o WhatsApp cadastrado do cliente."
+                            tooltip="Reenvia os dados de acesso via Baileys usando exatamente o template configurado na Opção 2 — Meus Dados de Acesso."
                             disabled={isBusy}
                             onClick={() => handleSendWhatsapp(cus)}
                             icon={<KeyRound className="w-3.5 h-3.5" />}

@@ -1376,4 +1376,162 @@ test('Campaign helpers apply Spintax, {{nome}}, opt-out footer, and BRT time win
   assert.equal(isWithinCampaignTimeWindow('13:00', '19:00', noonBrt), false);
 });
 
+test('Reenviar Acesso (POST /api/customers/:id/send-whatsapp) usa exatamente o mesmo template e variáveis da Opção 2 do Chatbot', async (t) => {
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const { signAccessToken } = await import('./crypto.ts');
+  const { createApiRouter } = await import('./routes.ts');
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  const tenantId = newId('tnt');
+  const userId = newId('usr');
+  const serverId = newId('srv');
+  const planId = newId('pln');
+  const customerId = newId('cus');
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId);
+    db.users = db.users.filter((item) => item.id !== userId);
+    db.servers = db.servers.filter((item) => item.id !== serverId);
+    db.plans = db.plans.filter((item) => item.id !== planId);
+    db.customers = db.customers.filter((item) => item.id !== customerId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((item) => item.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((item) => item.tenantId !== tenantId);
+    db.logs = db.logs.filter((item) => item.tenantId !== tenantId);
+  });
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant Acesso Unificado',
+    slug: `unif-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 2,
+    maxClients: 100,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: now,
+  });
+
+  db.users.push({
+    id: userId,
+    tenantId,
+    name: 'Admin',
+    email: 'admin-unif@example.com',
+    passwordHash: 'hash',
+    role: 'TENANT_ADMIN',
+    createdAt: now,
+  });
+
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'ded15.com',
+    type: 'XTREAM_UI',
+    url: 'https://1.1.1.1/manager-api',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 100,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: { usernameEnc: '', passwordEnc: '', apiKeyEnc: '', proxyEnc: '' },
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Plano VIP 30D',
+    durationDays: 30,
+    priceCents: 3500,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.customers.push({
+    id: customerId,
+    tenantId,
+    serverId,
+    planId,
+    externalId: '991',
+    name: 'Carlos Silva',
+    whatsapp: '5511977776666',
+    email: 'carlos@example.com',
+    username: 'carlos99',
+    passwordEnc: encryptSecret('pass1234'),
+    status: 'ACTIVE',
+    expiresAt: '2027-06-15T12:00:00Z',
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.active = true;
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createApiRouter());
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const jwt = signAccessToken({ id: userId, tenantId, role: 'TENANT_ADMIN', email: 'admin-unif@example.com' });
+
+  try {
+    // 1. Default Option 2 template must match Chatbot Option 2 output identically (with M3U, SSIPTV, EPG, Apps)
+    const botResDefault = await processWhatsappChatbotMessage({
+      tenantId,
+      remoteJid: '5511977776666@s.whatsapp.net',
+      incomingText: '2',
+    });
+    const apiResDefault = await fetch(`${baseUrl}/api/customers/${customerId}/send-whatsapp`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    assert.equal(apiResDefault.status, 200);
+    const apiJsonDefault = (await apiResDefault.json()) as {
+      previewMessage: string;
+      log: { action: string; metadata?: Record<string, unknown> };
+    };
+    assert.equal(apiJsonDefault.previewMessage, botResDefault.replyText);
+    assert.ok(apiJsonDefault.previewMessage.includes('carlos99'));
+    assert.ok(apiJsonDefault.previewMessage.includes('pass1234'));
+    assert.ok(apiJsonDefault.previewMessage.includes('Plano VIP 30D'));
+    assert.ok(apiJsonDefault.previewMessage.includes('LISTA M3U'));
+    assert.ok(apiJsonDefault.previewMessage.includes('LISTA SSIPTV'));
+    assert.ok(apiJsonDefault.previewMessage.includes('EPG'));
+    assert.ok(apiJsonDefault.previewMessage.includes('APLICATIVOS'));
+    assert.equal(apiJsonDefault.log.action, 'SEND_WHATSAPP');
+    assert.equal(apiJsonDefault.log.metadata?.templateSource, 'BOT_OPTION_2');
+
+    // 2. Custom botOption2Data with repeated variables must replace all occurrences globally
+    wpp.botOption2Data = {
+      text: 'Olá {{nome}}! Login: {{usuario}} (repita: {{usuario}}) | Senha: {{senha}} | Plano: {{plano}} | Vence: {{vencimento}} | Servidor: {{servidor}}',
+      mediaType: 'text',
+    };
+    const botResCustom = await processWhatsappChatbotMessage({
+      tenantId,
+      remoteJid: '5511977776666@s.whatsapp.net',
+      incomingText: '2',
+    });
+    const apiResCustom = await fetch(`${baseUrl}/api/customers/${customerId}/send-whatsapp`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    assert.equal(apiResCustom.status, 200);
+    const apiJsonCustom = (await apiResCustom.json()) as { previewMessage: string };
+    assert.equal(apiJsonCustom.previewMessage, botResCustom.replyText);
+    assert.ok(apiJsonCustom.previewMessage.includes('Login: carlos99 (repita: carlos99)'));
+    assert.ok(apiJsonCustom.previewMessage.includes('Servidor: ded15.com'));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+
 

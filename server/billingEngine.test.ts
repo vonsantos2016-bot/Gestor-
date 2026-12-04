@@ -6,6 +6,11 @@ import {
   reconcilePaidPixAndRenew,
   runBillingCollectionSequence,
 } from './billingEngine.ts';
+import {
+  formatCampaignMessage,
+  isWithinCampaignTimeWindow,
+  parseSpintax,
+} from './campaignWorker.ts';
 import { injectAiMenuOptionIfEnabled, processWhatsappChatbotMessage } from './chatbot.ts';
 import { encryptSecret } from './crypto.ts';
 import { ensureTenantWhatsappConfig, getDb, newId } from './store.ts';
@@ -1349,4 +1354,26 @@ test('Chatbot exact-match rule uses saved botExactMatchKeywords (comma-separated
   assert.equal(matchedRes.action, 'MENU');
   assert.ok(matchedRes.replyText?.includes('1 — Renovar Assinatura / Gerar PIX'));
 });
+
+test('Campaign helpers apply Spintax, {{nome}}, opt-out footer, and BRT time window checks', () => {
+  const spintaxOut = parseSpintax('{Oi|Olá} mundo');
+  assert.ok(spintaxOut === 'Oi mundo' || spintaxOut === 'Olá mundo');
+
+  const formatted = formatCampaignMessage('Olá, {{nome}}! Ganhe créditos hoje.', 'Maria');
+  assert.ok(formatted.includes('Olá, Maria!'));
+  assert.ok(formatted.includes('_Responda SAIR para não receber promoções._'));
+
+  // Does not duplicate footer if SAIR already mentioned
+  const alreadyHasSair = formatCampaignMessage('Oi {{nome}}, responda SAIR se quiser parar.', 'João');
+  assert.equal(
+    alreadyHasSair.includes('_Responda SAIR para não receber promoções._'),
+    false,
+  );
+
+  // 15:00Z is 12:00 BRT -> inside 09:00..19:00, outside 13:00..19:00
+  const noonBrt = new Date('2026-12-04T15:00:00Z');
+  assert.equal(isWithinCampaignTimeWindow('09:00', '19:00', noonBrt), true);
+  assert.equal(isWithinCampaignTimeWindow('13:00', '19:00', noonBrt), false);
+});
+
 

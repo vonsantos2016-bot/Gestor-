@@ -8,6 +8,7 @@ import { Layout } from './components/Layout';
 import { clearSessionTokens } from './lib/api';
 import { AdminPanelPage } from './pages/AdminPanelPage';
 import { AuthPage } from './pages/AuthPage';
+import { CampaignsPage } from './pages/CampaignsPage';
 import { CustomersPage } from './pages/CustomersPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FinancialPage } from './pages/FinancialPage';
@@ -34,6 +35,7 @@ const VALID_ROUTES = new Set<AppRoute>([
   '/store-sales',
   '/whatsappsettings',
   '/messages',
+  '/campaigns',
   '/tools',
   '/gateways',
   '/company',
@@ -156,6 +158,7 @@ export default function App() {
       {activeRoute === '/messages' && (
         <WhatsappPage mode="messages" tenantId={tenant.id} onNotify={notify} />
       )}
+      {activeRoute === '/campaigns' && <CampaignsPage onNotify={notify} />}
       {activeRoute === '/tools' && (
         <WorkspaceSectionsPage section="tools" tenant={tenant} onNotify={notify} />
       )}

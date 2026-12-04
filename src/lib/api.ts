@@ -2,6 +2,9 @@ import type {
   AdminSupportSettings,
   BaileysSessionStatus,
   BaileysSessionSummary,
+  CampaignRecord,
+  CampaignRecipientRecord,
+  CampaignType,
   CollectionSequenceResult,
   CustomerItem,
   DashboardKpis,
@@ -659,4 +662,40 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+
+  // Campaigns & Intelligent Dispatch
+  getCampaigns: () =>
+    request<{ items: CampaignRecord[]; optOutsCount?: number }>('/api/campaigns'),
+  createCampaign: (payload: {
+    nome: string;
+    tipo: CampaignType;
+    mensagemVariacao1: string;
+    mensagemVariacao2?: string;
+    imagemUrl?: string;
+    palavraChaveResposta?: string;
+    mensagemRespostaAutomatica?: string;
+    horarioInicio: string;
+    horarioFim: string;
+    limiteDiario: number;
+    delayMinSegundos: number;
+    delayMaxSegundos: number;
+    targetAudience: 'all' | 'active' | 'expired' | 'manual';
+    manualPhones?: string;
+    startImmediately?: boolean;
+  }) =>
+    request<{ ok: boolean; campaign: CampaignRecord; recipientsCount: number }>('/api/campaigns', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  campaignAction: (id: string, action: 'start' | 'pause' | 'resume' | 'cancel') =>
+    request<{ ok: boolean; campaign: CampaignRecord }>(`/api/campaigns/${id}/action`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+  deleteCampaign: (id: string) =>
+    request<{ ok: boolean }>(`/api/campaigns/${id}`, {
+      method: 'DELETE',
+    }),
+  getCampaignRecipients: (id: string) =>
+    request<{ items: CampaignRecipientRecord[] }>(`/api/campaigns/${id}/recipients`),
 };

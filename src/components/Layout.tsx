@@ -13,6 +13,7 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  Megaphone,
   Menu,
   MessageSquare,
   Package,
@@ -76,6 +77,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { route: '/whatsappsettings', label: 'Conectar WhatsApp', icon: MessageSquare },
       { route: '/messages', label: 'Mensagens & Canais', icon: Radio },
+      { route: '/campaigns', label: 'Campanhas & Disparos', icon: Megaphone },
     ],
   },
   {
@@ -113,6 +115,7 @@ const ROUTE_TITLES: Record<AppRoute, string> = {
   '/store-sales': 'Vendas da Loja',
   '/whatsappsettings': 'Conectar WhatsApp',
   '/messages': 'Mensagens & Canais',
+  '/campaigns': 'Campanhas & Disparos',
   '/tools': 'Ferramentas',
   '/gateways': 'Gateways PIX',
   '/company': 'Minha Empresa',

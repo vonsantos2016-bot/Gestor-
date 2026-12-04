@@ -35,7 +35,8 @@ export type AppRoute =
   | '/my-plan'
   | '/logs'
   | '/about'
-  | '/adminpanel';
+  | '/adminpanel'
+  | '/campaigns';
 
 export interface User {
   id: string;
@@ -568,4 +569,57 @@ export interface AdminSupportSettings {
   hasPagbankSecret?: boolean;
   detectedWhatsappFormatted: string;
   updatedAt: string;
+}
+
+export type CampaignType = 'indique_ganhe' | 'responde_ganhe' | 'aviso';
+export type CampaignStatus = 'rascunho' | 'rodando' | 'pausada' | 'concluida' | 'cancelada';
+export type RecipientStatus = 'pendente' | 'enviado' | 'respondeu' | 'erro' | 'opt_out';
+
+export interface CampaignRecord {
+  id: string;
+  tenantId: string;
+  nome: string;
+  tipo: CampaignType;
+  status: CampaignStatus;
+  mensagemVariacao1: string;
+  mensagemVariacao2: string;
+  imagemUrl?: string;
+  palavraChaveResposta: string;
+  mensagemRespostaAutomatica: string;
+  horarioInicio: string;
+  horarioFim: string;
+  limiteDiario: number;
+  delayMinSegundos: number;
+  delayMaxSegundos: number;
+  sessaoBaileys?: string;
+  createdAt: string;
+  updatedAt: string;
+  counts?: {
+    total: number;
+    pendente: number;
+    enviado: number;
+    respondeu: number;
+    erro: number;
+    optOut: number;
+  };
+}
+
+export interface CampaignRecipientRecord {
+  id: string;
+  campanhaId: string;
+  tenantId: string;
+  clienteId?: string | null;
+  nome: string;
+  telefone: string;
+  status: RecipientStatus;
+  variacaoUsada: '1' | '2';
+  enviadoEm?: string | null;
+  respondeuEm?: string | null;
+}
+
+export interface ContactOptOutRecord {
+  id?: string;
+  tenantId: string;
+  telefone: string;
+  createdAt: string;
 }

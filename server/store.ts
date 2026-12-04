@@ -54,6 +54,9 @@ function createEmptyState(): DatabaseState {
       pagbankClientSecretEnc: '',
       updatedAt: '',
     },
+    campaigns: [],
+    campaignRecipients: [],
+    contactOptOuts: [],
   };
 }
 
@@ -132,6 +135,9 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
       pagbankClientSecretEnc: String(rawSupport?.pagbankClientSecretEnc || '').trim(),
       updatedAt: String(rawSupport?.updatedAt || '').trim(),
     },
+    campaigns: Array.isArray(parsed.campaigns) ? parsed.campaigns : [],
+    campaignRecipients: Array.isArray(parsed.campaignRecipients) ? parsed.campaignRecipients : [],
+    contactOptOuts: Array.isArray(parsed.contactOptOuts) ? parsed.contactOptOuts : [],
   };
 }
 

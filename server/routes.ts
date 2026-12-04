@@ -85,6 +85,10 @@ import {
 } from './store.ts';
 import { createSyncJob, getSyncJob, runServerSyncJob, startAsyncServerSync } from './syncWorker.ts';
 import type {
+  CampaignRecord,
+  CampaignType,
+  CampaignRecipientRecord,
+  ContactOptOutRecord,
   Customer,
   FinancialTransaction,
   GatewayConfig,
@@ -4867,6 +4871,264 @@ export function createApiRouter(): express.Router {
       return;
     }
     res.json({ success: true, message: 'Backup restaurado com sucesso!' });
+  });
+
+  // =========================================================================
+  // CAMPAIGN & INTELLIGENT DISPATCH MODULE
+  // =========================================================================
+
+  router.get('/campaigns', requireAuth, (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    if (!db.campaigns) db.campaigns = [];
+    if (!db.campaignRecipients) db.campaignRecipients = [];
+    if (!db.contactOptOuts) db.contactOptOuts = [];
+
+    const tenantCampaigns = db.campaigns
+      .filter((c) => c.tenantId === tenantId)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map((c) => {
+        const recipients = db.campaignRecipients!.filter((r) => r.campanhaId === c.id);
+        const total = recipients.length;
+        const pendente = recipients.filter((r) => r.status === 'pendente').length;
+        const enviado = recipients.filter(
+          (r) => r.status === 'enviado' || r.status === 'respondeu',
+        ).length;
+        const respondeu = recipients.filter((r) => r.status === 'respondeu').length;
+        const erro = recipients.filter((r) => r.status === 'erro').length;
+        const optOut = recipients.filter((r) => r.status === 'opt_out').length;
+
+        return {
+          ...c,
+          counts: { total, pendente, enviado, respondeu, erro, optOut },
+        };
+      });
+
+    const optOutsCount = db.contactOptOuts.filter((o) => o.tenantId === tenantId).length;
+    res.json({ items: tenantCampaigns, optOutsCount });
+  });
+
+  router.post('/campaigns', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const {
+      nome,
+      tipo,
+      mensagemVariacao1,
+      mensagemVariacao2,
+      imagemUrl,
+      palavraChaveResposta,
+      mensagemRespostaAutomatica,
+      horarioInicio,
+      horarioFim,
+      limiteDiario,
+      delayMinSegundos,
+      delayMaxSegundos,
+      targetAudience,
+      manualPhones,
+      sessaoBaileys,
+      startImmediately,
+    } = req.body || {};
+
+    if (!nome || !mensagemVariacao1) {
+      res.status(400).json({ error: 'Nome da campanha e Mensagem Variação 1 são obrigatórios.' });
+      return;
+    }
+
+    const cleanImageUrl = String(imagemUrl || '').trim();
+    if (cleanImageUrl) {
+      try {
+        await validatePublicHttpsUrl(cleanImageUrl);
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? `URL da imagem inválida: ${err.message}`
+              : 'URL da imagem inválida. Use HTTPS público.',
+        });
+        return;
+      }
+    }
+
+    const db = getDb();
+    if (!db.campaigns) db.campaigns = [];
+    if (!db.campaignRecipients) db.campaignRecipients = [];
+    if (!db.contactOptOuts) db.contactOptOuts = [];
+
+    const resolvedSessionTenantId =
+      req.auth!.role === 'SUPER_ADMIN' && typeof sessaoBaileys === 'string' && sessaoBaileys.trim()
+        ? sessaoBaileys.trim()
+        : tenantId;
+
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const campaignId = newId('cmp');
+    const minSec = Math.max(10, Number(delayMinSegundos) || 45);
+    const maxSec = Math.max(minSec, Number(delayMaxSegundos) || 150);
+
+    const newCamp: CampaignRecord = {
+      id: campaignId,
+      tenantId,
+      nome: String(nome).trim(),
+      tipo: (tipo || 'aviso') as CampaignType,
+      status: startImmediately ? 'rodando' : 'rascunho',
+      mensagemVariacao1: String(mensagemVariacao1).trim(),
+      mensagemVariacao2: String(mensagemVariacao2 || '').trim(),
+      imagemUrl: cleanImageUrl,
+      palavraChaveResposta: String(palavraChaveResposta || '').trim(),
+      mensagemRespostaAutomatica: String(mensagemRespostaAutomatica || '').trim(),
+      horarioInicio: String(horarioInicio || '09:00').trim(),
+      horarioFim: String(horarioFim || '19:00').trim(),
+      limiteDiario: Math.max(1, Number(limiteDiario) || 30),
+      delayMinSegundos: minSec,
+      delayMaxSegundos: maxSec,
+      sessaoBaileys: resolvedSessionTenantId,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const tenantOptOuts = db.contactOptOuts.filter((o) => o.tenantId === tenantId);
+    const isPhoneOptedOut = (phone: string) =>
+      tenantOptOuts.some((o) => whatsappNumbersMatch(o.telefone, phone));
+
+    const targetList: Array<{ name: string; whatsapp: string; customerId?: string }> = [];
+
+    if (targetAudience === 'manual' && typeof manualPhones === 'string') {
+      const lines = manualPhones.split(/[\n,;]+/);
+      for (const line of lines) {
+        const raw = line.trim();
+        if (!raw) continue;
+        // Support "Nome - 5571999999999" or "5571999999999"
+        const digits = raw.replace(/\D/g, '');
+        if (digits.length >= 8) {
+          const namePart = raw.replace(/[\d\s()+-]+/g, ' ').trim();
+          targetList.push({ name: namePart || 'Cliente', whatsapp: digits });
+        }
+      }
+    } else {
+      const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+      const tenantCustomers = (db.customers || []).filter(
+        (c) => c.tenantId === tenantId && isCustomerNotDeleted(c),
+      );
+      for (const cust of tenantCustomers) {
+        const custDigits = cust.whatsapp.replace(/\D/g, '');
+        if (custDigits.length < 8) continue;
+        if (isPhoneOptedOut(custDigits)) continue;
+
+        const effectiveStatus = computeEffectiveCustomerStatus(cust);
+        const expMs = new Date(cust.expiresAt).getTime();
+
+        if (targetAudience === 'active' && effectiveStatus !== 'ACTIVE' && effectiveStatus !== 'EXPIRING') {
+          continue;
+        }
+        if (targetAudience === 'expired') {
+          const isExpiredStatus = effectiveStatus === 'EXPIRED' || effectiveStatus === 'BLOCKED';
+          const withinLast30Days =
+            Number.isFinite(expMs) && expMs <= nowMs && nowMs - expMs <= thirtyDaysMs;
+          if (!isExpiredStatus || !withinLast30Days) continue;
+        }
+
+        targetList.push({ name: cust.name, whatsapp: cust.whatsapp, customerId: cust.id });
+      }
+    }
+
+    const addedPhones: string[] = [];
+    for (const item of targetList) {
+      const clean = item.whatsapp.replace(/\D/g, '');
+      if (!clean || clean.length < 8) continue;
+      if (isPhoneOptedOut(clean)) continue;
+      if (addedPhones.some((existing) => whatsappNumbersMatch(existing, clean))) continue;
+      addedPhones.push(clean);
+
+      db.campaignRecipients.push({
+        id: newId('cpr'),
+        campanhaId: campaignId,
+        tenantId,
+        clienteId: item.customerId || null,
+        nome: item.name,
+        telefone: clean,
+        status: 'pendente',
+        variacaoUsada: '1',
+      });
+    }
+
+    db.campaigns.push(newCamp);
+    persistStore();
+    res.json({
+      ok: true,
+      campaign: {
+        ...newCamp,
+        counts: {
+          total: addedPhones.length,
+          pendente: addedPhones.length,
+          enviado: 0,
+          respondeu: 0,
+          erro: 0,
+          optOut: 0,
+        },
+      },
+      recipientsCount: addedPhones.length,
+    });
+  });
+
+  router.post('/campaigns/:id/action', requireAuth, (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const campaignId = req.params.id;
+    const action = String(req.body?.action || '').trim();
+
+    const db = getDb();
+    if (!db.campaigns) db.campaigns = [];
+    const camp = db.campaigns.find((c) => c.id === campaignId && c.tenantId === tenantId);
+    if (!camp) {
+      res.status(404).json({ error: 'Campanha não encontrada.' });
+      return;
+    }
+
+    if (action === 'start' || action === 'resume') {
+      camp.status = 'rodando';
+    } else if (action === 'pause') {
+      camp.status = 'pausada';
+    } else if (action === 'cancel') {
+      camp.status = 'cancelada';
+    } else {
+      res.status(400).json({ error: 'Ação inválida.' });
+      return;
+    }
+
+    camp.updatedAt = new Date().toISOString();
+    persistStore();
+    res.json({ ok: true, campaign: camp });
+  });
+
+  router.delete('/campaigns/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const campaignId = req.params.id;
+
+    const db = getDb();
+    if (!db.campaigns) db.campaigns = [];
+    if (!db.campaignRecipients) db.campaignRecipients = [];
+
+    const idx = db.campaigns.findIndex((c) => c.id === campaignId && c.tenantId === tenantId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Campanha não encontrada.' });
+      return;
+    }
+
+    db.campaigns.splice(idx, 1);
+    db.campaignRecipients = db.campaignRecipients.filter((r) => r.campanhaId !== campaignId);
+    persistStore();
+
+    res.json({ ok: true });
+  });
+
+  router.get('/campaigns/:id/recipients', requireAuth, (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const campaignId = req.params.id;
+
+    const db = getDb();
+    if (!db.campaignRecipients) db.campaignRecipients = [];
+    const recipients = db.campaignRecipients.filter((r) => r.campanhaId === campaignId && r.tenantId === tenantId);
+
+    res.json({ items: recipients });
   });
 
   return router;

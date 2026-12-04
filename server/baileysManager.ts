@@ -243,6 +243,69 @@ async function processQueue(tenantId: string) {
   entry.processing = false;
 }
 
+export function isBotQueueBusy(tenantId: string): boolean {
+  const entry = sessionQueues.get(tenantId);
+  return Boolean(entry && (entry.processing || entry.queue.length > 0));
+}
+
+export async function sendBaileysCampaignMessage(params: {
+  sessionTenantId: string;
+  toWhatsapp: string;
+  text: string;
+  imageUrl?: string;
+}): Promise<{ delivered: boolean; reason: string }> {
+  const rt = runtimes.get(params.sessionTenantId);
+  if (!rt || rt.status !== 'CONNECTED' || !rt.socket) {
+    return { delivered: false, reason: 'Sessão Baileys desconectada.' };
+  }
+
+  const digits = String(params.toWhatsapp || '').replace(/\D/g, '');
+  if (!digits || digits.length < 8) {
+    return { delivered: false, reason: 'Telefone inválido.' };
+  }
+
+  try {
+    let targetJid = `${digits}@s.whatsapp.net`;
+    try {
+      const checks = await rt.socket.onWhatsApp(digits);
+      if (Array.isArray(checks) && checks[0]?.exists && checks[0]?.jid) {
+        targetJid = checks[0].jid;
+      }
+    } catch {
+      // keep fallback jid
+    }
+
+    await rt.socket.presenceSubscribe(targetJid).catch(() => undefined);
+    await rt.socket.sendPresenceUpdate('composing', targetJid).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 1800 + Math.floor(Math.random() * 1200)));
+
+    const botMsgId = generateBotMessageId();
+    const imgUrl = (params.imageUrl || '').trim();
+    let sent: unknown;
+    if (imgUrl && (imgUrl.startsWith('https://') || imgUrl.startsWith('http://'))) {
+      sent = await rt.socket.sendMessage(
+        targetJid,
+        { image: { url: imgUrl }, caption: params.text },
+        { messageId: botMsgId },
+      );
+    } else {
+      sent = await rt.socket.sendMessage(
+        targetJid,
+        { text: params.text },
+        { messageId: botMsgId },
+      );
+    }
+    trackSentMessage(sent);
+    await rt.socket.sendPresenceUpdate('paused', targetJid).catch(() => undefined);
+    return { delivered: true, reason: 'Enviado com sucesso.' };
+  } catch (err) {
+    return {
+      delivered: false,
+      reason: err instanceof Error ? err.message : 'Erro ao enviar campanha via Baileys.',
+    };
+  }
+}
+
 export interface HumanizedResponseParams {
   sock: WASocket;
   remoteJid: string;
@@ -617,6 +680,88 @@ export async function connectBaileysSession(
             );
           if (!chatInAiMode && !isExplicitSelfTrigger) {
             continue;
+          }
+        }
+
+        const trimmedIncoming = incomingText.trim().toLowerCase();
+        if (!chatInAiMode && !isFromMeSelfChat && trimmedIncoming) {
+          const db = getDb();
+          const cleanPhone = extractJidPhoneDigits(effectiveRemoteJid) || effectiveRemoteJid.replace(/\D/g, '');
+
+          if (trimmedIncoming === 'sair' || trimmedIncoming === 'parar') {
+            if (!db.contactOptOuts) db.contactOptOuts = [];
+            if (!db.contactOptOuts.some((o) => o.tenantId === tenantId && whatsappNumbersMatch(o.telefone, cleanPhone))) {
+              db.contactOptOuts.push({
+                tenantId,
+                telefone: cleanPhone,
+                createdAt: new Date().toISOString(),
+              });
+            }
+            if (db.campaignRecipients) {
+              for (const r of db.campaignRecipients) {
+                if (r.tenantId === tenantId && whatsappNumbersMatch(r.telefone, cleanPhone)) {
+                  r.status = 'opt_out';
+                }
+              }
+            }
+            persistStore();
+            const botMsgId = generateBotMessageId();
+            const sent = await sock
+              .sendMessage(
+                replyJid,
+                {
+                  text: 'Tudo certo! Você foi removido da nossa lista de promoções e não receberá mais campanhas.',
+                },
+                { messageId: botMsgId },
+              )
+              .catch(() => undefined);
+            trackSentMessage(sent);
+            continue;
+          }
+
+          if (
+            db.campaigns &&
+            db.campaignRecipients &&
+            !/^(1|2|3|5|0|9)$/.test(trimmedIncoming)
+          ) {
+            const recentThresholdMs = Date.now() - 14 * 24 * 60 * 60 * 1000;
+            const eligibleCampaigns = db.campaigns.filter(
+              (c) =>
+                c.tenantId === tenantId &&
+                (c.status === 'rodando' || c.status === 'concluida') &&
+                Boolean(c.palavraChaveResposta?.trim()),
+            );
+            let handledCampaignReply = false;
+            for (const camp of eligibleCampaigns) {
+              if (trimmedIncoming === camp.palavraChaveResposta.trim().toLowerCase()) {
+                const recipient = db.campaignRecipients.find(
+                  (r) =>
+                    r.campanhaId === camp.id &&
+                    whatsappNumbersMatch(r.telefone, cleanPhone) &&
+                    r.status === 'enviado' &&
+                    (!r.enviadoEm || new Date(r.enviadoEm).getTime() >= recentThresholdMs),
+                );
+                if (recipient) {
+                  recipient.status = 'respondeu';
+                  recipient.respondeuEm = new Date().toISOString();
+                  persistStore();
+
+                  const autoReply =
+                    camp.mensagemRespostaAutomatica?.trim() ||
+                    'Obrigado por responder! Recebemos sua mensagem com sucesso.';
+                  const botMsgId = generateBotMessageId();
+                  const sent = await sock
+                    .sendMessage(replyJid, { text: autoReply }, { messageId: botMsgId })
+                    .catch(() => undefined);
+                  trackSentMessage(sent);
+                  handledCampaignReply = true;
+                  break;
+                }
+              }
+            }
+            if (handledCampaignReply) {
+              continue;
+            }
           }
         }
 

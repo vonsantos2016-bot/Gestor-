@@ -13,6 +13,7 @@ import { createServer as createViteServer } from 'vite';
 import { createApiRouter } from './server/routes.ts';
 import { runBillingCollectionSequence } from './server/billingEngine.ts';
 import { restoreBaileysSessions } from './server/baileysManager.ts';
+import { startCampaignWorker } from './server/campaignWorker.ts';
 import { initStore } from './server/store.ts';
 
 process.on('uncaughtException', (err) => {
@@ -107,6 +108,7 @@ async function startServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`PainelSync server listening on http://0.0.0.0:${PORT}`);
     void restoreBaileysSessions();
+    startCampaignWorker();
   });
 }
 

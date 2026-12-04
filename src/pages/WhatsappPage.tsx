@@ -1566,7 +1566,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               (8s–18s), gera o link público e acompanha o bloqueio/renovação automática.
             </p>
             <p className="text-xs text-slate-500 font-mono mt-1">
-              Cron automático: 09:00, 14:00 e 18:00 (America/Sao_Paulo) · Endpoint: POST /api/cron/regua-cobranca
+              Cron automático: 09:00 (America/Sao_Paulo) · Endpoint: POST /api/cron/regua-cobranca
             </p>
           </div>
 

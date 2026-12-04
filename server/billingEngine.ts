@@ -604,6 +604,35 @@ export interface CollectionSequenceSummary {
   invoices: Invoice[];
 }
 
+export function isBillingCronTargetTime(date: Date = new Date()): {
+  isTarget: boolean;
+  dateKey: string;
+  hour: number;
+  minute: number;
+} {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).formatToParts(date);
+
+  const year = parts.find((p) => p.type === 'year')?.value || '1970';
+  const month = parts.find((p) => p.type === 'month')?.value || '01';
+  const day = parts.find((p) => p.type === 'day')?.value || '01';
+  const hour = Number.parseInt(parts.find((p) => p.type === 'hour')?.value || '0', 10);
+  const minute = Number.parseInt(parts.find((p) => p.type === 'minute')?.value || '0', 10);
+  const dateKey = `${year}-${month}-${day}`;
+
+  // Executa exclusivamente às 09:00 (America/Sao_Paulo) uma única vez ao dia (tolerância 09:00..09:30)
+  const isTarget = hour === 9 && minute <= 30;
+
+  return { isTarget, dateKey, hour, minute };
+}
+
 export async function runBillingCollectionSequence(options?: {
   tenantId?: string;
   referenceDate?: Date;

@@ -3240,6 +3240,43 @@ test('Option 0 activates human-agent pause and sending a new invoice (Cobrar no 
   assert.equal(immediateOption2.action, 'ACCESS_DATA');
 });
 
+test('isBillingCronTargetTime triggers exclusively at 09:00 America/Sao_Paulo and ignores other times (14:00, 18:00)', async () => {
+  const { isBillingCronTargetTime } = await import('./billingEngine.ts');
+
+  // 12:00 UTC = 09:00 America/Sao_Paulo
+  const at0900 = new Date('2026-12-04T12:00:00Z');
+  const res0900 = isBillingCronTargetTime(at0900);
+  assert.equal(res0900.isTarget, true);
+  assert.equal(res0900.hour, 9);
+  assert.equal(res0900.minute, 0);
+  assert.equal(res0900.dateKey, '2026-12-04');
+
+  // 12:15 UTC = 09:15 America/Sao_Paulo (within 30-min window)
+  const at0915 = new Date('2026-12-04T12:15:00Z');
+  assert.equal(isBillingCronTargetTime(at0915).isTarget, true);
+
+  // 11:59 UTC = 08:59 America/Sao_Paulo -> false
+  const at0859 = new Date('2026-12-04T11:59:00Z');
+  assert.equal(isBillingCronTargetTime(at0859).isTarget, false);
+
+  // 12:31 UTC = 09:31 America/Sao_Paulo -> false
+  const at0931 = new Date('2026-12-04T12:31:00Z');
+  assert.equal(isBillingCronTargetTime(at0931).isTarget, false);
+
+  // 17:00 UTC = 14:00 America/Sao_Paulo (previous schedule removed) -> false
+  const at1400 = new Date('2026-12-04T17:00:00Z');
+  const res1400 = isBillingCronTargetTime(at1400);
+  assert.equal(res1400.isTarget, false);
+  assert.equal(res1400.hour, 14);
+
+  // 21:00 UTC = 18:00 America/Sao_Paulo (previous schedule removed) -> false
+  const at1800 = new Date('2026-12-04T21:00:00Z');
+  const res1800 = isBillingCronTargetTime(at1800);
+  assert.equal(res1800.isTarget, false);
+  assert.equal(res1800.hour, 18);
+});
+
+
 
 
 

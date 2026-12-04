@@ -11,7 +11,7 @@ process.env.TMP = customTmp;
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { createApiRouter } from './server/routes.ts';
-import { runBillingCollectionSequence } from './server/billingEngine.ts';
+import { isBillingCronTargetTime, runBillingCollectionSequence } from './server/billingEngine.ts';
 import { restoreBaileysSessions } from './server/baileysManager.ts';
 import { startCampaignWorker } from './server/campaignWorker.ts';
 import { refreshExpiringGatewayTokens } from './server/gatewayOAuth.ts';
@@ -55,27 +55,14 @@ async function startServer() {
     });
   }
 
-  // Internal Cron Scheduler for Billing Collection (Business Hours: 09:00, 14:00, 18:00 America/Sao_Paulo)
-  let lastRunRunKey = '';
+  // Internal Cron Scheduler for Billing Collection (Once a day at 09:00 America/Sao_Paulo)
+  let lastRunDateKey = '';
   setInterval(() => {
     try {
-      const now = new Date();
-      const saoPauloTimeStr = now.toLocaleString('en-US', {
-        timeZone: 'America/Sao_Paulo',
-        hour12: false,
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-      const [hourStr, minStr] = saoPauloTimeStr.split(':');
-      const hour = Number.parseInt(hourStr, 10);
-      const minute = Number.parseInt(minStr, 10);
-      const dateKey = now.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+      const { isTarget, dateKey } = isBillingCronTargetTime();
 
-      const isTargetHour = (hour === 9 || hour === 14 || hour === 18) && minute <= 35;
-      const runKey = `${dateKey}-${hour}`;
-
-      if (isTargetHour && lastRunRunKey !== runKey) {
-        lastRunRunKey = runKey;
+      if (isTarget && lastRunDateKey !== dateKey) {
+        lastRunDateKey = dateKey;
         void runBillingCollectionSequence().catch((err) => {
           console.error('Automated billing cron execution error:', err);
         });
@@ -83,7 +70,7 @@ async function startServer() {
     } catch (err) {
       console.error('Automated billing cron interval error:', err);
     }
-  }, 30 * 60 * 1000);
+  }, 60 * 1000);
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`PainelSync server listening on http://0.0.0.0:${PORT}`);

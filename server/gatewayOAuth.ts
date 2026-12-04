@@ -81,11 +81,13 @@ export function resolveWebhookOrigin(candidateOrigin?: string): string {
 
   const clean = (candidateOrigin || '').trim().replace(/\/+$/, '');
   if (clean) {
-    const isLocal =
+    const isLocalOrPreview =
       clean.includes('localhost') ||
       clean.includes('127.0.0.1') ||
+      clean.includes('ais-dev-') ||
+      clean.includes('ais-pre-') ||
       clean.startsWith('http://');
-    if (!isLocal) {
+    if (!isLocalOrPreview) {
       return clean;
     }
   }
@@ -93,7 +95,13 @@ export function resolveWebhookOrigin(candidateOrigin?: string): string {
   const envUrl = (process.env.APP_URL || process.env.PUBLIC_URL || '')
     .trim()
     .replace(/\/+$/, '');
-  if (envUrl) return envUrl;
+  const isEnvPreview =
+    envUrl.includes('localhost') ||
+    envUrl.includes('127.0.0.1') ||
+    envUrl.includes('ais-dev-') ||
+    envUrl.includes('ais-pre-') ||
+    envUrl.startsWith('http://');
+  if (envUrl && !isEnvPreview) return envUrl;
 
   return DEFAULT_PUBLIC_ORIGIN;
 }

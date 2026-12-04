@@ -402,6 +402,15 @@ export const api = {
     request<{ charge: PixCharge; gatewayLabel: string }>(`/api/gateways/${id}/test-pix`, {
       method: 'POST',
     }),
+  verifyGatewayConnection: (id: string) =>
+    request<{
+      ok: boolean;
+      connectionStatus: string;
+      message: string;
+      item: GatewayItem;
+    }>(`/api/gateways/${id}/verify-connection`, {
+      method: 'POST',
+    }),
   getMercadoPagoOAuthUrl: () =>
     request<{ url: string; redirectUri: string; state: string }>('/api/gateway/mercadopago/connect'),
   getPagBankOAuthUrl: () =>

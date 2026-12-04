@@ -196,7 +196,9 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
       ctx.webhookUrl &&
       ctx.webhookUrl.startsWith('https://') &&
       !ctx.webhookUrl.includes('localhost') &&
-      !ctx.webhookUrl.includes('127.0.0.1')
+      !ctx.webhookUrl.includes('127.0.0.1') &&
+      !ctx.webhookUrl.includes('ais-dev-') &&
+      !ctx.webhookUrl.includes('ais-pre-')
         ? ctx.webhookUrl
         : buildGatewayWebhookUrl('MERCADO_PAGO', ctx.gateway.tenantId, candidateOrigin);
 
@@ -233,15 +235,22 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
     }
 
     if (!resp.ok) {
+      const jsonObj = json && typeof json === 'object' ? (json as Record<string, unknown>) : null;
+      const causes = Array.isArray(jsonObj?.cause)
+        ? (jsonObj.cause as Array<Record<string, unknown>>)
+            .map((c) => String(c.description || c.code || '').trim())
+            .filter(Boolean)
+            .join('; ')
+        : '';
       const apiMsg =
-        (json && typeof json === 'object' && String((json as Record<string, unknown>).message || '')) ||
+        (jsonObj && String(jsonObj.message || jsonObj.error_description || jsonObj.error || '')) ||
         `HTTP ${resp.status}`;
-      throw new Error(`Mercado Pago recusou a cobrança: ${apiMsg}`);
+      throw new Error(`Mercado Pago recusou a cobrança: ${apiMsg}${causes ? ` (${causes})` : ''}`);
     }
 
     const extracted = extractPixPayloadFromJson(json);
     if (!extracted.brCode) {
-      throw new Error('Mercado Pago não retornou o código Pix Copia e Cola.');
+      throw new Error('Mercado Pago não retornou o código Pix Copia e Cola. Verifique se sua conta possui chave PIX ativa.');
     }
     const finalTxid = extracted.txid || txid;
     const qrCodeDataUrl = await generatePixQrDataUrl(extracted.brCode);
@@ -608,24 +617,31 @@ class StandardPixStrategy implements PaymentGatewayStrategy {
         'next_action.pix_display_qr_code.data',
         'id',
       );
-      if (extracted.brCode) {
-        const qrCodeDataUrl = await generatePixQrDataUrl(extracted.brCode);
-        return {
-          txid: extracted.txid || txid,
-          brCode: extracted.brCode,
-          qrCodeDataUrl,
-          liveApiCalled: true,
-          message: 'Cobrança Pix gerada em produção via Stripe.',
-        };
+      if (!extracted.brCode) {
+        throw new Error('Stripe não retornou o código Pix Copia e Cola.');
       }
+      const qrCodeDataUrl = await generatePixQrDataUrl(extracted.brCode);
+      return {
+        txid: extracted.txid || txid,
+        brCode: extracted.brCode,
+        qrCodeDataUrl,
+        providerReferenceId: extracted.txid || undefined,
+        liveApiCalled: true,
+        message: 'Cobrança Pix gerada em produção via Stripe.',
+      };
     }
 
-    // Fallback EMVCo local signing using configured merchant Pix key when provider requires mTLS gateway proxy
+    if (!ctx.gateway.pixKey) {
+      throw new Error(`Chave PIX recebedora obrigatória não configurada para ${this.provider} em produção.`);
+    }
+
+    // EMVCo signing using configured merchant Pix key when provider requires mTLS gateway proxy
     const txid = generateTxId(ctx.txidPrefix || 'PIX');
     const brCode = buildPixBrCode({
       txid,
       amountCents: ctx.amountCents,
       merchantName: ctx.merchantName,
+      pixKey: ctx.gateway.pixKey,
       provider: this.provider,
     });
     const qrCodeDataUrl = await generatePixQrDataUrl(brCode);
@@ -634,7 +650,7 @@ class StandardPixStrategy implements PaymentGatewayStrategy {
       brCode,
       qrCodeDataUrl,
       liveApiCalled: false,
-      message: `Cobrança Pix gerada para ${this.provider} com credenciais verificadas.`,
+      message: `Cobrança Pix gerada para ${this.provider} com chave PIX verificada.`,
     };
   }
 }
@@ -672,7 +688,9 @@ class PagbankStrategy implements PaymentGatewayStrategy {
       ctx.webhookUrl &&
       ctx.webhookUrl.startsWith('https://') &&
       !ctx.webhookUrl.includes('localhost') &&
-      !ctx.webhookUrl.includes('127.0.0.1')
+      !ctx.webhookUrl.includes('127.0.0.1') &&
+      !ctx.webhookUrl.includes('ais-dev-') &&
+      !ctx.webhookUrl.includes('ais-pre-')
         ? ctx.webhookUrl
         : buildGatewayWebhookUrl('PAGBANK', ctx.gateway.tenantId, candidateOrigin, txid);
 
@@ -719,29 +737,38 @@ class PagbankStrategy implements PaymentGatewayStrategy {
     }
 
     if (!resp.ok) {
-      const apiMsg = (json && typeof json === 'object' && String((json as Record<string, unknown>).message || '')) || `HTTP ${resp.status}`;
-      throw new Error(`PagBank recusou a cobrança: ${apiMsg}`);
+      const jsonObj = json && typeof json === 'object' ? (json as Record<string, unknown>) : null;
+      const errMsgs = Array.isArray(jsonObj?.error_messages)
+        ? (jsonObj.error_messages as Array<Record<string, unknown>>)
+            .map((e) => String(e.description || e.message || e.code || '').trim())
+            .filter(Boolean)
+            .join('; ')
+        : '';
+      const apiMsg =
+        (jsonObj && String(jsonObj.message || jsonObj.error_description || '')) ||
+        `HTTP ${resp.status}`;
+      throw new Error(`PagBank recusou a cobrança: ${apiMsg}${errMsgs ? ` (${errMsgs})` : ''}`);
     }
 
-    const qrCodes = Array.isArray((json as Record<string, unknown>)?.qr_codes)
-      ? ((json as Record<string, unknown>).qr_codes as Array<Record<string, unknown>>)
+    const jsonObj = (json && typeof json === 'object' ? json : {}) as Record<string, unknown>;
+    const qrCodes = Array.isArray(jsonObj.qr_codes)
+      ? (jsonObj.qr_codes as Array<Record<string, unknown>>)
       : [];
     const qrCodeObj = qrCodes[0] || {};
-    const brCode = String(qrCodeObj.text || qrCodeObj.qr_code || '');
+    const brCode = String(qrCodeObj.text || qrCodeObj.qr_code || '').trim();
     if (!brCode) {
-      const fallback = await generateSandboxCharge(ctx);
-      return {
-        ...fallback,
-        liveApiCalled: true,
-        message: 'Cobrança Pix gerada via PagBank (API).',
-      };
+      throw new Error(
+        'PagBank não retornou o código Pix Copia e Cola. Verifique se a conta possui chave PIX habilitada e escopo payments.create.',
+      );
     }
 
+    const orderId = jsonObj.id ? String(jsonObj.id).trim() : undefined;
     const qrCodeDataUrl = await generatePixQrDataUrl(brCode);
     return {
       txid,
       brCode,
       qrCodeDataUrl,
+      providerReferenceId: orderId,
       liveApiCalled: true,
       message: 'Cobrança Pix gerada em produção via PagBank.',
     };

@@ -838,64 +838,88 @@ export async function processWhatsappChatbotMessage(
         const webhookUrl = baseHostUrl
           ? `${baseHostUrl.replace(/\/$/, '')}/api/webhooks/pix/${tenantId}/${gateway.provider}`
           : undefined;
-        const generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
-          gateway,
-          amountCents,
-          merchantName: tenant.name,
-          description: `${plan?.name || 'Renovação'} - ${customer.name}`,
-          customerName: customer.name,
-          customerEmail: customer.email || undefined,
-          customerCpfCnpj: customer.cpfCnpj || undefined,
-          webhookUrl,
-          txidPrefix: 'BOT',
-        });
-        const chargeToken = crypto.randomBytes(12).toString('hex');
-        const charge: PixCharge = {
-          id: newId('pix'),
-          tenantId,
-          gatewayId: gateway.id,
-          provider: gateway.provider,
-          customerId: customer.id,
-          description: `${plan?.name || 'Renovação'} - Autoatendimento`,
-          chargeToken,
-          txid: generated.txid,
-          amountCents,
-          brCode: generated.brCode,
-          qrCodeDataUrl: generated.qrCodeDataUrl,
-          status: 'PENDING',
-          sandbox: gateway.sandbox,
-          expiresAt: new Date(nowMs + 60 * 60 * 1000).toISOString(),
-          paidAt: null,
-          createdAt: nowIso,
-        };
-        db.pixCharges.unshift(charge);
-        upsertInvoiceForCharge({
-          tenantId,
-          customer,
-          planId: customer.planId,
-          charge,
-          stage: 'MANUAL',
-          whatsappSent: true,
-        });
-        const payUrl = buildPublicPayUrl(chargeToken, baseHostUrl);
-        const resTpl = formatBotTemplate(
-          wpp.botOption1Renew,
-          'PIX gerado para {{nome}} ({{plano}}) — Valor: {{valor}}\n\nLink de pagamento:\n{{link_pagamento}}\n\nPIX Copia e Cola:\n{{pix_copia_cola}}',
-          {
-            nome: customer.name || 'Cliente',
-            usuario: customer.username,
-            servidor: server?.name || 'Principal',
-            plano: plan?.name || 'Assinatura',
-            valor: formatBrl(amountCents),
-            vencimento: expiryPt,
-            pix_copia_cola: generated.brCode,
-            link_pagamento: payUrl || '',
-            dias: String(plan?.durationDays || 30),
-          },
-        );
-        replyText = resTpl.text;
-        mediaType = resTpl.mediaType;
-        mediaUrl = resTpl.mediaUrl;
+        let generated;
+        try {
+          generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
+            gateway,
+            amountCents,
+            merchantName: tenant.name,
+            description: `${plan?.name || 'Renovação'} - ${customer.name}`,
+            customerName: customer.name,
+            customerEmail: customer.email || undefined,
+            customerCpfCnpj: customer.cpfCnpj || undefined,
+            webhookUrl,
+            txidPrefix: 'BOT',
+          });
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Falha ao gerar cobrança PIX no gateway.';
+          actionTaken = 'RENEW_PIX_ERROR';
+          addIntegrationLog({
+            tenantId,
+            action: 'CHATBOT_PIX_ERROR',
+            engine: `PIX_${gateway.provider}`,
+            status: 'ERROR',
+            summary: `Falha ao gerar PIX via Chatbot para ${customer.name}: ${errMsg}`,
+            durationMs: Date.now() - nowMs,
+            sandbox: gateway.sandbox,
+            errorScreenshot: null,
+            metadata: { customerId: customer.id, provider: gateway.provider },
+          });
+          replyText =
+            'Não foi possível gerar o PIX automático neste momento devido a uma indisponibilidade no gateway de pagamento. Digite *0* para falar com um atendente.';
+          generated = null;
+        }
+
+        if (generated) {
+          const chargeToken = crypto.randomBytes(12).toString('hex');
+          const charge: PixCharge = {
+            id: newId('pix'),
+            tenantId,
+            gatewayId: gateway.id,
+            provider: gateway.provider,
+            customerId: customer.id,
+            description: `${plan?.name || 'Renovação'} - Autoatendimento`,
+            chargeToken,
+            txid: generated.txid,
+            providerReferenceId: generated.providerReferenceId,
+            amountCents,
+            brCode: generated.brCode,
+            qrCodeDataUrl: generated.qrCodeDataUrl,
+            status: 'PENDING',
+            sandbox: gateway.sandbox,
+            expiresAt: new Date(nowMs + 60 * 60 * 1000).toISOString(),
+            paidAt: null,
+            createdAt: nowIso,
+          };
+          db.pixCharges.unshift(charge);
+          upsertInvoiceForCharge({
+            tenantId,
+            customer,
+            planId: customer.planId,
+            charge,
+            stage: 'MANUAL',
+            whatsappSent: true,
+          });
+          const payUrl = buildPublicPayUrl(chargeToken, baseHostUrl);
+          const resTpl = formatBotTemplate(
+            wpp.botOption1Renew,
+            'PIX gerado para {{nome}} ({{plano}}) — Valor: {{valor}}\n\nLink de pagamento:\n{{link_pagamento}}\n\nPIX Copia e Cola:\n{{pix_copia_cola}}',
+            {
+              nome: customer.name || 'Cliente',
+              usuario: customer.username,
+              servidor: server?.name || 'Principal',
+              plano: plan?.name || 'Assinatura',
+              valor: formatBrl(amountCents),
+              vencimento: expiryPt,
+              pix_copia_cola: generated.brCode,
+              link_pagamento: payUrl || '',
+              dias: String(plan?.durationDays || 30),
+            },
+          );
+          replyText = resTpl.text;
+          mediaType = resTpl.mediaType;
+          mediaUrl = resTpl.mediaUrl;
+        }
       }
     }
   } else if (command === '2') {

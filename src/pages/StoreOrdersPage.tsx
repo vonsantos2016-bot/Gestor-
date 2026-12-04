@@ -294,7 +294,7 @@ export function StoreOrdersPage({ onNotify }: StoreOrdersPageProps) {
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                           </a>
-                          {ord.status === 'PENDING' && (
+                          {ord.status === 'PENDING' && Boolean(ord.sandbox) && (
                             <button
                               type="button"
                               onClick={() => void handleSimulateOrderPay(ord)}

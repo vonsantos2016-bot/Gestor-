@@ -245,6 +245,10 @@ export interface GatewayItem {
   oauthConnected: boolean;
   oauthUserNickname?: string;
   oauthTokenExpiresAt?: string;
+  connectionMode?: 'OAUTH' | 'MANUAL' | 'NONE';
+  connectionStatus?: 'PRODUCTION_CONNECTED' | 'SANDBOX' | 'TOKEN_EXPIRED' | 'DISCONNECTED';
+  isTokenExpired?: boolean;
+  hasRefreshToken?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -441,6 +445,7 @@ export interface StoreOrder {
   status: 'PENDING' | 'PAID' | 'DELIVERED' | 'CANCELED';
   deliveredVouchers: string[];
   whatsappDelivered: boolean;
+  sandbox?: boolean;
   paidAt: string | null;
   createdAt: string;
   updatedAt: string;

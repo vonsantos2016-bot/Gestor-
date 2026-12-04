@@ -220,11 +220,38 @@ export async function reconcilePaidPixAndRenew(params: {
     };
   }
 
+  if (!isPaid) {
+    addIntegrationLog({
+      tenantId,
+      action: 'WEBHOOK_RECEIVED',
+      engine: 'PIX_WEBHOOK',
+      status: statusRaw === 'UNVERIFIED' ? 'ERROR' : charge.sandbox ? 'SANDBOX' : 'SUCCESS',
+      summary: `Webhook recebido de ${provider} para ${charge.txid} com status "${statusRaw || 'DESCONHECIDO'}" (não conciliado).`,
+      durationMs: Date.now() - start,
+      sandbox: charge.sandbox,
+      errorScreenshot: null,
+      metadata: {
+        gateway: provider,
+        txid: charge.txid,
+        status: statusRaw || null,
+      },
+    });
+    return {
+      matched: true,
+      reconciled: false,
+      charge,
+      invoice,
+      renewedCustomerName: null,
+      remoteRenewed: invoice?.remoteRenewed ?? false,
+      whatsappReceiptSent: false,
+    };
+  }
+
   let renewedCustomerName: string | null = null;
   let remoteRenewed = invoice?.remoteRenewed ?? false;
   let whatsappReceiptSent = false;
 
-  if (isPaid && (charge.status !== 'PAID' || invoice?.status !== 'PAID')) {
+  if (charge.status !== 'PAID' || invoice?.status !== 'PAID') {
     reconcilingPixChargeLocks.add(charge.id);
     try {
     const nowIso = new Date().toISOString();
@@ -674,6 +701,7 @@ export async function runBillingCollectionSequence(options?: {
           description: `${plan?.name || 'Renovação'} (${stage})`,
           chargeToken,
           txid: generated.txid,
+          providerReferenceId: generated.providerReferenceId,
           amountCents,
           brCode: generated.brCode,
           qrCodeDataUrl: generated.qrCodeDataUrl,

@@ -211,6 +211,7 @@ export interface PixCharge {
   description?: string;
   chargeToken?: string;
   txid: string;
+  providerReferenceId?: string;
   amountCents: number;
   brCode: string;
   qrCodeDataUrl: string;

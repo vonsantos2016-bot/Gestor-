@@ -292,7 +292,9 @@ test('ensureFreshGatewayAccessToken renova tokens OAuth expirando de Mercado Pag
     oauthTokenExpiresAt: expiredIso,
   });
 
-  db.pagbankConnections = db.pagbankConnections || [];
+  db.pagbankConnections = (db.pagbankConnections || []).filter(
+    (c) => c.tenantId !== 'tnt_refresh_test',
+  );
   db.pagbankConnections.push({
     id: 'pbk_refresh_test',
     tenantId: 'tnt_refresh_test',
@@ -342,6 +344,301 @@ test('ensureFreshGatewayAccessToken renova tokens OAuth expirando de Mercado Pag
     assert.equal(decryptSecret(conn?.accessTokenEnc || ''), 'new_pbk_access_999');
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('PagbankStrategy em produção lança erro explícito sem fallback para Sandbox quando qr_codes está ausente', async () => {
+  const gateway = buildGateway({
+    provider: 'PAGBANK',
+    sandbox: false,
+    oauthConnected: true,
+    oauthAccessTokenEnc: encryptSecret('pbk_live_token'),
+    oauthTokenExpiresAt: new Date(Date.now() + 86400_000).toISOString(),
+  });
+  const strategy = getPaymentGatewayStrategy('PAGBANK');
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('api.pagseguro.com/orders')) {
+      return new Response(
+        JSON.stringify({ id: 'ORDE_EMPTY_QR', qr_codes: [] }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      () =>
+        strategy.gerarCobranca({
+          gateway,
+          amountCents: 3500,
+          merchantName: 'TopGestor',
+          description: 'Mensalidade',
+        }),
+      /código Pix Copia e Cola/,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('sanitizeGateway calcula PRODUCTION_CONNECTED, TOKEN_EXPIRED e DISCONNECTED corretamente', async () => {
+  const { sanitizeGateway } = await import('../routes.ts');
+  const { initStore } = await import('../store.ts');
+  await initStore();
+
+  const demoPlaceholderGw = buildGateway({
+    sandbox: false,
+    active: true,
+    apiKeyEnc: encryptSecret('APP_USR_SANDBOX_DEMO_KEY'),
+  });
+  assert.equal(sanitizeGateway(demoPlaceholderGw).connectionStatus, 'DISCONNECTED');
+  assert.equal(sanitizeGateway(demoPlaceholderGw).connectionMode, 'NONE');
+
+  const expiredWithoutRefresh = buildGateway({
+    provider: 'MERCADO_PAGO',
+    sandbox: false,
+    active: true,
+    apiKeyEnc: '',
+    oauthConnected: true,
+    oauthAccessTokenEnc: encryptSecret('expired_token'),
+    oauthRefreshTokenEnc: '',
+    oauthTokenExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+  });
+  assert.equal(sanitizeGateway(expiredWithoutRefresh).connectionStatus, 'TOKEN_EXPIRED');
+
+  const prodManual = buildGateway({
+    sandbox: false,
+    active: true,
+    apiKeyEnc: encryptSecret('APP_USR-live-real-token-12345'),
+  });
+  assert.equal(sanitizeGateway(prodManual).connectionStatus, 'PRODUCTION_CONNECTED');
+  assert.equal(sanitizeGateway(prodManual).connectionMode, 'MANUAL');
+});
+
+test('Simulação bloqueada sem auth, bloqueada em produção, e webhooks MP/PagBank validam API oficial antifraude', async () => {
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const { createApiRouter } = await import('../routes.ts');
+  const { signAccessToken } = await import('../crypto.ts');
+  const { getDb, initStore } = await import('../store.ts');
+
+  await initStore();
+  const db = getDb();
+  const now = new Date().toISOString();
+  const tenantId = 'tnt_golive_audit';
+  const userId = 'usr_golive_audit';
+
+  db.tenants = db.tenants.filter((t) => t.id !== tenantId);
+  db.users = db.users.filter((u) => u.id !== userId);
+  db.gateways = db.gateways.filter((g) => g.tenantId !== tenantId);
+  db.pixCharges = db.pixCharges.filter((c) => c.tenantId !== tenantId);
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'GoLive Audit Workspace',
+    slug: 'golive-audit',
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 100,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: new Date(Date.now() + 86400_000).toISOString(),
+    createdAt: now,
+  });
+  db.users.push({
+    id: userId,
+    tenantId,
+    name: 'Auditor',
+    email: 'auditor@example.com',
+    passwordHash: 'hash',
+    role: 'TENANT_ADMIN',
+    createdAt: now,
+  });
+
+  db.gateways.push(
+    buildGateway({
+      id: 'gtw_audit_mp',
+      tenantId,
+      provider: 'MERCADO_PAGO',
+      sandbox: false,
+      active: true,
+      webhookSecretEnc: '',
+      apiKeyEnc: encryptSecret('APP_USR_LIVE_MP_KEY'),
+    }),
+    buildGateway({
+      id: 'gtw_audit_pbk',
+      tenantId,
+      provider: 'PAGBANK',
+      sandbox: false,
+      active: true,
+      webhookSecretEnc: '',
+      apiKeyEnc: encryptSecret('PBK_LIVE_KEY'),
+    }),
+  );
+
+  db.pixCharges.push(
+    {
+      id: 'pix_audit_mp',
+      tenantId,
+      gatewayId: 'gtw_audit_mp',
+      provider: 'MERCADO_PAGO',
+      customerId: null,
+      chargeToken: 'tok_audit_prod_mp',
+      txid: 'CUS_MP_REAL_01',
+      providerReferenceId: '9988776655',
+      amountCents: 3500,
+      brCode: '000201',
+      qrCodeDataUrl: 'data:image/png;base64,abc',
+      status: 'PENDING',
+      sandbox: false,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      paidAt: null,
+      createdAt: now,
+    },
+    {
+      id: 'pix_audit_pbk',
+      tenantId,
+      gatewayId: 'gtw_audit_pbk',
+      provider: 'PAGBANK',
+      customerId: null,
+      chargeToken: 'tok_audit_prod_pbk',
+      txid: 'CUS_PBK_REAL_01',
+      providerReferenceId: 'ORDE_LIVE_01',
+      amountCents: 3500,
+      brCode: '000201',
+      qrCodeDataUrl: 'data:image/png;base64,abc',
+      status: 'PENDING',
+      sandbox: false,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      paidAt: null,
+      createdAt: now,
+    },
+    {
+      id: 'pix_audit_sandbox',
+      tenantId,
+      gatewayId: 'gtw_audit_mp',
+      provider: 'MERCADO_PAGO',
+      customerId: null,
+      chargeToken: 'tok_audit_sbx',
+      txid: 'SBX_01',
+      amountCents: 3500,
+      brCode: '000201',
+      qrCodeDataUrl: 'data:image/png;base64,abc',
+      status: 'PENDING',
+      sandbox: true,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      paidAt: null,
+      createdAt: now,
+    },
+  );
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createApiRouter());
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const jwt = signAccessToken({ id: userId, tenantId, role: 'TENANT_ADMIN', email: 'auditor@example.com' });
+
+  const originalFetch = globalThis.fetch;
+  const prevNodeEnv = process.env.NODE_ENV;
+  let mpLiveStatus = 'pending';
+  let pbkLiveStatus = 'WAITING';
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('api.mercadopago.com/v1/payments/9988776655')) {
+      return new Response(
+        JSON.stringify({ id: '9988776655', external_reference: 'CUS_MP_REAL_01', status: mpLiveStatus }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('api.pagseguro.com/orders/ORDE_LIVE_01')) {
+      return new Response(
+        JSON.stringify({
+          id: 'ORDE_LIVE_01',
+          reference_id: 'CUS_PBK_REAL_01',
+          charges: [{ id: 'CHAR_1', status: pbkLiveStatus }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    // 1. Simulation requires Bearer auth (401 for unauthenticated public visitors)
+    const unauthSim = await originalFetch(`${baseUrl}/api/public/pay/tok_audit_sbx/simulate`, {
+      method: 'POST',
+    });
+    assert.equal(unauthSim.status, 401);
+
+    // 2. Simulation rejects production charges (403)
+    const prodSim = await originalFetch(`${baseUrl}/api/public/pay/tok_audit_prod_mp/simulate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    assert.equal(prodSim.status, 403);
+
+    // 3. Simulation rejects even sandbox charges when NODE_ENV === 'production'
+    process.env.NODE_ENV = 'production';
+    const envProdSim = await originalFetch(`${baseUrl}/api/public/pay/tok_audit_sbx/simulate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    assert.equal(envProdSim.status, 403);
+    process.env.NODE_ENV = prevNodeEnv;
+
+    // 4. Forged webhook with status: 'PAID' does NOT reconcile while MP API says 'pending'
+    const forgedMp = await originalFetch(`${baseUrl}/api/webhook/mercadopago?tenant_id=${tenantId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ txid: 'CUS_MP_REAL_01', status: 'PAID' }),
+    });
+    const forgedMpJson = (await forgedMp.json()) as { reconciled: boolean; status?: string };
+    assert.equal(forgedMpJson.reconciled, false);
+    assert.equal(db.pixCharges.find((c) => c.id === 'pix_audit_mp')?.status, 'PENDING');
+
+    // 5. Real MP approval reconciles properly
+    mpLiveStatus = 'approved';
+    const realMp = await originalFetch(`${baseUrl}/api/webhook/mercadopago?tenant_id=${tenantId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'payment', data: { id: '9988776655' } }),
+    });
+    const realMpJson = (await realMp.json()) as { reconciled: boolean; status?: string };
+    assert.equal(realMpJson.reconciled, true);
+    assert.equal(db.pixCharges.find((c) => c.id === 'pix_audit_mp')?.status, 'PAID');
+
+    // 6. Forged PagBank webhook with status: 'PAID' does NOT reconcile while PagBank API says 'WAITING'
+    const forgedPbk = await originalFetch(`${baseUrl}/api/webhook/pagbank?tenant_id=${tenantId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reference_id: 'CUS_PBK_REAL_01', charges: [{ status: 'PAID' }] }),
+    });
+    const forgedPbkJson = (await forgedPbk.json()) as { reconciled: boolean };
+    assert.equal(forgedPbkJson.reconciled, false);
+    assert.equal(db.pixCharges.find((c) => c.id === 'pix_audit_pbk')?.status, 'PENDING');
+
+    // 7. Real PagBank PAID reconciles properly
+    pbkLiveStatus = 'PAID';
+    const realPbk = await originalFetch(`${baseUrl}/api/webhook/pagbank?tenant_id=${tenantId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'ORDE_LIVE_01', reference_id: 'CUS_PBK_REAL_01' }),
+    });
+    const realPbkJson = (await realPbk.json()) as { reconciled: boolean };
+    assert.equal(realPbkJson.reconciled, true);
+    assert.equal(db.pixCharges.find((c) => c.id === 'pix_audit_pbk')?.status, 'PAID');
+  } finally {
+    process.env.NODE_ENV = prevNodeEnv;
+    globalThis.fetch = originalFetch;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 

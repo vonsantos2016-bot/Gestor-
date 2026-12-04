@@ -30,7 +30,6 @@ export function PublicPayPage({ chargeToken }: PublicPayPageProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [simulating, setSimulating] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const fetchInfo = useCallback(async () => {
@@ -72,18 +71,6 @@ export function PublicPayPage({ chargeToken }: PublicPayPageProps) {
       setTimeout(() => setCopied(false), 2500);
     } catch {
       // ignore
-    }
-  };
-
-  const handleSandboxConfirm = async () => {
-    setSimulating(true);
-    try {
-      await api.simulatePublicPay(chargeToken);
-      await fetchInfo();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falha ao simular pagamento.');
-    } finally {
-      setSimulating(false);
     }
   };
 
@@ -215,17 +202,6 @@ export function PublicPayPage({ chargeToken }: PublicPayPageProps) {
                   )}
                 </button>
               </div>
-
-              {info.sandbox && (
-                <button
-                  type="button"
-                  disabled={simulating}
-                  onClick={handleSandboxConfirm}
-                  className="w-full px-4 py-2.5 text-xs font-medium text-amber-200 bg-amber-950/60 border border-amber-800 hover:bg-amber-900/60 rounded-xl transition-colors disabled:opacity-50"
-                >
-                  {simulating ? 'Processando simulação...' : 'Simular Pagamento (Modo Preview)'}
-                </button>
-              )}
             </>
           )}
 

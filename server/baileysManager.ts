@@ -211,7 +211,7 @@ interface BotTask {
 
 const sessionQueues = new Map<string, { queue: BotTask[]; processing: boolean }>();
 
-export async function enqueueBotTask(tenantId: string, task: () => Promise<void>): Promise<void> {
+export function enqueueBotTask(tenantId: string, task: () => Promise<void>): Promise<void> {
   let entry = sessionQueues.get(tenantId);
   if (!entry) {
     entry = { queue: [], processing: false };
@@ -221,6 +221,33 @@ export async function enqueueBotTask(tenantId: string, task: () => Promise<void>
   if (!entry.processing) {
     void processQueue(tenantId);
   }
+  return Promise.resolve();
+}
+
+export function enqueueBotTaskWithResult<T>(
+  tenantId: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let entry = sessionQueues.get(tenantId);
+    if (!entry) {
+      entry = { queue: [], processing: false };
+      sessionQueues.set(tenantId, entry);
+    }
+    entry.queue.push({
+      run: async () => {
+        try {
+          const result = await task();
+          resolve(result);
+        } catch (err) {
+          reject(err);
+        }
+      },
+    });
+    if (!entry.processing) {
+      void processQueue(tenantId);
+    }
+  });
 }
 
 async function processQueue(tenantId: string) {
@@ -901,6 +928,7 @@ export async function sendBaileysText(
   tenantId: string,
   toWhatsapp: string,
   text: string,
+  antiBanLevel: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY' = 'REINFORCED',
 ): Promise<{ delivered: boolean; reason: string }> {
   const rt = runtimes.get(tenantId);
   if (!rt || rt.status !== 'CONNECTED' || !rt.socket) {
@@ -915,27 +943,58 @@ export async function sendBaileysText(
     return { delivered: false, reason: 'Número de WhatsApp inválido para envio.' };
   }
 
-  try {
-    let targetJid = `${digits}@s.whatsapp.net`;
-    try {
-      const checks = await rt.socket.onWhatsApp(digits);
-      if (Array.isArray(checks) && checks[0]?.exists && checks[0]?.jid) {
-        targetJid = checks[0].jid;
-      }
-    } catch {
-      // keep fallback jid
+  return enqueueBotTaskWithResult(tenantId, async () => {
+    const currentRt = runtimes.get(tenantId);
+    if (!currentRt || currentRt.status !== 'CONNECTED' || !currentRt.socket) {
+      return {
+        delivered: false,
+        reason: 'WhatsApp (Baileys) desconectou antes do disparo na fila anti-banimento.',
+      };
     }
 
-    const botMsgId = generateBotMessageId();
-    const sent = await rt.socket.sendMessage(targetJid, { text }, { messageId: botMsgId });
-    trackSentMessage(sent);
-    return { delivered: true, reason: 'Enviado via WhatsApp (Baileys).' };
-  } catch (err) {
-    return {
-      delivered: false,
-      reason: err instanceof Error ? err.message : 'Erro ao enviar mensagem via Baileys.',
-    };
-  }
+    try {
+      let targetJid = `${digits}@s.whatsapp.net`;
+      try {
+        const checks = await currentRt.socket.onWhatsApp(digits);
+        if (Array.isArray(checks) && checks[0]?.exists && checks[0]?.jid) {
+          targetJid = checks[0].jid;
+        }
+      } catch {
+        // keep fallback jid
+      }
+
+      try {
+        await currentRt.socket.sendPresenceUpdate('composing', targetJid);
+      } catch {
+        // ignore presence error
+      }
+
+      const [minMs, maxMs] =
+        antiBanLevel === 'MAX_SECURITY'
+          ? [2500, 4500]
+          : antiBanLevel === 'MODERATE'
+            ? [800, 1500]
+            : [1500, 3000];
+      const typingDelay = Math.floor(minMs + Math.random() * (maxMs - minMs));
+      await new Promise((r) => setTimeout(r, typingDelay));
+
+      try {
+        await currentRt.socket.sendPresenceUpdate('paused', targetJid);
+      } catch {
+        // ignore presence error
+      }
+
+      const botMsgId = generateBotMessageId();
+      const sent = await currentRt.socket.sendMessage(targetJid, { text }, { messageId: botMsgId });
+      trackSentMessage(sent);
+      return { delivered: true, reason: 'Enviado via fila anti-banimento WhatsApp (Baileys).' };
+    } catch (err) {
+      return {
+        delivered: false,
+        reason: err instanceof Error ? err.message : 'Erro ao enviar mensagem via Baileys.',
+      };
+    }
+  });
 }
 
 export async function restoreBaileysSessions(): Promise<void> {

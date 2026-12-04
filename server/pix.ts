@@ -27,6 +27,7 @@ export function buildPixBrCode(params: {
   amountCents: number;
   merchantName: string;
   provider: PixProvider;
+  pixKey?: string;
 }): string {
   const amountStr = (params.amountCents / 100).toFixed(2);
   const merchantClean = params.merchantName
@@ -35,8 +36,8 @@ export function buildPixBrCode(params: {
     .replace(/[^a-zA-Z0-9 ]/g, '')
     .slice(0, 25) || 'PAINELSYNC';
 
-  const pixKey = `pix+${params.provider.toLowerCase()}@painelsync.br`;
-  const merchantAccountInfo = tlv('00', 'br.gov.bcb.pix') + tlv('01', pixKey.slice(0, 48));
+  const pixKey = (params.pixKey || '').trim() || `pix+${params.provider.toLowerCase()}@painelsync.br`;
+  const merchantAccountInfo = tlv('00', 'br.gov.bcb.pix') + tlv('01', pixKey.slice(0, 77));
   const additionalData = tlv('05', params.txid.slice(0, 25));
 
   const payloadWithoutCrc =

@@ -268,7 +268,81 @@ function sanitizeCustomer(customer: Customer) {
   };
 }
 
-function sanitizeGateway(gateway: GatewayConfig) {
+const DEMO_GATEWAY_PLACEHOLDERS = new Set([
+  'APP_USR_SANDBOX_DEMO_KEY',
+  '$aact_sandbox_demo',
+  'MP_CLIENT_DEMO',
+  'MP_SECRET_DEMO',
+]);
+
+function isRealGatewaySecret(enc?: string): boolean {
+  if (!enc) return false;
+  const dec = decryptSecret(enc).trim();
+  return Boolean(dec && !DEMO_GATEWAY_PLACEHOLDERS.has(dec));
+}
+
+function hasManualGatewayCredentials(gateway: GatewayConfig): boolean {
+  if (gateway.provider === 'EFI_GERENCIANET') {
+    return (
+      isRealGatewaySecret(gateway.clientIdEnc) &&
+      isRealGatewaySecret(gateway.clientSecretEnc) &&
+      Boolean(gateway.certificateEnc)
+    );
+  }
+  if (gateway.provider === 'CUSTOM_API') {
+    return (
+      Boolean(gateway.customApiUrl) &&
+      (isRealGatewaySecret(gateway.apiKeyEnc) || isRealGatewaySecret(gateway.clientIdEnc))
+    );
+  }
+  return isRealGatewaySecret(gateway.apiKeyEnc);
+}
+
+export function sanitizeGateway(gateway: GatewayConfig) {
+  const db = getDb();
+  const pbkConn =
+    gateway.provider === 'PAGBANK'
+      ? db.pagbankConnections?.find((c) => c.tenantId === gateway.tenantId && c.isConnected)
+      : undefined;
+
+  const effectiveOAuthConnected = Boolean(gateway.oauthConnected || pbkConn?.isConnected);
+  const effectiveAccessEnc = pbkConn?.accessTokenEnc || gateway.oauthAccessTokenEnc || '';
+  const effectiveRefreshEnc = pbkConn?.refreshTokenEnc || gateway.oauthRefreshTokenEnc || '';
+  const effectiveExpiresAt = pbkConn?.expiresAt || gateway.oauthTokenExpiresAt;
+  const hasRefreshToken = Boolean(effectiveRefreshEnc);
+  const hasOAuthCreds = Boolean(
+    effectiveOAuthConnected && (effectiveAccessEnc || effectiveRefreshEnc),
+  );
+  const hasManualCreds = hasManualGatewayCredentials(gateway);
+
+  const expiresAtMs = effectiveExpiresAt ? Date.parse(effectiveExpiresAt) : Number.NaN;
+  const isAccessExpired = Boolean(
+    effectiveOAuthConnected && Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now(),
+  );
+  const isTokenExpired = Boolean(
+    effectiveOAuthConnected && (!effectiveAccessEnc || isAccessExpired) && !hasRefreshToken,
+  );
+
+  const connectionMode: 'OAUTH' | 'MANUAL' | 'NONE' = hasOAuthCreds
+    ? 'OAUTH'
+    : hasManualCreds
+      ? 'MANUAL'
+      : 'NONE';
+
+  let connectionStatus: 'PRODUCTION_CONNECTED' | 'SANDBOX' | 'TOKEN_EXPIRED' | 'DISCONNECTED' =
+    'DISCONNECTED';
+  if (!gateway.active) {
+    connectionStatus = 'DISCONNECTED';
+  } else if (gateway.sandbox) {
+    connectionStatus = 'SANDBOX';
+  } else if (connectionMode === 'NONE') {
+    connectionStatus = 'DISCONNECTED';
+  } else if (isTokenExpired) {
+    connectionStatus = 'TOKEN_EXPIRED';
+  } else {
+    connectionStatus = 'PRODUCTION_CONNECTED';
+  }
+
   return {
     id: gateway.id,
     tenantId: gateway.tenantId,
@@ -278,11 +352,11 @@ function sanitizeGateway(gateway: GatewayConfig) {
     label: gateway.label,
     sandbox: gateway.sandbox,
     active: gateway.active,
-    hasApiKey: Boolean(gateway.apiKeyEnc),
+    hasApiKey: isRealGatewaySecret(gateway.apiKeyEnc),
     apiKeyMasked: maskSecret(gateway.apiKeyEnc),
-    hasClientId: Boolean(gateway.clientIdEnc),
+    hasClientId: isRealGatewaySecret(gateway.clientIdEnc),
     clientIdMasked: maskSecret(gateway.clientIdEnc),
-    hasClientSecret: Boolean(gateway.clientSecretEnc),
+    hasClientSecret: isRealGatewaySecret(gateway.clientSecretEnc),
     clientSecretMasked: maskSecret(gateway.clientSecretEnc),
     hasWebhookSecret: Boolean(gateway.webhookSecretEnc),
     webhookSecretMasked: maskSecret(gateway.webhookSecretEnc),
@@ -295,9 +369,13 @@ function sanitizeGateway(gateway: GatewayConfig) {
     customTxidPath: gateway.customTxidPath || '',
     fallbackCpfCnpj: gateway.fallbackCpfCnpj || '',
     webhookPath: `/api/webhooks/pix/${gateway.tenantId}/${gateway.provider}`,
-    oauthConnected: Boolean(gateway.oauthConnected),
+    oauthConnected: effectiveOAuthConnected,
     oauthUserNickname: gateway.oauthUserNickname || undefined,
-    oauthTokenExpiresAt: gateway.oauthTokenExpiresAt || undefined,
+    oauthTokenExpiresAt: effectiveExpiresAt || undefined,
+    connectionMode,
+    connectionStatus,
+    isTokenExpired,
+    hasRefreshToken,
     createdAt: gateway.createdAt,
     updatedAt: gateway.updatedAt,
   };
@@ -701,44 +779,198 @@ export function createApiRouter(): express.Router {
       .trim()
       .toUpperCase();
 
-    // Mercado Pago v2 / IPN notifications send { type: 'payment', data: { id } } without status
-    if (gatewayParam === 'MERCADO_PAGO' && !statusRaw) {
+    // Production Anti-Fraud Verification: NEVER trust incoming webhook status alone for Mercado Pago / PagBank.
+    // Always re-query the gateway's live API to confirm the real transaction status.
+    if (gatewayParam === 'MERCADO_PAGO') {
       const mpPaymentId = String(
-        dataSub?.id || req.query['data.id'] || req.query.id || '',
+        dataSub?.id ||
+          req.query['data.id'] ||
+          req.query.id ||
+          (bodyObj.type === 'payment' ? bodyObj.id : '') ||
+          '',
       ).trim();
-      if (mpPaymentId && gatewayConfig && !gatewayConfig.sandbox) {
-        try {
-          const mpToken = await ensureFreshGatewayAccessToken(gatewayConfig);
-          if (mpToken) {
-            const mpResp = await fetch(
-              `https://api.mercadopago.com/v1/payments/${encodeURIComponent(mpPaymentId)}`,
-              {
-                signal: AbortSignal.timeout(8000),
-                headers: { Authorization: `Bearer ${mpToken}` },
-              },
-            );
-            const mpJson = (await mpResp.json().catch(() => null)) as Record<string, unknown> | null;
-            if (mpResp.ok && mpJson) {
-              statusRaw = String(mpJson.status || '').trim().toUpperCase();
-              const extRef = String(mpJson.external_reference || '').trim();
-              const mpIdStr = String(mpJson.id || mpPaymentId).trim();
-              const matchedById = db.pixCharges.find(
-                (c) =>
-                  c.tenantId === tenantId &&
-                  c.provider === 'MERCADO_PAGO' &&
-                  (c.txid === mpIdStr || c.txid === extRef),
-              );
-              txid = matchedById?.txid || mpIdStr || extRef || txid;
+
+      const matchedCharge = db.pixCharges.find(
+        (c) =>
+          c.tenantId === tenantId &&
+          c.provider === 'MERCADO_PAGO' &&
+          ((txid && c.txid === txid) ||
+            (mpPaymentId && (c.providerReferenceId === mpPaymentId || c.txid === mpPaymentId))),
+      );
+
+      const shouldVerifyLive =
+        Boolean(gatewayConfig && !gatewayConfig.sandbox) ||
+        Boolean(matchedCharge && !matchedCharge.sandbox);
+
+      if (shouldVerifyLive) {
+        statusRaw = 'UNVERIFIED';
+        const targetMpId =
+          mpPaymentId || matchedCharge?.providerReferenceId || (/^\d+$/.test(txid) ? txid : '');
+
+        if (gatewayConfig) {
+          try {
+            const mpToken = await ensureFreshGatewayAccessToken(gatewayConfig);
+            if (mpToken) {
+              let mpJson: Record<string, unknown> | null = null;
+              if (targetMpId) {
+                const mpResp = await fetch(
+                  `https://api.mercadopago.com/v1/payments/${encodeURIComponent(targetMpId)}`,
+                  {
+                    signal: AbortSignal.timeout(8000),
+                    headers: { Authorization: `Bearer ${mpToken}` },
+                  },
+                );
+                if (mpResp.ok) {
+                  mpJson = (await mpResp.json().catch(() => null)) as Record<string, unknown> | null;
+                }
+              } else if (txid) {
+                const searchResp = await fetch(
+                  `https://api.mercadopago.com/v1/payments/search?external_reference=${encodeURIComponent(txid)}&sort=date_created&criteria=desc`,
+                  {
+                    signal: AbortSignal.timeout(8000),
+                    headers: { Authorization: `Bearer ${mpToken}` },
+                  },
+                );
+                const searchJson = (await searchResp.json().catch(() => null)) as {
+                  results?: Array<Record<string, unknown>>;
+                } | null;
+                if (searchResp.ok && Array.isArray(searchJson?.results) && searchJson.results[0]) {
+                  mpJson = searchJson.results[0];
+                }
+              }
+
+              if (mpJson) {
+                const liveStatus = String(mpJson.status || '').trim().toUpperCase();
+                const extRef = String(mpJson.external_reference || '').trim();
+                const mpIdStr = String(mpJson.id || targetMpId || '').trim();
+                const matchedById = db.pixCharges.find(
+                  (c) =>
+                    c.tenantId === tenantId &&
+                    c.provider === 'MERCADO_PAGO' &&
+                    ((extRef && c.txid === extRef) ||
+                      (mpIdStr && (c.providerReferenceId === mpIdStr || c.txid === mpIdStr))),
+                );
+                txid = matchedById?.txid || extRef || mpIdStr || txid;
+                statusRaw = liveStatus === 'APPROVED' ? 'APPROVED' : liveStatus || 'PENDING';
+              }
             }
+          } catch (err) {
+            console.warn('[Webhook][MercadoPago] Falha na verificação antifraude via API MP:', err);
           }
-        } catch (err) {
-          console.warn('[Webhook][MercadoPago] Falha ao consultar pagamento na API MP:', err);
+        }
+      }
+    } else if (gatewayParam === 'PAGBANK') {
+      const pbkOrderId = String(
+        (bodyObj.id && String(bodyObj.id).startsWith('ORDE_'))
+          ? bodyObj.id
+          : bodyObj.order_id || '',
+      ).trim();
+      const refId = String(
+        req.query.txid ||
+          bodyObj.reference_id ||
+          firstCharge?.reference_id ||
+          bodyObj.txid ||
+          '',
+      ).trim();
+
+      const matchedCharge = db.pixCharges.find(
+        (c) =>
+          c.tenantId === tenantId &&
+          c.provider === 'PAGBANK' &&
+          ((refId && c.txid === refId) ||
+            (pbkOrderId && (c.providerReferenceId === pbkOrderId || c.txid === pbkOrderId))),
+      );
+
+      const shouldVerifyLive =
+        Boolean(gatewayConfig && !gatewayConfig.sandbox) ||
+        Boolean(matchedCharge && !matchedCharge.sandbox);
+
+      if (shouldVerifyLive) {
+        statusRaw = 'UNVERIFIED';
+        const lookupOrderId = pbkOrderId || matchedCharge?.providerReferenceId || '';
+        const lookupRef = refId || matchedCharge?.txid || '';
+
+        if (gatewayConfig) {
+          try {
+            const pbkToken = await ensureFreshGatewayAccessToken(gatewayConfig);
+            if (pbkToken) {
+              let orderObj: Record<string, unknown> | null = null;
+              if (lookupOrderId) {
+                const pbkResp = await fetch(
+                  `https://api.pagseguro.com/orders/${encodeURIComponent(lookupOrderId)}`,
+                  {
+                    signal: AbortSignal.timeout(8000),
+                    headers: {
+                      Authorization: `Bearer ${pbkToken}`,
+                      Accept: 'application/json',
+                    },
+                  },
+                );
+                if (pbkResp.ok) {
+                  orderObj = (await pbkResp.json().catch(() => null)) as Record<
+                    string,
+                    unknown
+                  > | null;
+                }
+              } else if (lookupRef) {
+                const pbkSearch = await fetch(
+                  `https://api.pagseguro.com/orders?reference_id=${encodeURIComponent(lookupRef)}`,
+                  {
+                    signal: AbortSignal.timeout(8000),
+                    headers: {
+                      Authorization: `Bearer ${pbkToken}`,
+                      Accept: 'application/json',
+                    },
+                  },
+                );
+                const searchJson = (await pbkSearch.json().catch(() => null)) as Record<
+                  string,
+                  unknown
+                > | null;
+                if (pbkSearch.ok && searchJson) {
+                  const list = Array.isArray(searchJson.orders)
+                    ? (searchJson.orders as Array<Record<string, unknown>>)
+                    : Array.isArray(searchJson)
+                      ? (searchJson as unknown as Array<Record<string, unknown>>)
+                      : [];
+                  orderObj = list[0] || (searchJson.id ? searchJson : null);
+                }
+              }
+
+              if (orderObj) {
+                const orderCharges = Array.isArray(orderObj.charges)
+                  ? (orderObj.charges as Array<Record<string, unknown>>)
+                  : [];
+                const paidCharge = orderCharges.find(
+                  (ch) => String(ch?.status || '').trim().toUpperCase() === 'PAID',
+                );
+                const liveOrderStatus = paidCharge
+                  ? 'PAID'
+                  : String(orderCharges[0]?.status || orderObj.status || 'PENDING')
+                      .trim()
+                      .toUpperCase();
+                const liveRef = String(orderObj.reference_id || '').trim();
+                const liveOrderId = String(orderObj.id || lookupOrderId || '').trim();
+                const matchedById = db.pixCharges.find(
+                  (c) =>
+                    c.tenantId === tenantId &&
+                    c.provider === 'PAGBANK' &&
+                    ((liveRef && c.txid === liveRef) ||
+                      (liveOrderId && (c.providerReferenceId === liveOrderId || c.txid === liveOrderId))),
+                );
+                txid = matchedById?.txid || liveRef || liveOrderId || txid;
+                statusRaw = liveOrderStatus;
+              }
+            }
+          } catch (err) {
+            console.warn('[Webhook][PagBank] Falha na verificação antifraude via API PagBank:', err);
+          }
         }
       }
     }
 
     if (!statusRaw) {
-      statusRaw = 'PAID';
+      statusRaw = gatewayConfig?.sandbox === false ? 'PENDING' : 'PAID';
     }
 
     if (!txid) {
@@ -764,7 +996,7 @@ export function createApiRouter(): express.Router {
 
     res.json({
       received: true,
-      reconciled: true,
+      reconciled: result.reconciled,
       chargeId: result.charge.id,
       invoiceId: result.invoice?.id || null,
       status: result.charge.status,
@@ -930,30 +1162,6 @@ export function createApiRouter(): express.Router {
       providerName: PIX_PROVIDER_META[charge.provider]?.name || charge.provider,
       sandbox: charge.sandbox,
     });
-  });
-
-  // Sandbox-only confirmation helper for public checkout preview
-  router.post('/public/pay/:chargeToken/simulate', async (req, res) => {
-    const token = String(req.params.chargeToken || '').trim();
-    const db = getDb();
-    const charge = db.pixCharges.find((c) => c.chargeToken === token);
-    if (!charge) {
-      res.status(404).json({ error: 'Cobrança não encontrada.' });
-      return;
-    }
-    if (!charge.sandbox) {
-      res.status(403).json({ error: 'Simulação disponível apenas para cobranças em modo Sandbox.' });
-      return;
-    }
-
-    const result = await reconcilePaidPixAndRenew({
-      tenantId: charge.tenantId,
-      provider: charge.provider,
-      txid: charge.txid,
-      statusRaw: 'PAID',
-      sandboxFallback: true,
-    });
-    res.json({ ok: result.reconciled, status: result.charge?.status || charge.status });
   });
 
   // =========================================================================
@@ -1310,6 +1518,41 @@ export function createApiRouter(): express.Router {
 
   // All routes below require valid Bearer JWT
   router.use(requireAuth);
+
+  // Sandbox-only confirmation helper restricted to authenticated tenant & non-production
+  router.post('/public/pay/:chargeToken/simulate', async (req: AuthenticatedRequest, res) => {
+    if (process.env.NODE_ENV === 'production') {
+      res.status(403).json({
+        error: 'Simulação de pagamento bloqueada em ambiente de produção.',
+      });
+      return;
+    }
+    const tenantId = req.auth!.tenantId;
+    const token = String(req.params.chargeToken || '').trim();
+    const db = getDb();
+    const charge = db.pixCharges.find(
+      (c) => c.chargeToken === token && c.tenantId === tenantId,
+    );
+    if (!charge) {
+      res.status(404).json({ error: 'Cobrança não encontrada.' });
+      return;
+    }
+    if (!charge.sandbox) {
+      res.status(403).json({
+        error: 'Simulação disponível apenas para cobranças em modo Sandbox.',
+      });
+      return;
+    }
+
+    const result = await reconcilePaidPixAndRenew({
+      tenantId: charge.tenantId,
+      provider: charge.provider,
+      txid: charge.txid,
+      statusRaw: 'PAID',
+      sandboxFallback: true,
+    });
+    res.json({ ok: result.reconciled, status: result.charge?.status || charge.status });
+  });
 
   // =========================================================================
   // DASHBOARD (2)
@@ -3006,6 +3249,7 @@ export function createApiRouter(): express.Router {
       description: `${plan?.name || 'Renovação'} - ${customer.name}`,
       chargeToken,
       txid: generated.txid,
+      providerReferenceId: generated.providerReferenceId,
       amountCents,
       brCode: generated.brCode,
       qrCodeDataUrl: generated.qrCodeDataUrl,
@@ -3119,6 +3363,7 @@ export function createApiRouter(): express.Router {
       description: `${plan?.name || 'Renovação'} - ${customer.name}`,
       chargeToken,
       txid,
+      providerReferenceId: generated.providerReferenceId,
       amountCents,
       brCode,
       qrCodeDataUrl,
@@ -3467,20 +3712,50 @@ export function createApiRouter(): express.Router {
     const now = new Date().toISOString();
 
     if (existing) {
+      const nextApiKeyEnc =
+        apiKey && apiKey !== '••••••••' ? encryptSecret(apiKey) : existing.apiKeyEnc;
+      const nextClientIdEnc =
+        clientId && clientId !== '••••••••' ? encryptSecret(clientId) : existing.clientIdEnc;
+      const nextClientSecretEnc =
+        clientSecret && clientSecret !== '••••••••'
+          ? encryptSecret(clientSecret)
+          : existing.clientSecretEnc;
+      const nextCertEnc =
+        certificateData && certificateData !== '••••••••'
+          ? encryptSecret(certificateData)
+          : existing.certificateEnc;
+
+      if (!sandbox && active) {
+        const candidate: GatewayConfig = {
+          ...existing,
+          sandbox,
+          active,
+          apiKeyEnc: nextApiKeyEnc,
+          clientIdEnc: nextClientIdEnc,
+          clientSecretEnc: nextClientSecretEnc,
+          certificateEnc: nextCertEnc,
+          customApiUrl: customApiUrl || undefined,
+        };
+        const sanitizedCandidate = sanitizeGateway(candidate);
+        if (sanitizedCandidate.connectionMode === 'NONE') {
+          res.status(400).json({
+            error:
+              'Para ativar o Modo Produção, informe um Token / API Key válido ou conecte via Zero Configuração (OAuth).',
+          });
+          return;
+        }
+      }
+
       existing.label = label;
       existing.sandbox = sandbox;
       existing.active = active;
-      if (apiKey && apiKey !== '••••••••') existing.apiKeyEnc = encryptSecret(apiKey);
-      if (clientId && clientId !== '••••••••') existing.clientIdEnc = encryptSecret(clientId);
-      if (clientSecret && clientSecret !== '••••••••') {
-        existing.clientSecretEnc = encryptSecret(clientSecret);
-      }
+      existing.apiKeyEnc = nextApiKeyEnc;
+      existing.clientIdEnc = nextClientIdEnc;
+      existing.clientSecretEnc = nextClientSecretEnc;
       if (webhookSecret && webhookSecret !== '••••••••') {
         existing.webhookSecretEnc = encryptSecret(webhookSecret);
       }
-      if (certificateData && certificateData !== '••••••••') {
-        existing.certificateEnc = encryptSecret(certificateData);
-      }
+      existing.certificateEnc = nextCertEnc;
       if (certificatePassword && certificatePassword !== '••••••••') {
         existing.certificatePasswordEnc = encryptSecret(certificatePassword);
       }
@@ -3517,6 +3792,14 @@ export function createApiRouter(): express.Router {
       updatedAt: now,
     };
 
+    if (!sandbox && active && sanitizeGateway(created).connectionMode === 'NONE') {
+      res.status(400).json({
+        error:
+          'Para ativar o Modo Produção, informe um Token / API Key válido ou conecte via Zero Configuração (OAuth).',
+      });
+      return;
+    }
+
     db.gateways.push(created);
     persistStore();
     res.status(201).json({ item: sanitizeGateway(created) });
@@ -3533,6 +3816,7 @@ export function createApiRouter(): express.Router {
       return;
     }
 
+    let nextCustomApiUrl = gateway.customApiUrl;
     if (req.body?.customApiUrl !== undefined) {
       const nextUrl = String(req.body.customApiUrl || '').trim();
       if (nextUrl) {
@@ -3541,12 +3825,13 @@ export function createApiRouter(): express.Router {
           res.status(400).json({ error: `URL de API Pix inválida: ${ssrf.error}` });
           return;
         }
-        gateway.customApiUrl = ssrf.normalizedUrl;
+        nextCustomApiUrl = ssrf.normalizedUrl;
       } else {
-        gateway.customApiUrl = undefined;
+        nextCustomApiUrl = undefined;
       }
     }
 
+    let nextFallbackCpf = gateway.fallbackCpfCnpj;
     if (req.body?.fallbackCpfCnpj !== undefined) {
       const rawCpf = String(req.body.fallbackCpfCnpj || '').trim();
       if (rawCpf) {
@@ -3557,15 +3842,58 @@ export function createApiRouter(): express.Router {
           });
           return;
         }
-        gateway.fallbackCpfCnpj = normalized;
+        nextFallbackCpf = normalized;
       } else {
-        gateway.fallbackCpfCnpj = undefined;
+        nextFallbackCpf = undefined;
+      }
+    }
+
+    const nextSandbox =
+      req.body?.sandbox !== undefined ? Boolean(req.body.sandbox) : gateway.sandbox;
+    const nextActive =
+      req.body?.active !== undefined ? Boolean(req.body.active) : gateway.active;
+    const nextApiKeyEnc =
+      req.body?.apiKey && req.body.apiKey !== '••••••••'
+        ? encryptSecret(String(req.body.apiKey))
+        : gateway.apiKeyEnc;
+    const nextClientIdEnc =
+      req.body?.clientId && req.body.clientId !== '••••••••'
+        ? encryptSecret(String(req.body.clientId))
+        : gateway.clientIdEnc;
+    const nextClientSecretEnc =
+      req.body?.clientSecret && req.body.clientSecret !== '••••••••'
+        ? encryptSecret(String(req.body.clientSecret))
+        : gateway.clientSecretEnc;
+    const nextCertificateEnc =
+      req.body?.certificateData && req.body.certificateData !== '••••••••'
+        ? encryptSecret(String(req.body.certificateData))
+        : gateway.certificateEnc;
+
+    if (!nextSandbox && nextActive) {
+      const candidate: GatewayConfig = {
+        ...gateway,
+        sandbox: nextSandbox,
+        active: nextActive,
+        apiKeyEnc: nextApiKeyEnc,
+        clientIdEnc: nextClientIdEnc,
+        clientSecretEnc: nextClientSecretEnc,
+        certificateEnc: nextCertificateEnc,
+        customApiUrl: nextCustomApiUrl,
+      };
+      if (sanitizeGateway(candidate).connectionMode === 'NONE') {
+        res.status(400).json({
+          error:
+            'Para ativar o Modo Produção, informe um Token / API Key válido ou conecte via Zero Configuração (OAuth).',
+        });
+        return;
       }
     }
 
     if (req.body?.label !== undefined) gateway.label = String(req.body.label).trim() || gateway.label;
-    if (req.body?.sandbox !== undefined) gateway.sandbox = Boolean(req.body.sandbox);
-    if (req.body?.active !== undefined) gateway.active = Boolean(req.body.active);
+    gateway.sandbox = nextSandbox;
+    gateway.active = nextActive;
+    gateway.customApiUrl = nextCustomApiUrl;
+    gateway.fallbackCpfCnpj = nextFallbackCpf;
     if (req.body?.pixKey !== undefined) gateway.pixKey = String(req.body.pixKey).trim() || undefined;
     if (req.body?.customBrCodePath !== undefined) {
       gateway.customBrCodePath = String(req.body.customBrCodePath).trim() || undefined;
@@ -3573,21 +3901,13 @@ export function createApiRouter(): express.Router {
     if (req.body?.customTxidPath !== undefined) {
       gateway.customTxidPath = String(req.body.customTxidPath).trim() || undefined;
     }
-    if (req.body?.apiKey && req.body.apiKey !== '••••••••') {
-      gateway.apiKeyEnc = encryptSecret(String(req.body.apiKey));
-    }
-    if (req.body?.clientId && req.body.clientId !== '••••••••') {
-      gateway.clientIdEnc = encryptSecret(String(req.body.clientId));
-    }
-    if (req.body?.clientSecret && req.body.clientSecret !== '••••••••') {
-      gateway.clientSecretEnc = encryptSecret(String(req.body.clientSecret));
-    }
+    gateway.apiKeyEnc = nextApiKeyEnc;
+    gateway.clientIdEnc = nextClientIdEnc;
+    gateway.clientSecretEnc = nextClientSecretEnc;
     if (req.body?.webhookSecret && req.body.webhookSecret !== '••••••••') {
       gateway.webhookSecretEnc = encryptSecret(String(req.body.webhookSecret));
     }
-    if (req.body?.certificateData && req.body.certificateData !== '••••••••') {
-      gateway.certificateEnc = encryptSecret(String(req.body.certificateData));
-    }
+    gateway.certificateEnc = nextCertificateEnc;
     if (req.body?.certificatePassword && req.body.certificatePassword !== '••••••••') {
       gateway.certificatePasswordEnc = encryptSecret(String(req.body.certificatePassword));
     }
@@ -3595,6 +3915,112 @@ export function createApiRouter(): express.Router {
     gateway.updatedAt = new Date().toISOString();
     persistStore();
     res.json({ item: sanitizeGateway(gateway) });
+  });
+
+  // POST /api/gateways/:id/verify-connection
+  router.post('/gateways/:id/verify-connection', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const gateway = db.gateways.find((g) => g.id === req.params.id && g.tenantId === tenantId);
+    if (!gateway) {
+      res.status(404).json({ error: 'Gateway não encontrado.' });
+      return;
+    }
+
+    const sanitizedBefore = sanitizeGateway(gateway);
+    if (gateway.sandbox) {
+      res.json({
+        ok: true,
+        connectionStatus: sanitizedBefore.connectionStatus,
+        message: 'Gateway configurado em Modo Sandbox (simulação local).',
+        item: sanitizedBefore,
+      });
+      return;
+    }
+
+    if (sanitizedBefore.connectionMode === 'NONE') {
+      res.status(400).json({
+        error: 'Nenhuma credencial real de Produção ou OAuth encontrada para este gateway.',
+      });
+      return;
+    }
+
+    try {
+      if (gateway.provider === 'MERCADO_PAGO') {
+        let token = await ensureFreshGatewayAccessToken(gateway, false);
+        if (!token) {
+          throw new Error('Token do Mercado Pago ausente.');
+        }
+        let resp = await fetch('https://api.mercadopago.com/users/me', {
+          signal: AbortSignal.timeout(8000),
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (resp.status === 401 && gateway.oauthConnected && gateway.oauthRefreshTokenEnc) {
+          token = await ensureFreshGatewayAccessToken(gateway, true);
+          resp = await fetch('https://api.mercadopago.com/users/me', {
+            signal: AbortSignal.timeout(8000),
+            headers: { Authorization: `Bearer ${token}` },
+          });
+        }
+        const json = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!resp.ok || !json?.id) {
+          throw new Error(
+            String(json?.message || `Mercado Pago recusou a credencial (HTTP ${resp.status}).`),
+          );
+        }
+        if (gateway.oauthConnected && json.nickname) {
+          gateway.oauthUserNickname = String(json.nickname);
+          gateway.updatedAt = new Date().toISOString();
+          persistStore();
+        }
+        res.json({
+          ok: true,
+          connectionStatus: 'PRODUCTION_CONNECTED',
+          message: `Conexão validada em Produção (${String(json.nickname || json.id)}).`,
+          item: sanitizeGateway(gateway),
+        });
+        return;
+      }
+
+      if (gateway.provider === 'PAGBANK') {
+        let token = await ensureFreshGatewayAccessToken(gateway, false);
+        if (!token) {
+          throw new Error('Token do PagBank ausente.');
+        }
+        let resp = await fetch('https://api.pagseguro.com/orders?reference_id=__ping__', {
+          signal: AbortSignal.timeout(8000),
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        });
+        if (resp.status === 401 && sanitizedBefore.hasRefreshToken) {
+          token = await ensureFreshGatewayAccessToken(gateway, true);
+          resp = await fetch('https://api.pagseguro.com/orders?reference_id=__ping__', {
+            signal: AbortSignal.timeout(8000),
+            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+          });
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          throw new Error(`Token PagBank inválido ou expirado (HTTP ${resp.status}).`);
+        }
+        res.json({
+          ok: true,
+          connectionStatus: 'PRODUCTION_CONNECTED',
+          message: 'Conexão PagBank validada em Modo Produção (Real).',
+          item: sanitizeGateway(gateway),
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        connectionStatus: sanitizedBefore.connectionStatus,
+        message: 'Credenciais de Produção armazenadas e prontas para emissão.',
+        item: sanitizedBefore,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Falha ao validar conexão com o gateway.',
+      });
+    }
   });
 
   // DELETE /api/gateways/:id
@@ -3667,6 +4093,7 @@ export function createApiRouter(): express.Router {
       description: `Validação Pix R$ 1,00 - ${gateway.label}`,
       chargeToken: crypto.randomBytes(12).toString('hex'),
       txid: generated.txid,
+      providerReferenceId: generated.providerReferenceId,
       amountCents,
       brCode: generated.brCode,
       qrCodeDataUrl: generated.qrCodeDataUrl,
@@ -4354,6 +4781,7 @@ export function createApiRouter(): express.Router {
         description: `Orçamento: ${description}`,
         chargeToken,
         txid: generated.txid,
+        providerReferenceId: generated.providerReferenceId,
         amountCents: quote.totalCents,
         brCode: generated.brCode,
         qrCodeDataUrl: generated.qrCodeDataUrl,
@@ -4613,7 +5041,15 @@ export function createApiRouter(): express.Router {
   router.get('/store/orders', (req: AuthenticatedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const db = getDb();
-    const items = db.storeOrders.filter((o) => o.tenantId === tenantId);
+    const chargeMap = new Map(
+      db.pixCharges.filter((c) => c.tenantId === tenantId).map((c) => [c.id, c]),
+    );
+    const items = db.storeOrders
+      .filter((o) => o.tenantId === tenantId)
+      .map((o) => ({
+        ...o,
+        sandbox: o.pixChargeId ? Boolean(chargeMap.get(o.pixChargeId)?.sandbox) : false,
+      }));
     res.json({ items });
   });
 
@@ -4682,6 +5118,7 @@ export function createApiRouter(): express.Router {
         description: `${item.name} (x${quantity})`,
         chargeToken,
         txid: generated.txid,
+        providerReferenceId: generated.providerReferenceId,
         amountCents: totalCents,
         brCode: generated.brCode,
         qrCodeDataUrl: generated.qrCodeDataUrl,

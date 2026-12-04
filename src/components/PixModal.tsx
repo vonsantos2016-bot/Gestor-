@@ -153,7 +153,7 @@ export function PixModal({
           )}
 
           <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100">
-            {!isPaid ? (
+            {!isPaid && charge.sandbox ? (
               <button
                 type="button"
                 onClick={handleSimulateWebhook}
@@ -162,6 +162,10 @@ export function PixModal({
               >
                 {simulating ? 'Conciliando...' : 'Simular Webhook Pago'}
               </button>
+            ) : !isPaid ? (
+              <span className="text-[11px] text-slate-500">
+                Aguardando confirmação automática em Produção
+              </span>
             ) : (
               <span />
             )}

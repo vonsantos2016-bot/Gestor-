@@ -104,7 +104,12 @@ export async function sendWhatsappText(params: {
   if (!config.active) {
     return { delivered: false, reason: 'WhatsApp (Baileys) desativado.' };
   }
-  return sendBaileysText(config.tenantId, toWhatsapp, text);
+  return sendBaileysText(
+    config.tenantId,
+    toWhatsapp,
+    text,
+    config.antiBanLevel || 'REINFORCED',
+  );
 }
 
 // Legacy alias kept so any external callers remain compatible

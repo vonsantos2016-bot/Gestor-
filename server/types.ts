@@ -443,6 +443,11 @@ export interface PlatformSupportConfig {
   supportWhatsapp: string;
   gatewayTutorialUrl: string;
   panelTutorialUrl: string;
+  geminiApiKey?: string;
+  mpClientId?: string;
+  mpClientSecretEnc?: string;
+  pagbankClientId?: string;
+  pagbankClientSecretEnc?: string;
   updatedAt: string;
 }
 

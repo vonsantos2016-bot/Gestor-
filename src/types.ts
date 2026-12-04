@@ -558,6 +558,14 @@ export interface AdminSupportSettings {
   supportWhatsapp: string;
   gatewayTutorialUrl: string;
   panelTutorialUrl: string;
+  geminiApiKeyMasked?: string;
+  hasGeminiApiKey?: boolean;
+  mpClientId?: string;
+  mpClientSecretMasked?: string;
+  hasMpClientSecret?: boolean;
+  pagbankClientId?: string;
+  pagbankClientSecretMasked?: string;
+  hasPagbankSecret?: boolean;
   detectedWhatsappFormatted: string;
   updatedAt: string;
 }

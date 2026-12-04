@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
 import { buildDefaultPainelSyncKnowledgeBase } from './aiSupport.ts';
-import { encryptSecret } from './crypto.ts';
+import { decryptSecret, encryptSecret } from './crypto.ts';
 import { normalizeOptionalRoutePath } from './panelAuthHelpers.ts';
 import type {
   Customer,
@@ -47,8 +47,30 @@ function createEmptyState(): DatabaseState {
       supportWhatsapp: '',
       gatewayTutorialUrl: '',
       panelTutorialUrl: '',
+      geminiApiKey: '',
+      mpClientId: '',
+      mpClientSecretEnc: '',
+      pagbankClientId: '',
+      pagbankClientSecretEnc: '',
       updatedAt: '',
     },
+  };
+}
+
+export function resolvePlatformCredentials(db: DatabaseState) {
+  const cfg = db.platformSupport;
+  const geminiApiKey = (cfg?.geminiApiKey ? decryptSecret(cfg.geminiApiKey) : '') || process.env.GEMINI_API_KEY || '';
+  const mpClientId = (cfg?.mpClientId || '').trim() || process.env.MP_CLIENT_ID || '779949869755';
+  const mpClientSecret = (cfg?.mpClientSecretEnc ? decryptSecret(cfg.mpClientSecretEnc) : '') || process.env.MP_CLIENT_SECRET || 'mp_client_secret_demo';
+  const pagbankClientId = (cfg?.pagbankClientId || '').trim() || process.env.PAGBANK_CLIENT_ID || 'client_id_pagbank_demo';
+  const pagbankClientSecret = (cfg?.pagbankClientSecretEnc ? decryptSecret(cfg.pagbankClientSecretEnc) : '') || process.env.PAGBANK_CLIENT_SECRET || 'client_secret_pagbank_demo';
+
+  return {
+    geminiApiKey,
+    mpClientId,
+    mpClientSecret,
+    pagbankClientId,
+    pagbankClientSecret,
   };
 }
 
@@ -103,6 +125,11 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
       supportWhatsapp: String(rawSupport?.supportWhatsapp || '').trim(),
       gatewayTutorialUrl: String(rawSupport?.gatewayTutorialUrl || '').trim(),
       panelTutorialUrl: String(rawSupport?.panelTutorialUrl || '').trim(),
+      geminiApiKey: String(rawSupport?.geminiApiKey || '').trim(),
+      mpClientId: String(rawSupport?.mpClientId || '').trim(),
+      mpClientSecretEnc: String(rawSupport?.mpClientSecretEnc || '').trim(),
+      pagbankClientId: String(rawSupport?.pagbankClientId || '').trim(),
+      pagbankClientSecretEnc: String(rawSupport?.pagbankClientSecretEnc || '').trim(),
       updatedAt: String(rawSupport?.updatedAt || '').trim(),
     },
   };

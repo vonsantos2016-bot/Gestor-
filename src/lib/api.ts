@@ -649,6 +649,11 @@ export const api = {
     supportWhatsapp: string;
     gatewayTutorialUrl: string;
     panelTutorialUrl: string;
+    geminiApiKey?: string;
+    mpClientId?: string;
+    mpClientSecret?: string;
+    pagbankClientId?: string;
+    pagbankClientSecret?: string;
   }) =>
     request<AdminSupportSettings>('/api/admin/support-settings', {
       method: 'PUT',

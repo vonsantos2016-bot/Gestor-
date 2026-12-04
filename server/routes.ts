@@ -76,6 +76,7 @@ import {
   ensureTenantWhatsappConfig,
   exportStateJson,
   getDb,
+  resolvePlatformCredentials,
   importStateJson,
   isCustomerNotDeleted,
   newId,
@@ -2935,7 +2936,9 @@ export function createApiRouter(): express.Router {
       return;
     }
 
-    const clientId = process.env.MP_CLIENT_ID || '779949869755';
+    const dbMp = getDb();
+    const mpCreds = resolvePlatformCredentials(dbMp);
+    const clientId = mpCreds.mpClientId;
     const host = req.get('host');
     const protocol = req.protocol;
     const redirectUri = `${protocol}://${host}/api/gateway/mercadopago/callback`;
@@ -2966,8 +2969,10 @@ export function createApiRouter(): express.Router {
     }
 
     const tenantId = stateEntry.tenantId;
-    const clientId = process.env.MP_CLIENT_ID || '779949869755';
-    const clientSecret = process.env.MP_CLIENT_SECRET || 'mp_client_secret_demo';
+    const db = getDb();
+    const creds = resolvePlatformCredentials(db);
+    const clientId = creds.mpClientId;
+    const clientSecret = creds.mpClientSecret;
 
     try {
       const tokenResp = await fetch('https://api.mercadopago.com/oauth/token', {
@@ -3098,7 +3103,9 @@ export function createApiRouter(): express.Router {
       return;
     }
 
-    const clientId = process.env.PAGBANK_CLIENT_ID || 'client_id_pagbank_demo';
+    const dbPb = getDb();
+    const pbCreds = resolvePlatformCredentials(dbPb);
+    const clientId = pbCreds.pagbankClientId;
     const host = req.get('host');
     const protocol = req.protocol;
     const redirectUri = `${protocol}://${host}/api/gateway/pagbank/callback`;
@@ -3129,8 +3136,10 @@ export function createApiRouter(): express.Router {
     }
 
     const tenantId = stateEntry.tenantId;
-    const clientId = process.env.PAGBANK_CLIENT_ID || 'client_id_pagbank_demo';
-    const clientSecret = process.env.PAGBANK_CLIENT_SECRET || 'client_secret_pagbank_demo';
+    const db = getDb();
+    const creds = resolvePlatformCredentials(db);
+    const clientId = creds.pagbankClientId;
+    const clientSecret = creds.pagbankClientSecret;
 
     try {
       const tokenResp = await fetch('https://api.pagseguro.com/oauth2/token', {
@@ -4756,6 +4765,14 @@ export function createApiRouter(): express.Router {
       supportWhatsapp: cfg?.supportWhatsapp || '',
       gatewayTutorialUrl: cfg?.gatewayTutorialUrl || '',
       panelTutorialUrl: cfg?.panelTutorialUrl || '',
+      geminiApiKeyMasked: cfg?.geminiApiKey ? '••••••••' : '',
+      hasGeminiApiKey: Boolean(cfg?.geminiApiKey),
+      mpClientId: cfg?.mpClientId || '',
+      mpClientSecretMasked: cfg?.mpClientSecretEnc ? '••••••••' : '',
+      hasMpClientSecret: Boolean(cfg?.mpClientSecretEnc),
+      pagbankClientId: cfg?.pagbankClientId || '',
+      pagbankClientSecretMasked: cfg?.pagbankClientSecretEnc ? '••••••••' : '',
+      hasPagbankSecret: Boolean(cfg?.pagbankClientSecretEnc),
       detectedWhatsappFormatted: fallback.formatted,
       updatedAt: cfg?.updatedAt || '',
     });
@@ -4786,10 +4803,31 @@ export function createApiRouter(): express.Router {
 
     const db = getDb();
     const updatedAt = new Date().toISOString();
+
+    const incomingGemini = String(req.body?.geminiApiKey ?? '').trim();
+    const geminiApiKey = incomingGemini && incomingGemini !== '••••••••'
+      ? encryptSecret(incomingGemini)
+      : (db.platformSupport?.geminiApiKey || '');
+
+    const incomingMpSecret = String(req.body?.mpClientSecret ?? '').trim();
+    const mpClientSecretEnc = incomingMpSecret && incomingMpSecret !== '••••••••'
+      ? encryptSecret(incomingMpSecret)
+      : (db.platformSupport?.mpClientSecretEnc || '');
+
+    const incomingPagbankSecret = String(req.body?.pagbankClientSecret ?? '').trim();
+    const pagbankClientSecretEnc = incomingPagbankSecret && incomingPagbankSecret !== '••••••••'
+      ? encryptSecret(incomingPagbankSecret)
+      : (db.platformSupport?.pagbankClientSecretEnc || '');
+
     db.platformSupport = {
       supportWhatsapp: phoneCheck.waDigits,
       gatewayTutorialUrl: gatewayCheck.url,
       panelTutorialUrl: panelCheck.url,
+      geminiApiKey,
+      mpClientId: String(req.body?.mpClientId ?? db.platformSupport?.mpClientId ?? '').trim(),
+      mpClientSecretEnc,
+      pagbankClientId: String(req.body?.pagbankClientId ?? db.platformSupport?.pagbankClientId ?? '').trim(),
+      pagbankClientSecretEnc,
       updatedAt,
     };
     persistStore();
@@ -4799,6 +4837,14 @@ export function createApiRouter(): express.Router {
       supportWhatsapp: db.platformSupport.supportWhatsapp,
       gatewayTutorialUrl: db.platformSupport.gatewayTutorialUrl,
       panelTutorialUrl: db.platformSupport.panelTutorialUrl,
+      geminiApiKeyMasked: db.platformSupport.geminiApiKey ? '••••••••' : '',
+      hasGeminiApiKey: Boolean(db.platformSupport.geminiApiKey),
+      mpClientId: db.platformSupport.mpClientId || '',
+      mpClientSecretMasked: db.platformSupport.mpClientSecretEnc ? '••••••••' : '',
+      hasMpClientSecret: Boolean(db.platformSupport.mpClientSecretEnc),
+      pagbankClientId: db.platformSupport.pagbankClientId || '',
+      pagbankClientSecretMasked: db.platformSupport.pagbankClientSecretEnc ? '••••••••' : '',
+      hasPagbankSecret: Boolean(db.platformSupport.pagbankClientSecretEnc),
       detectedWhatsappFormatted: fallback.formatted,
       updatedAt,
     });

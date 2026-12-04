@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Edit3, LifeBuoy, Save, ShieldCheck, X } from 'lucide-react';
+import { Edit3, LifeBuoy, Save, ShieldCheck, X, Key, Eye, EyeOff, Copy } from 'lucide-react';
 import { api } from '../lib/api';
 import type { PlanType, SubscriptionStatus, Tenant } from '../types';
 import { formatDatePtBr } from '../components/StatusLabel';
@@ -27,6 +27,17 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
   const [supportWhatsapp, setSupportWhatsapp] = useState('');
   const [gatewayTutorialUrl, setGatewayTutorialUrl] = useState('');
   const [panelTutorialUrl, setPanelTutorialUrl] = useState('');
+  const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [mpClientId, setMpClientId] = useState('');
+  const [mpClientSecret, setMpClientSecret] = useState('');
+  const [pagbankClientId, setPagbankClientId] = useState('');
+  const [pagbankClientSecret, setPagbankClientSecret] = useState('');
+
+  const [showGemini, setShowGemini] = useState(false);
+  const [showMpSecret, setShowMpSecret] = useState(false);
+  const [showPagbankSecret, setShowPagbankSecret] = useState(false);
+  const [copiedRedirect, setCopiedRedirect] = useState(false);
+
   const [detectedWhatsappFormatted, setDetectedWhatsappFormatted] = useState('');
   const [loadingSupport, setLoadingSupport] = useState(true);
   const [savingSupport, setSavingSupport] = useState(false);
@@ -50,6 +61,11 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
       setSupportWhatsapp(cfg.supportWhatsapp || '');
       setGatewayTutorialUrl(cfg.gatewayTutorialUrl || '');
       setPanelTutorialUrl(cfg.panelTutorialUrl || '');
+      setGeminiApiKey(cfg.geminiApiKeyMasked || (cfg.hasGeminiApiKey ? '••••••••' : ''));
+      setMpClientId(cfg.mpClientId || '');
+      setMpClientSecret(cfg.mpClientSecretMasked || (cfg.hasMpClientSecret ? '••••••••' : ''));
+      setPagbankClientId(cfg.pagbankClientId || '');
+      setPagbankClientSecret(cfg.pagbankClientSecretMasked || (cfg.hasPagbankSecret ? '••••••••' : ''));
       setDetectedWhatsappFormatted(cfg.detectedWhatsappFormatted || '');
     } catch {
       // ignore initial support fetch error
@@ -63,6 +79,14 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
     loadSupportSettings();
   }, [loadTenants, loadSupportSettings]);
 
+  const redirectUri = `${window.location.origin}/api/gateway/mercadopago/callback`;
+  const handleCopyRedirect = (uri: string) => {
+    navigator.clipboard.writeText(uri);
+    setCopiedRedirect(true);
+    onNotify('success', 'URL de Callback copiada para a área de transferência.');
+    setTimeout(() => setCopiedRedirect(false), 2000);
+  };
+
   const handleSaveSupportSettings = async (e: FormEvent) => {
     e.preventDefault();
     setSavingSupport(true);
@@ -71,14 +95,24 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
         supportWhatsapp,
         gatewayTutorialUrl,
         panelTutorialUrl,
+        geminiApiKey,
+        mpClientId,
+        mpClientSecret,
+        pagbankClientId,
+        pagbankClientSecret,
       });
       setSupportWhatsapp(saved.supportWhatsapp);
       setGatewayTutorialUrl(saved.gatewayTutorialUrl);
       setPanelTutorialUrl(saved.panelTutorialUrl);
+      setGeminiApiKey(saved.geminiApiKeyMasked || (saved.hasGeminiApiKey ? '••••••••' : ''));
+      setMpClientId(saved.mpClientId || '');
+      setMpClientSecret(saved.mpClientSecretMasked || (saved.hasMpClientSecret ? '••••••••' : ''));
+      setPagbankClientId(saved.pagbankClientId || '');
+      setPagbankClientSecret(saved.pagbankClientSecretMasked || (saved.hasPagbankSecret ? '••••••••' : ''));
       setDetectedWhatsappFormatted(saved.detectedWhatsappFormatted);
-      onNotify('success', 'Configurações de suporte e tutoriais atualizadas com sucesso.');
+      onNotify('success', 'Configurações globais, suporte e credenciais atualizadas com sucesso.');
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Erro ao salvar configurações de suporte.');
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao salvar configurações globais.');
     } finally {
       setSavingSupport(false);
     }
@@ -244,6 +278,157 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
         </div>
       </form>
 
+      {/* Credenciais Globais da Plataforma (OAuth & IA) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+            <Key className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              Credenciais Globais da Plataforma (OAuth &amp; IA)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Chaves globais de API do Google Gemini e Credenciais Zero Configuração (Mercado Pago &amp; PagBank).
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="md:col-span-2">
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Chave API do Google Gemini (GEMINI_API_KEY)
+            </label>
+            <div className="relative">
+              <input
+                type={showGemini ? 'text' : 'password'}
+                value={geminiApiKey}
+                onChange={(e) => setGeminiApiKey(e.target.value)}
+                disabled={loadingSupport}
+                placeholder="Ex: AIzaSy..."
+                className="w-full px-3 py-2 pr-10 text-xs font-mono border border-slate-200 rounded-lg bg-white"
+              />
+              <button
+                type="button"
+                onClick={() => setShowGemini(!showGemini)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+              >
+                {showGemini ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Utilizada pelo assistente de suporte IA no WhatsApp (Opção 5). Se vazio, usa o fallback do servidor (`process.env.GEMINI_API_KEY`).
+            </p>
+          </div>
+
+          <div className="space-y-3 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+            <h4 className="text-xs font-semibold text-slate-800">Mercado Pago · Zero Configuração (OAuth)</h4>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Client ID</label>
+              <input
+                type="text"
+                value={mpClientId}
+                onChange={(e) => setMpClientId(e.target.value)}
+                disabled={loadingSupport}
+                placeholder="Ex: 779949869755"
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Client Secret</label>
+              <div className="relative">
+                <input
+                  type={showMpSecret ? 'text' : 'password'}
+                  value={mpClientSecret}
+                  onChange={(e) => setMpClientSecret(e.target.value)}
+                  disabled={loadingSupport}
+                  placeholder="Ex: mp_client_secret..."
+                  className="w-full px-3 py-2 pr-10 text-xs font-mono border border-slate-200 rounded-lg bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowMpSecret(!showMpSecret)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showMpSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+            <h4 className="text-xs font-semibold text-slate-800">PagBank · Zero Configuração (OAuth)</h4>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Client ID</label>
+              <input
+                type="text"
+                value={pagbankClientId}
+                onChange={(e) => setPagbankClientId(e.target.value)}
+                disabled={loadingSupport}
+                placeholder="Ex: client_id_pagbank..."
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Client Secret</label>
+              <div className="relative">
+                <input
+                  type={showPagbankSecret ? 'text' : 'password'}
+                  value={pagbankClientSecret}
+                  onChange={(e) => setPagbankClientSecret(e.target.value)}
+                  disabled={loadingSupport}
+                  placeholder="Ex: client_secret_pagbank..."
+                  className="w-full px-3 py-2 pr-10 text-xs font-mono border border-slate-200 rounded-lg bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPagbankSecret(!showPagbankSecret)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showPagbankSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="md:col-span-2 space-y-1">
+            <label className="block text-xs font-medium text-slate-700">
+              URL de Callback / Redirect URI (Somente Leitura)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                value={redirectUri}
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-slate-100 text-slate-700 select-all"
+              />
+              <button
+                type="button"
+                onClick={() => handleCopyRedirect(redirectUri)}
+                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                {copiedRedirect ? 'Copiado!' : 'Copiar URL'}
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Cadastre esta exata URL de redirecionamento no painel de desenvolvedor do Mercado Pago e PagBank.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex justify-end pt-3 border-t border-slate-100">
+          <button
+            type="button"
+            onClick={handleSaveSupportSettings}
+            disabled={savingSupport || loadingSupport}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {savingSupport ? 'Salvando...' : 'Salvar Credenciais e Suporte'}
+          </button>
+        </div>
+      </div>
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         {loading ? (
           <div className="p-6 space-y-3">

@@ -1,5 +1,6 @@
 import { GoogleGenAI, type Content, type Part } from '@google/genai';
 import { PIX_PROVIDER_META } from './pix.ts';
+import { getDb, resolvePlatformCredentials } from './store.ts';
 import type { AiChatHistoryEntry, PixProvider } from './types.ts';
 
 function formatSupportedGatewaysSummary(): string {
@@ -90,7 +91,8 @@ export interface GenerateAiReplyParams {
 export async function generatePainelSyncAiReply(
   params: GenerateAiReplyParams,
 ): Promise<{ ok: boolean; replyText: string }> {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const db = getDb();
+  const apiKey = resolvePlatformCredentials(db).geminiApiKey;
   if (!apiKey) {
     return {
       ok: false,

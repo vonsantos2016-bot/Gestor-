@@ -95,7 +95,8 @@ export function PublicPayPage({ chargeToken }: PublicPayPageProps) {
   }
 
   const isPaid = info.status === 'PAID';
-  const isExpired = info.status === 'EXPIRED';
+  const isCanceled = info.status === 'CANCELED';
+  const isExpired = info.status === 'EXPIRED' || isCanceled;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6">
@@ -152,9 +153,13 @@ export function PublicPayPage({ chargeToken }: PublicPayPageProps) {
           ) : isExpired ? (
             <div className="p-6 rounded-xl bg-red-950/40 border border-red-800/70 text-center space-y-2">
               <AlertCircle className="w-10 h-10 text-red-400 mx-auto" />
-              <h2 className="font-display text-base font-bold text-red-200">Cobrança Expirada</h2>
+              <h2 className="font-display text-base font-bold text-red-200">
+                {isCanceled ? 'Cobrança Cancelada' : 'Cobrança Expirada'}
+              </h2>
               <p className="text-xs text-red-300/80">
-                O prazo deste QR Code encerrou. Solicite uma nova cobrança pelo WhatsApp.
+                {isCanceled
+                  ? 'Esta fatura foi cancelada pelo atendimento. Solicite uma nova cobrança pelo WhatsApp caso necessário.'
+                  : 'O prazo deste QR Code encerrou. Solicite uma nova cobrança pelo WhatsApp.'}
               </p>
             </div>
           ) : (

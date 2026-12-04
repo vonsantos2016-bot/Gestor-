@@ -47,6 +47,7 @@ import {
   buildPublicPayUrl,
   formatBillingMessage,
   formatBrl,
+  formatInvoiceCanceledMessage,
   sendWhatsappText,
 } from './whatsapp.ts';
 import {
@@ -79,6 +80,8 @@ import {
   DEFAULT_AI_SYSTEM_CONTEXT,
   DEFAULT_BOT_AI_WELCOME_TEMPLATE,
   DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
+  DEFAULT_HUMAN_AGENT_TEMPLATE,
+  DEFAULT_INVOICE_CANCELED_TEMPLATE,
   DEFAULT_OPTION5_DENIED_TEMPLATE,
   addIntegrationLog,
   computeEffectiveCustomerStatus,
@@ -1209,7 +1212,9 @@ export function createApiRouter(): express.Router {
       (storeOrder ? `${storeOrder.itemName} (x${storeOrder.quantity})` : plan?.name || 'Renovação de Assinatura');
 
     let effectiveStatus = charge.status;
-    if (effectiveStatus === 'PENDING' && new Date(charge.expiresAt).getTime() <= Date.now()) {
+    if (invoice?.status === 'CANCELED') {
+      effectiveStatus = 'CANCELED';
+    } else if (effectiveStatus === 'PENDING' && new Date(charge.expiresAt).getTime() <= Date.now()) {
       effectiveStatus = 'EXPIRED';
     }
 
@@ -1624,6 +1629,10 @@ export function createApiRouter(): express.Router {
       res.status(403).json({
         error: 'Simulação disponível apenas para cobranças em modo Sandbox.',
       });
+      return;
+    }
+    if (charge.status === 'CANCELED') {
+      res.status(400).json({ error: 'Esta cobrança PIX foi cancelada.' });
       return;
     }
 
@@ -4395,6 +4404,235 @@ export function createApiRouter(): express.Router {
     });
   });
 
+  // POST /api/invoices/:id/cancel
+  router.post('/invoices/:id/cancel', async (req: AuthenticatedRequest, res) => {
+    const startedAt = Date.now();
+    const tenantId = req.auth!.tenantId;
+    const invoiceId = String(req.params.id || '').trim();
+    const sendWhatsapp = req.body?.sendWhatsapp !== false;
+    const db = getDb();
+
+    const inv = db.invoices.find((item) => item.id === invoiceId && item.tenantId === tenantId);
+    if (!inv) {
+      res.status(404).json({ error: 'Fatura não encontrada.' });
+      return;
+    }
+    if (inv.status === 'PAID') {
+      res.status(400).json({ error: 'Não é possível cancelar uma fatura já paga.' });
+      return;
+    }
+    if (inv.status === 'CANCELED') {
+      res.status(400).json({ error: 'Esta fatura já foi cancelada.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    inv.status = 'CANCELED';
+    inv.updatedAt = nowIso;
+
+    for (const ch of db.pixCharges) {
+      if (
+        ch.tenantId === tenantId &&
+        (ch.id === inv.pixChargeId || (inv.txid && ch.txid === inv.txid)) &&
+        ch.status === 'PENDING'
+      ) {
+        ch.status = 'CANCELED';
+      }
+    }
+
+    persistStore();
+
+    const plan = db.plans.find((p) => p.id === inv.planId && p.tenantId === tenantId);
+    const customer = db.customers.find((c) => c.id === inv.customerId && c.tenantId === tenantId);
+    let whatsappDelivered = false;
+    let whatsappReason = sendWhatsapp ? 'WhatsApp Baileys não conectado.' : 'Aviso desmarcado pelo operador.';
+
+    if (sendWhatsapp) {
+      const rawPhone = String(customer?.whatsapp || '').replace(/\D/g, '');
+      const normalizedPhone = normalizeBrWhatsapp(rawPhone) || rawPhone;
+      if (!normalizedPhone || normalizedPhone.length < 10) {
+        whatsappReason = 'Cliente sem número de WhatsApp válido cadastrado.';
+      } else if (isBaileysConnected(tenantId)) {
+        const wpp = ensureTenantWhatsappConfig(tenantId);
+        const messageText = formatInvoiceCanceledMessage({
+          template: wpp.invoiceCanceledTemplate,
+          customerName: inv.customerName || customer?.name || 'Cliente',
+          planName: plan?.name || 'Mensal',
+          amountCents: inv.amountCents,
+          dueDateIso: inv.dueDate,
+        });
+        const delivery = await sendBaileysText(
+          tenantId,
+          normalizedPhone,
+          messageText,
+          wpp.antiBanLevel || 'REINFORCED',
+        );
+        whatsappDelivered = delivery.delivered;
+        whatsappReason = delivery.reason;
+      }
+    }
+
+    addIntegrationLog({
+      tenantId,
+      action: 'INVOICE_CANCELED',
+      engine: 'PIX_BILLING',
+      status: 'SUCCESS',
+      summary: `Fatura ${inv.txid} (${inv.customerName}) cancelada.${sendWhatsapp ? (whatsappDelivered ? ' Aviso enviado no WhatsApp.' : ` WhatsApp não enviado (${whatsappReason}).`) : ''}`,
+      durationMs: Math.max(15, Date.now() - startedAt),
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: {
+        invoiceId: inv.id,
+        txid: inv.txid,
+        sendWhatsapp,
+        whatsappDelivered,
+      },
+    });
+
+    res.json({
+      invoice: {
+        ...inv,
+        planName: plan?.name || 'Mensal',
+      },
+      whatsappSent: whatsappDelivered,
+      whatsappReason,
+    });
+  });
+
+  // DELETE /api/invoices/bulk (must stay before /invoices/:id)
+  router.delete('/invoices/bulk', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const filter = req.body?.filter ? String(req.body.filter).toUpperCase().trim() : '';
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = rawIds.map((item) => String(item || '').trim()).filter(Boolean);
+
+    const allowedFilters = ['CANCELED_EXPIRED', 'PENDING', 'PAID', 'TEST'];
+    if (ids.length === 0 && !allowedFilters.includes(filter)) {
+      res.status(400).json({
+        error: 'Informe um filtro de limpeza válido ou selecione as faturas para excluir.',
+      });
+      return;
+    }
+
+    const db = getDb();
+    const idSet = new Set(ids);
+
+    const toDelete = db.invoices.filter((inv) => {
+      if (inv.tenantId !== tenantId) return false;
+      if (idSet.size > 0) return idSet.has(inv.id);
+      if (filter === 'CANCELED_EXPIRED') return inv.status === 'CANCELED' || inv.status === 'EXPIRED';
+      if (filter === 'PENDING') return inv.status === 'PENDING';
+      if (filter === 'PAID') return inv.status === 'PAID';
+      if (filter === 'TEST') return inv.customerName.toLowerCase().includes('teste');
+      return false;
+    });
+
+    if (toDelete.length === 0) {
+      res.json({ deletedCount: 0 });
+      return;
+    }
+
+    const deletedInvoiceIds = new Set(toDelete.map((i) => i.id));
+    const candidateChargeIds = new Set(
+      toDelete.map((i) => i.pixChargeId).filter((v): v is string => Boolean(v)),
+    );
+    const candidateTxids = new Set(toDelete.map((i) => i.txid).filter(Boolean));
+
+    db.invoices = db.invoices.filter((inv) => !deletedInvoiceIds.has(inv.id));
+
+    const stillReferencedChargeIds = new Set<string>();
+    const stillReferencedTxids = new Set<string>();
+    for (const inv of db.invoices) {
+      if (inv.tenantId === tenantId) {
+        if (inv.pixChargeId) stillReferencedChargeIds.add(inv.pixChargeId);
+        if (inv.txid) stillReferencedTxids.add(inv.txid);
+      }
+    }
+    for (const ord of db.storeOrders) {
+      if (ord.tenantId === tenantId) {
+        if (ord.pixChargeId) stillReferencedChargeIds.add(ord.pixChargeId);
+        if (ord.txid) stillReferencedTxids.add(ord.txid);
+      }
+    }
+
+    db.pixCharges = db.pixCharges.filter((ch) => {
+      if (ch.tenantId !== tenantId) return true;
+      const matchesDeleted =
+        candidateChargeIds.has(ch.id) || (ch.txid && candidateTxids.has(ch.txid));
+      if (!matchesDeleted) return true;
+      const stillUsed =
+        stillReferencedChargeIds.has(ch.id) || (ch.txid && stillReferencedTxids.has(ch.txid));
+      return Boolean(stillUsed);
+    });
+
+    persistStore();
+    addIntegrationLog({
+      tenantId,
+      action: 'INVOICES_BULK_DELETED',
+      engine: 'PIX_BILLING',
+      status: 'SUCCESS',
+      summary: `${toDelete.length} fatura(s) removida(s) em lote (${idSet.size > 0 ? 'seleção manual' : filter}).`,
+      durationMs: 20,
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: {
+        deletedCount: toDelete.length,
+        filter: idSet.size > 0 ? 'SELECTED_IDS' : filter,
+      },
+    });
+
+    res.json({ deletedCount: toDelete.length });
+  });
+
+  // DELETE /api/invoices/:id
+  router.delete('/invoices/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const invoiceId = String(req.params.id || '').trim();
+    const db = getDb();
+
+    const targetIndex = db.invoices.findIndex(
+      (inv) => inv.id === invoiceId && inv.tenantId === tenantId,
+    );
+    if (targetIndex === -1) {
+      res.status(404).json({ error: 'Fatura não encontrada.' });
+      return;
+    }
+
+    const [removed] = db.invoices.splice(targetIndex, 1);
+
+    const stillUsedCharge =
+      (removed.pixChargeId &&
+        (db.invoices.some((i) => i.tenantId === tenantId && i.pixChargeId === removed.pixChargeId) ||
+          db.storeOrders.some((o) => o.tenantId === tenantId && o.pixChargeId === removed.pixChargeId))) ||
+      (removed.txid &&
+        (db.invoices.some((i) => i.tenantId === tenantId && i.txid === removed.txid) ||
+          db.storeOrders.some((o) => o.tenantId === tenantId && o.txid === removed.txid)));
+
+    if (!stillUsedCharge) {
+      db.pixCharges = db.pixCharges.filter((ch) => {
+        if (ch.tenantId !== tenantId) return true;
+        if (removed.pixChargeId && ch.id === removed.pixChargeId) return false;
+        if (removed.txid && ch.txid === removed.txid) return false;
+        return true;
+      });
+    }
+
+    persistStore();
+    addIntegrationLog({
+      tenantId,
+      action: 'INVOICE_DELETED',
+      engine: 'PIX_BILLING',
+      status: 'SUCCESS',
+      summary: `Fatura ${removed.txid} (${removed.customerName}) excluída individualmente.`,
+      durationMs: 12,
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: { invoiceId: removed.id, txid: removed.txid },
+    });
+
+    res.json({ deleted: true, id: invoiceId });
+  });
+
   // GET /api/whatsapp/baileys/status
   router.get('/whatsapp/baileys/status', (req: AuthenticatedRequest, res) => {
     const tenantId = req.auth!.tenantId;
@@ -4499,6 +4737,7 @@ export function createApiRouter(): express.Router {
         botExactMatchKeywords: config.botExactMatchKeywords ?? DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
         billingMessageTemplate: config.billingMessageTemplate,
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
+        invoiceCanceledTemplate: config.invoiceCanceledTemplate ?? DEFAULT_INVOICE_CANCELED_TEMPLATE,
         reminderDaysBefore: config.reminderDaysBefore,
         antiBanLevel: config.antiBanLevel || 'REINFORCED',
         botWelcomeMessage: config.botWelcomeMessage || null,
@@ -4510,6 +4749,11 @@ export function createApiRouter(): express.Router {
         botTrialPackageId: config.botTrialPackageId || '',
         botTrialBlockDays: config.botTrialBlockDays ?? 30,
         botOption0Handoff: config.botOption0Handoff || null,
+        humanAgentWhatsapp: config.humanAgentWhatsapp || '',
+        humanAgentTemplate: config.humanAgentTemplate || {
+          text: DEFAULT_HUMAN_AGENT_TEMPLATE,
+          mediaType: 'text',
+        },
         botOption9Close: config.botOption9Close || null,
         botFallback: config.botFallback || null,
         botAiEnabled: Boolean(config.botAiEnabled),
@@ -4569,6 +4813,9 @@ export function createApiRouter(): express.Router {
     if (req.body?.renewalReceiptTemplate !== undefined) {
       config.renewalReceiptTemplate = String(req.body.renewalReceiptTemplate);
     }
+    if (req.body?.invoiceCanceledTemplate !== undefined) {
+      config.invoiceCanceledTemplate = String(req.body.invoiceCanceledTemplate);
+    }
     if (req.body?.reminderDaysBefore !== undefined) {
       config.reminderDaysBefore = Math.max(
         1,
@@ -4627,6 +4874,15 @@ export function createApiRouter(): express.Router {
       );
     }
     if (req.body?.botOption0Handoff !== undefined) config.botOption0Handoff = parseBotTpl(req.body.botOption0Handoff);
+    if (req.body?.humanAgentWhatsapp !== undefined) {
+      config.humanAgentWhatsapp = String(req.body.humanAgentWhatsapp || '').replace(/\D/g, '');
+    }
+    if (req.body?.humanAgentTemplate !== undefined) {
+      config.humanAgentTemplate = parseBotTpl(req.body.humanAgentTemplate) || {
+        text: DEFAULT_HUMAN_AGENT_TEMPLATE,
+        mediaType: 'text',
+      };
+    }
     if (req.body?.botOption9Close !== undefined) config.botOption9Close = parseBotTpl(req.body.botOption9Close);
     if (req.body?.botFallback !== undefined) config.botFallback = parseBotTpl(req.body.botFallback);
 
@@ -4702,6 +4958,7 @@ export function createApiRouter(): express.Router {
         botExactMatchKeywords: config.botExactMatchKeywords ?? DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
         billingMessageTemplate: config.billingMessageTemplate,
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
+        invoiceCanceledTemplate: config.invoiceCanceledTemplate ?? DEFAULT_INVOICE_CANCELED_TEMPLATE,
         reminderDaysBefore: config.reminderDaysBefore,
         antiBanLevel: config.antiBanLevel || 'REINFORCED',
         botWelcomeMessage: config.botWelcomeMessage || null,
@@ -4713,6 +4970,11 @@ export function createApiRouter(): express.Router {
         botTrialPackageId: config.botTrialPackageId || '',
         botTrialBlockDays: config.botTrialBlockDays ?? 30,
         botOption0Handoff: config.botOption0Handoff || null,
+        humanAgentWhatsapp: config.humanAgentWhatsapp || '',
+        humanAgentTemplate: config.humanAgentTemplate || {
+          text: DEFAULT_HUMAN_AGENT_TEMPLATE,
+          mediaType: 'text',
+        },
         botOption9Close: config.botOption9Close || null,
         botFallback: config.botFallback || null,
         botAiEnabled: Boolean(config.botAiEnabled),

@@ -9,6 +9,7 @@ import {
   DEFAULT_BOT_AI_WELCOME_TEMPLATE,
   DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
   DEFAULT_BOT_WELCOME_TEMPLATE,
+  DEFAULT_HUMAN_AGENT_TEMPLATE,
   DEFAULT_OPTION2_DATA_TEMPLATE,
   DEFAULT_OPTION5_DENIED_TEMPLATE,
   DEFAULT_TRIAL_BLOCKED_TEMPLATE,
@@ -650,6 +651,7 @@ export async function processWhatsappChatbotMessage(
       };
     }
     botSession.sessionClosedAt = null;
+    botSession.mainMenuShown = false;
   }
 
   const baseHostUrl =
@@ -675,6 +677,7 @@ export async function processWhatsappChatbotMessage(
   const displayName = customer?.name || String(pushName || 'Cliente');
 
   const buildWelcomeMenu = (fallbackOnly = false) => {
+    botSession.mainMenuShown = true;
     const targetTpl = fallbackOnly ? wpp.botFallback : wpp.botWelcomeMessage;
     const defaultMenuStr = DEFAULT_BOT_WELCOME_TEMPLATE;
     const fallbackStr = fallbackOnly
@@ -808,6 +811,7 @@ export async function processWhatsappChatbotMessage(
     actionTaken = 'CLOSE_SESSION';
     botSession.sessionClosedAt = nowIso;
     botSession.aiSupportMode = false;
+    botSession.mainMenuShown = false;
     const resTpl = formatBotTemplate(
       wpp.botOption9Close,
       'Atendimento encerrado. Caso precise de algo mais, é só mandar uma mensagem. Tenha um ótimo dia!',
@@ -819,6 +823,9 @@ export async function processWhatsappChatbotMessage(
   } else if (command === '0') {
     actionTaken = 'HANDOFF_OPERATOR';
     botSession.aiSupportMode = false;
+    botSession.aiHistory = [];
+    botSession.mainMenuShown = false;
+    botSession.sessionClosedAt = nowIso;
     botSession.pausedUntil = new Date(nowMs + 4 * 60 * 60 * 1000).toISOString();
 
     const alert: OperatorNotification = {
@@ -836,11 +843,51 @@ export async function processWhatsappChatbotMessage(
     db.supportAlerts.unshift(alert);
     if (db.supportAlerts.length > 200) db.supportAlerts = db.supportAlerts.slice(0, 200);
 
-    const resTpl = formatBotTemplate(
-      wpp.botOption0Handoff,
-      'Atendimento humano solicitado! As respostas automáticas foram pausadas por 4 horas e um operador já foi notificado para falar com você.',
-      { nome: displayName },
+    const firstAdminNumber = String(wpp.botAiAdminNumbers || '')
+      .split(/[\n,;]+/)
+      .map((item) => item.trim())
+      .find(Boolean);
+    const rawAgentSource =
+      (wpp.humanAgentWhatsapp || '').trim() ||
+      (wpp.botAiPrimaryPhoneNumber || '').trim() ||
+      firstAdminNumber ||
+      (db.platformSupport?.supportWhatsapp || '').trim();
+    const cleanedAgentDigits = rawAgentSource.replace(/\D/g, '').replace(/^0+/, '');
+    const digitsWithout55 =
+      cleanedAgentDigits.startsWith('55') && cleanedAgentDigits.length >= 12
+        ? cleanedAgentDigits.slice(2)
+        : cleanedAgentDigits;
+    const whatsappAtendente = digitsWithout55 ? `55${digitsWithout55}` : '';
+    const linkAtendente = digitsWithout55
+      ? `https://wa.me/55${digitsWithout55}?text=Ol%C3%A1!%20Vim%20pelo%20autoatendimento%20e%20preciso%20falar%20com%20um%20atendente.`
+      : '';
+
+    const candidateTemplate = wpp.humanAgentTemplate?.text?.trim()
+      ? wpp.humanAgentTemplate
+      : wpp.botOption0Handoff;
+    const templateNeedsLink = (candidateTemplate?.text || DEFAULT_HUMAN_AGENT_TEMPLATE).includes(
+      '{{link_atendente}}',
     );
+    const resTpl =
+      !linkAtendente && templateNeedsLink
+        ? formatBotTemplate(
+            wpp.botOption0Handoff,
+            'Atendimento humano solicitado! As respostas automáticas foram pausadas por 4 horas e um operador já foi notificado para falar com você.',
+            {
+              nome: displayName,
+              whatsapp_atendente: '',
+              link_atendente: '',
+            },
+          )
+        : formatBotTemplate(
+            wpp.humanAgentTemplate,
+            DEFAULT_HUMAN_AGENT_TEMPLATE,
+            {
+              nome: displayName,
+              whatsapp_atendente: whatsappAtendente,
+              link_atendente: linkAtendente,
+            },
+          );
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
@@ -1108,8 +1155,9 @@ export async function processWhatsappChatbotMessage(
       /^(menu|oi|olá|ola|bom dia|boa tarde|boa noite|start|ajuda|help|inicio|início|voltar|teste|teste\s*gr[aá]tis)$/i.test(
         cleanText,
       );
-    actionTaken = isMenuTrigger ? 'MENU' : 'FALLBACK';
-    const resTpl = buildWelcomeMenu(!isMenuTrigger);
+    const shouldShowFullMenu = isMenuTrigger || !botSession.mainMenuShown;
+    actionTaken = shouldShowFullMenu ? 'MENU' : 'FALLBACK';
+    const resTpl = buildWelcomeMenu(!shouldShowFullMenu);
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;

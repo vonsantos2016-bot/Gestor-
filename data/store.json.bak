@@ -1604,20 +1604,6 @@
       "aiSupportMaxNumbers": 1
     },
     {
-      "id": "tnt_oauth_test",
-      "name": "OAuth Test Workspace",
-      "slug": "oauth-test",
-      "planType": "PRO",
-      "createdAt": "2026-12-04T13:24:21.698Z",
-      "expiresAt": "2026-12-05T13:24:21.698Z",
-      "maxClients": 100,
-      "maxServers": 5,
-      "subscriptionStatus": "ACTIVE",
-      "aiSupportEnabled": false,
-      "aiSupportMaxNumbers": 1,
-      "aiSupportNumbers": []
-    },
-    {
       "id": "tnt_decouple_e2e",
       "name": "Workspace Decouple",
       "slug": "workspace-decouple",
@@ -1626,7 +1612,7 @@
       "maxClients": 100,
       "subscriptionStatus": "ACTIVE",
       "expiresAt": "2028-01-01T00:00:00Z",
-      "createdAt": "2026-12-04T13:24:34.624Z"
+      "createdAt": "2026-12-04T14:52:25.970Z"
     }
   ],
   "users": [
@@ -1640,22 +1626,13 @@
       "passwordHash": "2a49c1e2b99f7258b4bdc5c683e1c675:2678523d75228133075031fc640048b3cdd44a3e1c2ee1947f7dd26a33c4eb088fd76de1695228e17f381d6da4684bb49ce5ae099b3b0185b78a73a9c5621e60"
     },
     {
-      "id": "usr_oauth_test",
-      "name": "Tester",
-      "role": "TENANT_ADMIN",
-      "email": "oauth-tester@example.com",
-      "tenantId": "tnt_oauth_test",
-      "createdAt": "2026-12-04T13:24:21.698Z",
-      "passwordHash": "hash"
-    },
-    {
       "id": "usr_decouple_e2e",
       "tenantId": "tnt_decouple_e2e",
       "name": "Decouple Tester",
       "email": "decouple@example.com",
       "passwordHash": "hash",
       "role": "TENANT_ADMIN",
-      "createdAt": "2026-12-04T13:24:34.624Z"
+      "createdAt": "2026-12-04T14:52:25.970Z"
     }
   ],
   "servers": [
@@ -3243,8 +3220,8 @@
       "sandbox": false,
       "tenantId": "tnt_20d8dae0c18fbb3b",
       "createdAt": "2026-12-03T13:36:27.449Z",
-      "updatedAt": "2026-12-04T12:45:40.404Z",
-      "lastSyncAt": "2026-12-04T12:45:40.404Z",
+      "updatedAt": "2026-12-04T13:35:42.838Z",
+      "lastSyncAt": "2026-12-04T13:35:42.838Z",
       "credentials": {
         "proxyEnc": "",
         "apiKeyEnc": "",
@@ -3252,7 +3229,7 @@
         "usernameEnc": "UrdIlnskGZz/0naX:43Fyra1xUFcidDJclBRwmw==:+oF/VVw43mRgTDcOew=="
       },
       "creditsTotal": 500,
-      "sessionCookie": "PHPSESSID=18f81e88e0d38026e6ad21be8fce6e6d; keep_logged=1",
+      "sessionCookie": "PHPSESSID=204ad239458933a3a6a9316bf9a11070; keep_logged=1",
       "integrationMode": "WEB_SESSION",
       "creditsRemaining": 9.93
     }
@@ -11746,19 +11723,22 @@
       "webhookSecretEnc": ""
     },
     {
-      "id": "gtw_e5bf7fcea877d456",
+      "id": "gtw_6f8d3ca8f164305f",
       "label": "Mercado Pago",
       "active": true,
       "sandbox": false,
       "provider": "MERCADO_PAGO",
       "tenantId": "tnt_20d8dae0c18fbb3b",
-      "apiKeyEnc": "SiUzJVG6XtRaXYAl:6Sw/llo0p54TsDAHsttJWQ==:R3y3cEu+D5sPm+NXxcBh5XuJUR/q9Gpj6a8ysVpf0QQB3lQuSxpZIPOgmbMuHPq6/l9umx9CG1fTF0LFDXcoAlmRw+TAnG0DVP3e",
-      "createdAt": "2026-12-04T12:16:17.569Z",
-      "updatedAt": "2026-12-04T12:54:23.422Z",
-      "clientIdEnc": "kJahmkF00DD5BAB+:dQQ8SFJG3vO6sA9qNsixpw==:HLPDsSDEhBD3aNkWNn2q06vzdYZEzrg=",
-      "oauthUserEmail": "test_user_2212664656667523700@testuser.com",
+      "apiKeyEnc": "8ZFwm0zX2yAaysvz:ivSiaFC8zt0Kj7l04WDOng==:yDVYADM7Ka/7bLeTAq0hpYS8WRFhlJ+8fFObhqDurekuWv9h+9Ql3AH2d/F0T5Bemnr0eyDoG6Ftq1cPmOXx4zsLvlHv1E3WJZs=",
+      "createdAt": "2026-12-04T13:33:21.656Z",
+      "updatedAt": "2026-12-04T13:33:43.907Z",
+      "clientIdEnc": "",
+      "modoConexao": "manual",
+      "oauthConnected": false,
       "clientSecretEnc": "",
-      "webhookSecretEnc": ""
+      "webhookSecretEnc": "",
+      "oauthAccessTokenEnc": "",
+      "oauthRefreshTokenEnc": ""
     },
     {
       "id": "gtw_dec_mp_http",
@@ -11767,12 +11747,12 @@
       "label": "MP Manual",
       "sandbox": false,
       "active": true,
-      "apiKeyEnc": "K9ynb9QIHF+5W7Sf:t6a+elClDFuqCijAJmTPAQ==:OYyK8VtVIgVk86fb4/kFV6Xa+GvVoqA0fq1hzKvqHj3mqCBpTfw=",
+      "apiKeyEnc": "5Bk8KEXaGrJhdpbW:ZRbX0uccZoCgDqSpqZo6Mw==:99NC6S68tBRbpkG5fW+3LaCS1rvYRDf6c/NqqP190sA/syBChao=",
       "clientIdEnc": "",
       "clientSecretEnc": "",
-      "webhookSecretEnc": "gMe6ca0bVkG/+PpZ:3Efjn+3pUYJ78/0/WQaFsQ==:Gjs+KRVJSnYH9k2IhhzOa0KKQw==",
-      "createdAt": "2026-12-04T13:24:34.630Z",
-      "updatedAt": "2026-12-04T13:24:34.727Z",
+      "webhookSecretEnc": "+igbnZ6xwTUsmAQK:Q0Za845jMTIwOr+fiEc7rQ==:HMiV2PM0+33crSCNtGjdi3XD7A==",
+      "createdAt": "2026-12-04T14:52:25.972Z",
+      "updatedAt": "2026-12-04T14:52:26.063Z",
       "modoConexao": "manual",
       "oauthConnected": false,
       "oauthAccessTokenEnc": "",
@@ -11788,29 +11768,86 @@
       "apiKeyEnc": "",
       "clientIdEnc": "",
       "clientSecretEnc": "",
-      "webhookSecretEnc": "9FKN+8Z1ipbs22dQ:6y5la7R8b1yQASqct7Nu7A==:Xp44cEQilmmcanQqE+81tUqJXA==",
-      "createdAt": "2026-12-04T13:24:34.630Z",
-      "updatedAt": "2026-12-04T13:24:34.808Z",
+      "webhookSecretEnc": "8wKputzLcI/Z2qr2:d2M8nsyHmU8TrOaHuOxtGw==:0bTtMMWVKxhUgXcLqMjk3kgE6Q==",
+      "createdAt": "2026-12-04T14:52:25.972Z",
+      "updatedAt": "2026-12-04T14:52:26.126Z",
       "oauthConnected": false,
       "oauthAccessTokenEnc": "",
       "oauthRefreshTokenEnc": ""
     },
     {
-      "id": "gtw_7a91fa2072e3d460",
+      "id": "gtw_835b939b69aedd67",
       "tenantId": "tnt_decouple_e2e",
       "provider": "EFI_GERENCIANET",
       "label": "Efí Principal",
       "sandbox": true,
       "active": true,
       "apiKeyEnc": "",
-      "clientIdEnc": "ubNr6HvWtiKT5Bhq:1IZJVtVlCKfIOgOXlmrTBg==:XzGQUeLkzijP/DSzfplokXTo4g==",
-      "clientSecretEnc": "VdKsd6DF+CHH+dmY:CEQFW8JKlrjQkxX+XyS1ZA==:patm9TzPW0u5Kd5+EFUMTUHtNLZfvnM=",
+      "clientIdEnc": "TKx1Jg4xyFsI6VW/:i+Ve7ar8nca1lBLLEyMRHA==:teJKkurgchz7ieCo0XwDmW5MJQ==",
+      "clientSecretEnc": "xTZ/ZYpMyBSKuhDR:OHtTZ9nA3stArA2vRF0YIA==:iZTzrCy4Kx9ENCnCRq1VnuTasbJ3mFM=",
       "webhookSecretEnc": "",
-      "createdAt": "2026-12-04T13:24:34.891Z",
-      "updatedAt": "2026-12-04T13:24:34.891Z"
+      "createdAt": "2026-12-04T14:52:26.189Z",
+      "updatedAt": "2026-12-04T14:52:26.189Z"
     }
   ],
   "pixCharges": [
+    {
+      "id": "pix_ed54c57336569ddc",
+      "txid": "192165774299",
+      "brCode": "00020126580014br.gov.bcb.pix0136549d4367-b6a1-4b2c-9910-4ab9316db78b520400005303986540530.005802BR5911SAVO65739336014Marcionlio Sou62250521mpqrinter1921657742996304F2FC",
+      "paidAt": null,
+      "status": "PENDING",
+      "sandbox": false,
+      "provider": "MERCADO_PAGO",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:14:37.699Z",
+      "expiresAt": "2026-12-04T15:14:37.699Z",
+      "gatewayId": "gtw_6f8d3ca8f164305f",
+      "customerId": "cus_40c604775710f83b",
+      "amountCents": 3000,
+      "chargeToken": "b116aeabdd59c02f92851618",
+      "description": "1 Mês - 628776218",
+      "qrCodeDataUrl": "data:image/png;base64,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",
+      "providerReferenceId": "192165774299"
+    },
+    {
+      "id": "pix_b1ac1e419a1c2024",
+      "txid": "192163130963",
+      "brCode": "00020126580014br.gov.bcb.pix0136549d4367-b6a1-4b2c-9910-4ab9316db78b520400005303986540530.005802BR5911SAVO65739336014Marcionlio Sou62250521mpqrinter19216313096363042BB7",
+      "paidAt": null,
+      "status": "PENDING",
+      "sandbox": false,
+      "provider": "MERCADO_PAGO",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:05:33.891Z",
+      "expiresAt": "2026-12-04T15:05:33.891Z",
+      "gatewayId": "gtw_6f8d3ca8f164305f",
+      "customerId": "cus_40c604775710f83b",
+      "amountCents": 3000,
+      "chargeToken": "3985867a955925a71f5e148e",
+      "description": "1 Mês - 628776218",
+      "qrCodeDataUrl": "data:image/png;base64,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",
+      "providerReferenceId": "192163130963"
+    },
+    {
+      "id": "pix_ef15c894196f25a8",
+      "txid": "192156615237",
+      "brCode": "00020126580014br.gov.bcb.pix0136549d4367-b6a1-4b2c-9910-4ab9316db78b520400005303986540530.005802BR5911SAVO65739336014Marcionlio Sou62250521mpqrinter1921566152376304B42D",
+      "paidAt": null,
+      "status": "PENDING",
+      "sandbox": false,
+      "provider": "MERCADO_PAGO",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:34:06.963Z",
+      "expiresAt": "2026-12-04T14:34:06.963Z",
+      "gatewayId": "gtw_6f8d3ca8f164305f",
+      "customerId": "cus_40c604775710f83b",
+      "amountCents": 3000,
+      "chargeToken": "b76887c7a02a36bf4f4ab2e4",
+      "description": "1 Mês - 628776218",
+      "qrCodeDataUrl": "data:image/png;base64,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",
+      "providerReferenceId": "192156615237"
+    },
     {
       "id": "pix_1b25e42530ecc8ee",
       "txid": "CHG4349CD2F333951CAE94C",
@@ -19029,6 +19066,72 @@
     }
   ],
   "invoices": [
+    {
+      "id": "inv_f24f7930c6898479",
+      "txid": "192165774299",
+      "stage": "MANUAL",
+      "brCode": "00020126580014br.gov.bcb.pix0136549d4367-b6a1-4b2c-9910-4ab9316db78b520400005303986540530.005802BR5911SAVO65739336014Marcionlio Sou62250521mpqrinter1921657742996304F2FC",
+      "paidAt": null,
+      "planId": "pln_31906a6b58d095d8",
+      "status": "PENDING",
+      "dueDate": "2026-12-04T23:59:59.000Z",
+      "serverId": "srv_3709b077722b7cc6",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:14:40.742Z",
+      "updatedAt": "2026-12-04T14:14:40.742Z",
+      "customerId": "cus_40c604775710f83b",
+      "amountCents": 3000,
+      "pixChargeId": "pix_ed54c57336569ddc",
+      "customerName": "628776218",
+      "whatsappSent": true,
+      "qrCodeDataUrl": "data:image/png;base64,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",
+      "remoteRenewed": false,
+      "remoteRenewMessage": null
+    },
+    {
+      "id": "inv_c0556ad2295846b2",
+      "txid": "192163130963",
+      "stage": "MANUAL",
+      "brCode": "00020126580014br.gov.bcb.pix0136549d4367-b6a1-4b2c-9910-4ab9316db78b520400005303986540530.005802BR5911SAVO65739336014Marcionlio Sou62250521mpqrinter19216313096363042BB7",
+      "paidAt": null,
+      "planId": "pln_31906a6b58d095d8",
+      "status": "PENDING",
+      "dueDate": "2026-12-04T23:59:59.000Z",
+      "serverId": "srv_3709b077722b7cc6",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:05:36.518Z",
+      "updatedAt": "2026-12-04T14:05:36.518Z",
+      "customerId": "cus_40c604775710f83b",
+      "amountCents": 3000,
+      "pixChargeId": "pix_b1ac1e419a1c2024",
+      "customerName": "628776218",
+      "whatsappSent": true,
+      "qrCodeDataUrl": "data:image/png;base64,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",
+      "remoteRenewed": false,
+      "remoteRenewMessage": null
+    },
+    {
+      "id": "inv_f088d90685969eec",
+      "txid": "192156615237",
+      "stage": "MANUAL",
+      "brCode": "00020126580014br.gov.bcb.pix0136549d4367-b6a1-4b2c-9910-4ab9316db78b520400005303986540530.005802BR5911SAVO65739336014Marcionlio Sou62250521mpqrinter1921566152376304B42D",
+      "paidAt": null,
+      "planId": "pln_31906a6b58d095d8",
+      "status": "PENDING",
+      "dueDate": "2026-12-04T23:59:59.000Z",
+      "serverId": "srv_3709b077722b7cc6",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:34:09.720Z",
+      "updatedAt": "2026-12-04T13:34:09.720Z",
+      "customerId": "cus_40c604775710f83b",
+      "amountCents": 3000,
+      "pixChargeId": "pix_ef15c894196f25a8",
+      "customerName": "628776218",
+      "whatsappSent": true,
+      "qrCodeDataUrl": "data:image/png;base64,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",
+      "remoteRenewed": false,
+      "remoteRenewMessage": null
+    },
     {
       "id": "inv_791538624095b1f8",
       "txid": "CHG4349CD2F333951CAE94C",
@@ -27562,7 +27665,7 @@
       "apiUrl": "https://evolution-demo.exemplo.com",
       "tenantId": "tnt_20d8dae0c18fbb3b",
       "apiKeyEnc": "2NEevEbCY+0BZN5R:DFGQe7vzuo/gQXQtzLSJlw==:Lf1ODXrScf6Ro1lSqUyimdce+UoX",
-      "updatedAt": "2026-12-04T12:53:51.900Z",
+      "updatedAt": "2026-12-04T14:14:14.649Z",
       "botFallback": {
         "text": "",
         "mediaType": "text"
@@ -34045,36 +34148,26 @@
         {
           "role": "model",
           "text": "Em que posso te ajudar hoje?",
-          "createdAt": "2026-12-03T18:41:10.741Z"
+          "createdAt": "2026-12-04T14:07:18.171Z"
         },
         {
           "role": "user",
-          "text": "Me conte como funciona o painel por dentro",
-          "createdAt": "2026-12-03T18:41:40.396Z"
+          "text": "Oque posso perguntar aqui ?",
+          "createdAt": "2026-12-04T14:07:37.350Z"
         },
         {
           "role": "model",
-          "text": "O Assistente IA está temporariamente indisponível porque a chave do serviço de IA não está configurada no servidor. Digite *0* para falar com o atendimento humano.",
-          "createdAt": "2026-12-03T18:41:40.396Z"
-        },
-        {
-          "role": "user",
-          "text": "Oi",
-          "createdAt": "2026-12-03T19:18:47.347Z"
-        },
-        {
-          "role": "model",
-          "text": "O Assistente IA está temporariamente indisponível porque a chave do serviço de IA não está configurada no servidor. Digite *0* para falar com o atendimento humano.",
-          "createdAt": "2026-12-03T19:18:47.347Z"
+          "text": "Tive uma instabilidade momentânea ao consultar a IA. Tente enviar novamente em alguns segundos ou digite *0* para voltar ao menu principal.",
+          "createdAt": "2026-12-04T14:07:37.350Z"
         }
       ],
-      "aiUpdatedAt": "2026-12-03T19:19:15.338Z",
+      "aiUpdatedAt": "2026-12-04T14:07:37.350Z",
       "pausedUntil": null,
-      "aiSupportMode": false,
+      "aiSupportMode": true,
       "aiIsAdminOwner": true,
-      "sessionClosedAt": "2026-12-04T12:51:40.349Z",
+      "sessionClosedAt": null,
       "aiMatchedTenantId": null,
-      "lastInteractionAt": "2026-12-04T12:51:40.349Z",
+      "lastInteractionAt": "2026-12-04T14:07:37.350Z",
       "lastTestCreatedAt": "2026-12-03T14:20:29.522Z",
       "whatsappNormalized": "557184028710"
     },
@@ -34121,6 +34214,17 @@
       "lastInteractionAt": "2026-12-04T12:39:14.573Z",
       "lastTestCreatedAt": null,
       "whatsappNormalized": "557191468204"
+    },
+    {
+      "id": "bot_c9e6d815cd8c67ed",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "aiHistory": [],
+      "pausedUntil": null,
+      "aiSupportMode": false,
+      "sessionClosedAt": null,
+      "lastInteractionAt": "2026-12-04T14:05:09.438Z",
+      "lastTestCreatedAt": null,
+      "whatsappNormalized": "557199760129"
     }
   ],
   "aiDailyQuotas": [],
@@ -36100,20 +36204,415 @@
   "quotes": [],
   "logs": [
     {
-      "id": "log_52060589e847ce01",
+      "id": "log_c2c6f87cba0348ac",
+      "action": "SEND_WHATSAPP",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Dados de acesso (Opção 2) reenviados via WhatsApp (Baileys) para 5571984028710.",
+      "metadata": {
+        "instance": "atendimento-principal",
+        "whatsapp": "5571984028710",
+        "mediaType": "text",
+        "customerId": "cus_40c604775710f83b",
+        "templateSource": "BOT_OPTION_2"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:15:08.804Z",
+      "durationMs": 2202,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_b2037a4863b0dc88",
+      "action": "CHARGE_WHATSAPP",
+      "engine": "PIX_MERCADO_PAGO+BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Cobrança Pix (R$ 30,00) enviada via WhatsApp para 628776218 (5571984028710).",
+      "metadata": {
+        "txid": "192165774299",
+        "whatsapp": "5571984028710",
+        "customerId": "cus_40c604775710f83b",
+        "amountCents": 3000,
+        "deliveredViaLiveApi": true
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:14:40.834Z",
+      "durationMs": 4184,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_5e3cfe5151546331",
       "action": "WEBHOOK_RECEIVED",
       "engine": "PIX_WEBHOOK",
       "status": "SUCCESS",
-      "sandbox": true,
-      "summary": "Webhook recebido de PAGBANK (txid: PBK_NONEXISTENT) sem cobrança pendente correspondente.",
+      "sandbox": false,
+      "summary": "Webhook recebido de MERCADO_PAGO para 192165774299 com status \"PENDING\" (não conciliado).",
       "metadata": {
-        "txid": "PBK_NONEXISTENT",
-        "status": "PAID",
-        "gateway": "PAGBANK"
+        "txid": "192165774299",
+        "status": "PENDING",
+        "gateway": "MERCADO_PAGO"
       },
-      "tenantId": "tnt_oauth_test",
-      "createdAt": "2026-12-04T13:24:21.840Z",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:14:37.933Z",
       "durationMs": 0,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_0e4fc946a9461271",
+      "action": "WEBHOOK_RECEIVED",
+      "engine": "PIX_WEBHOOK",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Webhook recebido de MERCADO_PAGO para 192165774299 com status \"PENDING\" (não conciliado).",
+      "metadata": {
+        "txid": "192165774299",
+        "status": "PENDING",
+        "gateway": "MERCADO_PAGO"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:14:37.829Z",
+      "durationMs": 0,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_631e16a0bdf0c9fd",
+      "action": "WHATSAPP_CONNECTED",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "WhatsApp conectado via Baileys (557196121806).",
+      "metadata": {
+        "pushName": "Von Santos Digital",
+        "phoneNumber": "557196121806"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:14:14.695Z",
+      "durationMs": 50,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_ee268a87e922e550",
+      "action": "WHATSAPP_BOT_AI_SUPPORT",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [AI_SUPPORT] para 557184028710 (628776218).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "AI_SUPPORT",
+        "whatsappNormalized": "557184028710"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:07:48.518Z",
+      "durationMs": 11168,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_dca5d4fdd5a75b03",
+      "action": "WHATSAPP_BOT_AI_SUPPORT_START",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [AI_SUPPORT_START] para 557184028710 (628776218).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "AI_SUPPORT_START",
+        "whatsappNormalized": "557184028710"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:07:24.132Z",
+      "durationMs": 5961,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_843cc58a0fd14b8b",
+      "action": "WHATSAPP_BOT_MENU",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [MENU] para 557184028710 (628776218).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "MENU",
+        "whatsappNormalized": "557184028710"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:07:14.696Z",
+      "durationMs": 17818,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_3fcf42dbe572c4b2",
+      "action": "WHATSAPP_BOT_AI_SUPPORT",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [AI_SUPPORT] para 557184028710 (628776218).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "AI_SUPPORT",
+        "whatsappNormalized": "557184028710"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:06:43.690Z",
+      "durationMs": 11873,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_1b5c7afaf3ba7f60",
+      "action": "WHATSAPP_BOT_AI_SUPPORT_START",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [AI_SUPPORT_START] para 557184028710 (628776218).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "AI_SUPPORT_START",
+        "whatsappNormalized": "557184028710"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:06:19.282Z",
+      "durationMs": 4772,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_475656bf39268435",
+      "action": "WHATSAPP_BOT_MENU",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [MENU] para 557184028710 (628776218).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "MENU",
+        "whatsappNormalized": "557184028710"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:06:09.759Z",
+      "durationMs": 17434,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_53754b1a26f9abd7",
+      "action": "CHARGE_WHATSAPP",
+      "engine": "PIX_MERCADO_PAGO+BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Cobrança Pix (R$ 30,00) enviada via WhatsApp para 628776218 (5571984028710).",
+      "metadata": {
+        "txid": "192163130963",
+        "whatsapp": "5571984028710",
+        "customerId": "cus_40c604775710f83b",
+        "amountCents": 3000,
+        "deliveredViaLiveApi": true
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:05:36.572Z",
+      "durationMs": 3999,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_e29372c1a6150e18",
+      "action": "WEBHOOK_RECEIVED",
+      "engine": "PIX_WEBHOOK",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Webhook recebido de MERCADO_PAGO para 192163130963 com status \"PENDING\" (não conciliado).",
+      "metadata": {
+        "txid": "192163130963",
+        "status": "PENDING",
+        "gateway": "MERCADO_PAGO"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:05:34.103Z",
+      "durationMs": 0,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_4c8d3aa5a3436acc",
+      "action": "WEBHOOK_RECEIVED",
+      "engine": "PIX_WEBHOOK",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Webhook recebido de MERCADO_PAGO para 192163130963 com status \"PENDING\" (não conciliado).",
+      "metadata": {
+        "txid": "192163130963",
+        "status": "PENDING",
+        "gateway": "MERCADO_PAGO"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T14:05:34.013Z",
+      "durationMs": 0,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_dff3b1a5f8ee22fc",
+      "action": "WHATSAPP_CONNECTED",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "WhatsApp conectado via Baileys (557196121806).",
+      "metadata": {
+        "pushName": "Von Santos Digital",
+        "phoneNumber": "557196121806"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:49:56.089Z",
+      "durationMs": 50,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_381f84e0fd4b897d",
+      "action": "WHATSAPP_BOT_MENU",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [MENU] para 557184028710 (628776218).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "MENU",
+        "whatsappNormalized": "557184028710"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:36:34.851Z",
+      "durationMs": 17821,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_ec0c1a998e3f4e8c",
+      "action": "SEND_WHATSAPP",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Credenciais enviadas via WhatsApp (Baileys) para 5571984028710.",
+      "metadata": {
+        "instance": "atendimento-principal",
+        "whatsapp": "5571984028710",
+        "customerId": "cus_40c604775710f83b"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:36:03.183Z",
+      "durationMs": 2725,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_2c94d3a57bab22af",
+      "action": "TEST_CONNECTION",
+      "engine": "WEB_SESSION",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Conexão OK com \"acessopainel2.com\" (HTTP 200) · 75 registro(s) encontrado(s). Saldo: 9.93 créditos.",
+      "metadata": {
+        "serverId": "srv_3709b077722b7cc6",
+        "httpStatus": 200,
+        "recordsFound": 75,
+        "creditsRemaining": 9.93
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:35:43.413Z",
+      "durationMs": 3597,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_404026cc91900eff",
+      "action": "CHARGE_WHATSAPP",
+      "engine": "PIX_MERCADO_PAGO+BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Cobrança Pix (R$ 30,00) enviada via WhatsApp para 628776218 (5571984028710).",
+      "metadata": {
+        "txid": "192156615237",
+        "whatsapp": "5571984028710",
+        "customerId": "cus_40c604775710f83b",
+        "amountCents": 3000,
+        "deliveredViaLiveApi": true
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:34:09.925Z",
+      "durationMs": 4293,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_dcd6961d028990e8",
+      "action": "WEBHOOK_RECEIVED",
+      "engine": "PIX_WEBHOOK",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Webhook recebido de MERCADO_PAGO para 192156615237 com status \"PENDING\" (não conciliado).",
+      "metadata": {
+        "txid": "192156615237",
+        "status": "PENDING",
+        "gateway": "MERCADO_PAGO"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:34:07.110Z",
+      "durationMs": 0,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_28f9c652a09e349f",
+      "action": "WEBHOOK_RECEIVED",
+      "engine": "PIX_WEBHOOK",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Webhook recebido de MERCADO_PAGO para 192156615237 com status \"PENDING\" (não conciliado).",
+      "metadata": {
+        "txid": "192156615237",
+        "status": "PENDING",
+        "gateway": "MERCADO_PAGO"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:34:07.020Z",
+      "durationMs": 1,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_86acc14883c1bee7",
+      "action": "TEST_PIX_GATEWAY",
+      "engine": "PIX_MERCADO_PAGO",
+      "status": "ERROR",
+      "sandbox": false,
+      "summary": "Teste Pix R$ 1,00 falhou em Mercado Pago: Mercado Pago recusou a cobrança: Unauthorized use of live credentials (Unauthorized use of live credentials)",
+      "metadata": {
+        "provider": "MERCADO_PAGO",
+        "gatewayId": "gtw_e5bf7fcea877d456"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:31:01.292Z",
+      "durationMs": 565,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_7ee3767742b861fe",
+      "action": "CHARGE_WHATSAPP",
+      "engine": "PIX_MERCADO_PAGO",
+      "status": "ERROR",
+      "sandbox": false,
+      "summary": "Falha ao gerar Pix para cobrança WhatsApp de \"628776218\": Mercado Pago recusou a cobrança: Unauthorized use of live credentials (Unauthorized use of live credentials)",
+      "metadata": {
+        "gateway": "MERCADO_PAGO",
+        "customerId": "cus_40c604775710f83b"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:30:35.313Z",
+      "durationMs": 638,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_116ba64fa7306892",
+      "action": "WHATSAPP_CONNECTED",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "WhatsApp conectado via Baileys (557196121806).",
+      "metadata": {
+        "pushName": "Von Santos Digital",
+        "phoneNumber": "557196121806"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T13:29:09.615Z",
+      "durationMs": 50,
       "errorScreenshot": null
     },
     {
@@ -44867,437 +45366,6 @@
       "createdAt": "2026-12-02T02:21:56.559Z",
       "durationMs": 0,
       "errorScreenshot": null
-    },
-    {
-      "id": "log_4abc36b7e5213a0a",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_PLUS_3] Fatura P3D2D0B122243E4C230DFA (R$ 35,00) gerada para Cliente D+3 via Mercado Pago.",
-      "metadata": {
-        "txid": "P3D2D0B122243E4C230DFA",
-        "stage": "D_PLUS_3",
-        "invoiceId": "inv_5dd11a3265783fd9",
-        "customerId": "cus_1254a5120809b374",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_074c7d5348915eb3",
-      "createdAt": "2026-12-02T02:21:56.530Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_077afa2336ee3d0e",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_PLUS_1] Fatura D1FA77C900CE2168D4F537 (R$ 35,00) gerada para Cliente D1 via Mercado Pago.",
-      "metadata": {
-        "txid": "D1FA77C900CE2168D4F537",
-        "stage": "D_PLUS_1",
-        "invoiceId": "inv_686063a4bcd0a577",
-        "customerId": "cus_32f61e8d157ae1c5",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_074c7d5348915eb3",
-      "createdAt": "2026-12-02T02:21:56.494Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_e7792946f653e5b6",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_ZERO] Fatura D0D0EB75E353EDD932D197 (R$ 35,00) gerada para Cliente D0 via Mercado Pago.",
-      "metadata": {
-        "txid": "D0D0EB75E353EDD932D197",
-        "stage": "D_ZERO",
-        "invoiceId": "inv_eb450192e4741ba7",
-        "customerId": "cus_f9699d211f37084a",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_074c7d5348915eb3",
-      "createdAt": "2026-12-02T02:21:56.446Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_676dec94c9d935a0",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_MINUS_1] Fatura M19200948250C4A981C171 (R$ 35,00) gerada para Cliente D-1 via Mercado Pago.",
-      "metadata": {
-        "txid": "M19200948250C4A981C171",
-        "stage": "D_MINUS_1",
-        "invoiceId": "inv_225ed5fa87f5c32e",
-        "customerId": "cus_53a7c8884334f82c",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_074c7d5348915eb3",
-      "createdAt": "2026-12-02T02:21:56.398Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_1ed7b9c5bf99c787",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_MINUS_3] Fatura D333B2BD9AA3B6B8DB5C56 (R$ 35,00) gerada para Cliente D3 via Mercado Pago.",
-      "metadata": {
-        "txid": "D333B2BD9AA3B6B8DB5C56",
-        "stage": "D_MINUS_3",
-        "invoiceId": "inv_56cd59293614e7ac",
-        "customerId": "cus_54a4a6767378d4b9",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_074c7d5348915eb3",
-      "createdAt": "2026-12-02T02:21:56.354Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_32f8dacc03b9b58d",
-      "action": "WEBHOOK_RECONCILED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pagamento Pix LOJ_1796178070995 confirmado via MERCADO_PAGO. Cliente Lucas Comprador renovado automaticamente.",
-      "metadata": {
-        "txid": "LOJ_1796178070995",
-        "gateway": "MERCADO_PAGO",
-        "customer": "Lucas Comprador",
-        "amountCents": 4500,
-        "remoteRenewed": true,
-        "whatsappReceiptSent": false
-      },
-      "tenantId": "tnt_8f0a17630b632ebb",
-      "createdAt": "2026-12-02T02:21:11.021Z",
-      "durationMs": 26,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_e62a42adcdff0419",
-      "action": "STORE_ORDER_DELIVERED",
-      "engine": "STORE_FULFILLMENT",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pedido da loja \"Voucher App 12 Meses\" pago por Lucas Comprador. 1 código(s) entregue(s).",
-      "metadata": {
-        "txid": "LOJ_1796178070995",
-        "orderId": "ord_fe6088f43a790533",
-        "deliveredCount": 1,
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_8f0a17630b632ebb",
-      "createdAt": "2026-12-02T02:21:11.006Z",
-      "durationMs": 11,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_c290358af88907b2",
-      "action": "WEBHOOK_RECONCILED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pagamento Pix D36881AD9C7D3385DA16FB confirmado via MERCADO_PAGO. Cliente Cliente D3 renovado automaticamente.",
-      "metadata": {
-        "txid": "D36881AD9C7D3385DA16FB",
-        "gateway": "MERCADO_PAGO",
-        "customer": "Cliente D3",
-        "amountCents": 3500,
-        "remoteRenewed": true,
-        "whatsappReceiptSent": false
-      },
-      "tenantId": "tnt_37f2df255e7d988b",
-      "createdAt": "2026-12-02T02:21:10.986Z",
-      "durationMs": 7,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_8cf349fa98142f82",
-      "action": "WEBHOOK_RECEIVED",
-      "engine": "PIX_WEBHOOK",
-      "status": "ERROR",
-      "sandbox": true,
-      "summary": "Webhook recebido de MERCADO_PAGO sem txid obrigatório.",
-      "metadata": {
-        "gateway": "MERCADO_PAGO"
-      },
-      "tenantId": "tnt_37f2df255e7d988b",
-      "createdAt": "2026-12-02T02:21:10.970Z",
-      "durationMs": 0,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_7334786b39dff0c9",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_PLUS_3] Fatura P3937891F7232BC387F284 (R$ 35,00) gerada para Cliente D+3 via Mercado Pago.",
-      "metadata": {
-        "txid": "P3937891F7232BC387F284",
-        "stage": "D_PLUS_3",
-        "invoiceId": "inv_95ba1704deda0c94",
-        "customerId": "cus_7cd22d93e100e60f",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_37f2df255e7d988b",
-      "createdAt": "2026-12-02T02:21:10.945Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_3f819dab2eabe746",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_PLUS_1] Fatura D13CC817F20E255F80A798 (R$ 35,00) gerada para Cliente D1 via Mercado Pago.",
-      "metadata": {
-        "txid": "D13CC817F20E255F80A798",
-        "stage": "D_PLUS_1",
-        "invoiceId": "inv_ad29adfc663ff525",
-        "customerId": "cus_bcb1277ffa88b65a",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_37f2df255e7d988b",
-      "createdAt": "2026-12-02T02:21:10.912Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_943c2a7e1ad06376",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_ZERO] Fatura D0D75D2DB899D1FBEFDE74 (R$ 35,00) gerada para Cliente D0 via Mercado Pago.",
-      "metadata": {
-        "txid": "D0D75D2DB899D1FBEFDE74",
-        "stage": "D_ZERO",
-        "invoiceId": "inv_5a37a0d67b1f79aa",
-        "customerId": "cus_d4a8136697e86d93",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_37f2df255e7d988b",
-      "createdAt": "2026-12-02T02:21:10.882Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_717104647a07e4b7",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_MINUS_1] Fatura M1597F00C64DB61A6EEA00 (R$ 35,00) gerada para Cliente D-1 via Mercado Pago.",
-      "metadata": {
-        "txid": "M1597F00C64DB61A6EEA00",
-        "stage": "D_MINUS_1",
-        "invoiceId": "inv_1234b64cae5483fd",
-        "customerId": "cus_ae34b7076fb65f21",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_37f2df255e7d988b",
-      "createdAt": "2026-12-02T02:21:10.844Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_484150b060921953",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_MINUS_3] Fatura D36881AD9C7D3385DA16FB (R$ 35,00) gerada para Cliente D3 via Mercado Pago.",
-      "metadata": {
-        "txid": "D36881AD9C7D3385DA16FB",
-        "stage": "D_MINUS_3",
-        "invoiceId": "inv_caa60c026f4a1b18",
-        "customerId": "cus_945023ef68170bcf",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_37f2df255e7d988b",
-      "createdAt": "2026-12-02T02:21:10.804Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_463bc6404a8be43a",
-      "action": "WEBHOOK_RECONCILED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pagamento Pix LOJ_1796178046376 confirmado via MERCADO_PAGO. Cliente Lucas Comprador renovado automaticamente.",
-      "metadata": {
-        "txid": "LOJ_1796178046376",
-        "gateway": "MERCADO_PAGO",
-        "customer": "Lucas Comprador",
-        "amountCents": 4500,
-        "remoteRenewed": true,
-        "whatsappReceiptSent": false
-      },
-      "tenantId": "tnt_69d1a3d89681cfeb",
-      "createdAt": "2026-12-02T02:20:46.402Z",
-      "durationMs": 26,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_6e8a8823d04c01f7",
-      "action": "STORE_ORDER_DELIVERED",
-      "engine": "STORE_FULFILLMENT",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pedido da loja \"Voucher App 12 Meses\" pago por Lucas Comprador. 1 código(s) entregue(s).",
-      "metadata": {
-        "txid": "LOJ_1796178046376",
-        "orderId": "ord_de94febc6f41d7b7",
-        "deliveredCount": 1,
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_69d1a3d89681cfeb",
-      "createdAt": "2026-12-02T02:20:46.383Z",
-      "durationMs": 7,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_340132c9c86d7b6b",
-      "action": "WEBHOOK_RECONCILED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pagamento Pix D3E9FD07A50C9F2E878917 confirmado via MERCADO_PAGO. Cliente Cliente D3 renovado automaticamente.",
-      "metadata": {
-        "txid": "D3E9FD07A50C9F2E878917",
-        "gateway": "MERCADO_PAGO",
-        "customer": "Cliente D3",
-        "amountCents": 3500,
-        "remoteRenewed": true,
-        "whatsappReceiptSent": false
-      },
-      "tenantId": "tnt_4c22767e03d8d8d8",
-      "createdAt": "2026-12-02T02:20:46.368Z",
-      "durationMs": 7,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_dea9ac8feeabf1b6",
-      "action": "WEBHOOK_RECEIVED",
-      "engine": "PIX_WEBHOOK",
-      "status": "ERROR",
-      "sandbox": true,
-      "summary": "Webhook recebido de MERCADO_PAGO sem txid obrigatório.",
-      "metadata": {
-        "gateway": "MERCADO_PAGO"
-      },
-      "tenantId": "tnt_4c22767e03d8d8d8",
-      "createdAt": "2026-12-02T02:20:46.353Z",
-      "durationMs": 0,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_b8f44b1d75096cea",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_PLUS_3] Fatura P3567A9C7B2796FDCE91C1 (R$ 35,00) gerada para Cliente D+3 via Mercado Pago.",
-      "metadata": {
-        "txid": "P3567A9C7B2796FDCE91C1",
-        "stage": "D_PLUS_3",
-        "invoiceId": "inv_61fd52a5eeb953f7",
-        "customerId": "cus_c1b925a5b0076cae",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_4c22767e03d8d8d8",
-      "createdAt": "2026-12-02T02:20:46.322Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_d7be7adaca77088f",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_PLUS_1] Fatura D12D71580DCD097B96DFC8 (R$ 35,00) gerada para Cliente D1 via Mercado Pago.",
-      "metadata": {
-        "txid": "D12D71580DCD097B96DFC8",
-        "stage": "D_PLUS_1",
-        "invoiceId": "inv_06e3e5a212eaf49e",
-        "customerId": "cus_cf4813db1f819a2b",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_4c22767e03d8d8d8",
-      "createdAt": "2026-12-02T02:20:46.291Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_e56448a69b4671fc",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_ZERO] Fatura D05A7F40B7B614A9A4BCF9 (R$ 35,00) gerada para Cliente D0 via Mercado Pago.",
-      "metadata": {
-        "txid": "D05A7F40B7B614A9A4BCF9",
-        "stage": "D_ZERO",
-        "invoiceId": "inv_43ec34efa4fc7a0a",
-        "customerId": "cus_a41e98c124912c9f",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_4c22767e03d8d8d8",
-      "createdAt": "2026-12-02T02:20:46.263Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_9cadf1feeb16a3f9",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_MINUS_1] Fatura M10CBE2A30441E37E3D3D3 (R$ 35,00) gerada para Cliente D-1 via Mercado Pago.",
-      "metadata": {
-        "txid": "M10CBE2A30441E37E3D3D3",
-        "stage": "D_MINUS_1",
-        "invoiceId": "inv_17c513ad29aa8684",
-        "customerId": "cus_beb716b526a16ab6",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_4c22767e03d8d8d8",
-      "createdAt": "2026-12-02T02:20:46.214Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_c0ed96234da135a5",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_MINUS_3] Fatura D3E9FD07A50C9F2E878917 (R$ 35,00) gerada para Cliente D3 via Mercado Pago.",
-      "metadata": {
-        "txid": "D3E9FD07A50C9F2E878917",
-        "stage": "D_MINUS_3",
-        "invoiceId": "inv_98d7520303b6d170",
-        "customerId": "cus_6557d448079033c8",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_4c22767e03d8d8d8",
-      "createdAt": "2026-12-02T02:20:46.173Z",
-      "durationMs": 95,
-      "errorScreenshot": null
     }
   ],
   "passwordResets": [],
@@ -45319,10 +45387,10 @@
       "pagbankAccountId": "acc_222",
       "accessTokenEnc": "",
       "refreshTokenEnc": "",
-      "expiresAt": "2026-12-05T13:24:34.630Z",
+      "expiresAt": "2026-12-05T14:52:25.978Z",
       "isConnected": false,
-      "createdAt": "2026-12-04T13:24:34.624Z",
-      "updatedAt": "2026-12-04T13:24:34.808Z"
+      "createdAt": "2026-12-04T14:52:25.970Z",
+      "updatedAt": "2026-12-04T14:52:26.126Z"
     }
   ],
   "platformSupport": {

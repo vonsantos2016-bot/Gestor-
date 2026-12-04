@@ -11,7 +11,6 @@ import {
   LogOut,
   Play,
   QrCode,
-  RefreshCw,
   RotateCcw,
   Save,
   Send,
@@ -20,13 +19,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { InvoicesTableCard } from '../components/InvoicesTableCard';
 import type {
   BaileysSessionStatus,
   BaileysSessionSummary,
   BotTriggerRule,
   CollectionSequenceResult,
   InvoiceItem,
-  InvoiceStage,
   OperatorNotification,
 } from '../types';
 
@@ -34,20 +33,6 @@ interface WhatsappPageProps {
   mode?: 'connection' | 'messages';
   tenantId: string;
   onNotify: (type: 'success' | 'error', message: string) => void;
-}
-
-const STAGE_LABELS: Record<InvoiceStage, string> = {
-  D_MINUS_3: 'Pré-vencimento (D-3)',
-  D_MINUS_1: 'Pré-vencimento (D-1)',
-  D_ZERO: 'Vence Hoje (D-0)',
-  D_PLUS_1: 'Vencido Ontem (D+1)',
-  D_PLUS_3: 'Vencido há 3 dias (D+3)',
-  MANUAL: 'Cobrança Manual',
-  WEBHOOK: 'Webhook Direto',
-};
-
-function formatBrl(cents: number): string {
-  return (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
 function getBrazilNinthDigitVariants(
@@ -109,6 +94,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   );
   const [billingMessageTemplate, setBillingMessageTemplate] = useState('');
   const [renewalReceiptTemplate, setRenewalReceiptTemplate] = useState('');
+  const [invoiceCanceledTemplate, setInvoiceCanceledTemplate] = useState('');
   const [reminderDaysBefore, setReminderDaysBefore] = useState(3);
   const [antiBanLevel, setAntiBanLevel] = useState<'MODERATE' | 'REINFORCED' | 'MAX_SECURITY'>('REINFORCED');
   const [botWelcomeMessage, setBotWelcomeMessage] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
@@ -120,6 +106,8 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [botTrialPackageId, setBotTrialPackageId] = useState('');
   const [botTrialBlockDays, setBotTrialBlockDays] = useState(30);
   const [botOption0Handoff, setBotOption0Handoff] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [humanAgentWhatsapp, setHumanAgentWhatsapp] = useState('');
+  const [humanAgentTemplate, setHumanAgentTemplate] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botOption9Close, setBotOption9Close] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botFallback, setBotFallback] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botAiEnabled, setBotAiEnabled] = useState(false);
@@ -239,6 +227,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         }
         setBillingMessageTemplate(c.billingMessageTemplate);
         setRenewalReceiptTemplate(c.renewalReceiptTemplate || '');
+        setInvoiceCanceledTemplate(c.invoiceCanceledTemplate || '');
         setReminderDaysBefore(c.reminderDaysBefore);
         setAntiBanLevel(c.antiBanLevel || 'REINFORCED');
         if (c.botWelcomeMessage) {
@@ -261,6 +250,8 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
           setBotTrialBlockDays(c.botTrialBlockDays);
         }
         if (c.botOption0Handoff) setBotOption0Handoff(c.botOption0Handoff);
+        setHumanAgentWhatsapp(c.humanAgentWhatsapp || '');
+        if (c.humanAgentTemplate) setHumanAgentTemplate(c.humanAgentTemplate);
         if (c.botOption9Close) setBotOption9Close(c.botOption9Close);
         if (c.botFallback) setBotFallback(c.botFallback);
         setBotAiEnabled(Boolean(c.botAiEnabled));
@@ -413,6 +404,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         botExactMatchKeywords,
         billingMessageTemplate,
         renewalReceiptTemplate,
+        invoiceCanceledTemplate,
         reminderDaysBefore,
         antiBanLevel,
         botWelcomeMessage: cleanWelcomeMessage,
@@ -424,6 +416,8 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         botTrialPackageId: botTrialPackageId.trim(),
         botTrialBlockDays: Math.max(1, Number(botTrialBlockDays) || 30),
         botOption0Handoff,
+        humanAgentWhatsapp: humanAgentWhatsapp.replace(/\D/g, ''),
+        humanAgentTemplate,
         botOption9Close,
         botFallback,
         botAiEnabled,
@@ -1137,12 +1131,97 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                 botOption3TrialBlocked,
                 setBotOption3TrialBlocked,
               )}
-              {renderBotEditor(
-                'Opção 0 — Falar com Atendente',
-                'Mensagem de transferência e aviso de pausa de 4 horas no bot.',
-                botOption0Handoff,
-                setBotOption0Handoff,
-              )}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 md:col-span-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h4 className="font-semibold text-xs text-slate-900">
+                      Opção 0 — Falar com Atendente (Redirecionamento WhatsApp)
+                    </h4>
+                    <p className="text-[11px] text-slate-500">
+                      Transfere o atendimento humano para outro aparelho e encerra o fluxo automático para evitar respostas duplicadas.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] font-medium text-slate-600">Mídia:</label>
+                    <select
+                      value={humanAgentTemplate.mediaType}
+                      onChange={(e) =>
+                        setHumanAgentTemplate({
+                          ...humanAgentTemplate,
+                          mediaType: e.target.value as any,
+                        })
+                      }
+                      className="px-2 py-1 text-xs font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                    >
+                      <option value="text">Texto Simples</option>
+                      <option value="image">Texto + Imagem</option>
+                      <option value="audio">Áudio PTT (Voz)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    WhatsApp do Atendente Humano (Opção 0)
+                  </label>
+                  <input
+                    type="text"
+                    value={humanAgentWhatsapp}
+                    onChange={(e) => setHumanAgentWhatsapp(e.target.value)}
+                    placeholder="5571999998888 (aceita qualquer formatação; vazio usa o suporte padrão)"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label className="block text-[11px] font-medium text-slate-700">
+                      Template da Mensagem da Opção 0
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {['{{nome}}', '{{whatsapp_atendente}}', '{{link_atendente}}'].map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => void handleCopy(v, `Variável ${v} copiada!`)}
+                          className="px-1.5 py-0.5 text-[10px] font-mono text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded"
+                        >
+                          {v}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={humanAgentTemplate.text}
+                    onChange={(e) =>
+                      setHumanAgentTemplate({ ...humanAgentTemplate, text: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+
+                {humanAgentTemplate.mediaType !== 'text' && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      URL da Mídia (Opção 0):
+                    </label>
+                    <input
+                      type="url"
+                      value={humanAgentTemplate.mediaUrl || ''}
+                      onChange={(e) =>
+                        setHumanAgentTemplate({ ...humanAgentTemplate, mediaUrl: e.target.value })
+                      }
+                      placeholder={
+                        humanAgentTemplate.mediaType === 'image'
+                          ? 'https://exemplo.com/suporte.jpg'
+                          : 'https://exemplo.com/audio-suporte.ogg'
+                      }
+                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                )}
+              </div>
               {renderBotEditor(
                 'Opção 9 — Encerrar Atendimento',
                 'Mensagem de encerramento de sessão e despedida.',
@@ -1151,7 +1230,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               )}
               {renderBotEditor(
                 'Opção Inválida / Fallback',
-                'Enviada quando o cliente digita algo fora das opções do menu.',
+                'Enviada quando o cliente digita algo fora das opções do menu após o menu já ter sido exibido.',
                 botFallback,
                 setBotFallback,
               )}
@@ -1209,13 +1288,13 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-2">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Template da Mensagem de Cobrança Automática
                 </label>
                 <textarea
-                  rows={3}
+                  rows={4}
                   value={billingMessageTemplate}
                   onChange={(e) => setBillingMessageTemplate(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
@@ -1232,7 +1311,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                   Template do Comprovante de Renovação (Webhook Pix Pago)
                 </label>
                 <textarea
-                  rows={3}
+                  rows={4}
                   value={renewalReceiptTemplate}
                   onChange={(e) => setRenewalReceiptTemplate(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
@@ -1240,6 +1319,21 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                 <p className="mt-1 text-[11px] text-slate-500 font-mono">
                   Variáveis: {'{{nome}}'}, {'{{usuario}}'}, {'{{plano}}'}, {'{{valor}}'},{' '}
                   {'{{vencimento}}'}, {'{{dias}}'}, {'{{txid}}'}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Mensagem de Fatura Cancelada
+                </label>
+                <textarea
+                  rows={4}
+                  value={invoiceCanceledTemplate}
+                  onChange={(e) => setInvoiceCanceledTemplate(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+                <p className="mt-1 text-[11px] text-slate-500 font-mono">
+                  Variáveis: {'{{nome}}'}, {'{{valor}}'}, {'{{vencimento}}'}, {'{{plano}}'}
                 </p>
               </div>
             </div>
@@ -1457,127 +1551,17 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {[
-              { id: 'ALL', label: 'Todas' },
-              { id: 'PENDING', label: 'Pendentes' },
-              { id: 'PAID', label: 'Pagas' },
-              { id: 'EXPIRED', label: 'Expiradas' },
-            ].map((tab) => {
-              const selected = invoiceStatusFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => handleFilterChange(tab.id)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
-                    selected
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void loadInvoices(invoiceStatusFilter)}
-            disabled={loadingInvoices}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingInvoices ? 'animate-spin' : ''}`} />
-            Atualizar Faturas
-          </button>
-        </div>
-
-        <div className="overflow-x-auto border border-slate-200 rounded-lg">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <th className="py-2.5 px-3">Cliente · TXID</th>
-                <th className="py-2.5 px-3">Estágio</th>
-                <th className="py-2.5 px-3">Vencimento</th>
-                <th className="py-2.5 px-3">Valor</th>
-                <th className="py-2.5 px-3">Status</th>
-                <th className="py-2.5 px-3">Orquestração</th>
-                <th className="py-2.5 px-3 text-right">Ação</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-xs">
-              {invoices.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-500">
-                    Nenhuma fatura encontrada para este filtro.
-                  </td>
-                </tr>
-              ) : (
-                invoices.map((inv) => {
-                  const statusColor =
-                    inv.status === 'PAID'
-                      ? 'text-emerald-700'
-                      : inv.status === 'EXPIRED' || inv.status === 'CANCELED'
-                        ? 'text-slate-500'
-                        : 'text-amber-700';
-                  const statusLabel =
-                    inv.status === 'PAID'
-                      ? 'Paga'
-                      : inv.status === 'EXPIRED'
-                        ? 'Expirada'
-                        : inv.status === 'CANCELED'
-                          ? 'Cancelada'
-                          : 'Pendente';
-
-                  return (
-                    <tr key={inv.id} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 px-3">
-                        <div className="font-medium text-slate-900">{inv.customerName}</div>
-                        <div className="font-mono text-[11px] text-slate-500">
-                          {inv.txid} · {inv.planName || 'Mensal'}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-700">
-                        {STAGE_LABELS[inv.stage] || inv.stage}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600">
-                        {new Date(inv.dueDate).toLocaleDateString('pt-BR')}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono tabular-nums font-medium text-slate-900">
-                        {formatBrl(inv.amountCents)}
-                      </td>
-                      <td className={`py-2.5 px-3 font-semibold ${statusColor}`}>{statusLabel}</td>
-                      <td className="py-2.5 px-3 text-slate-600">
-                        <span>
-                          {inv.remoteRenewed
-                            ? 'Painel renovado'
-                            : inv.status === 'PAID'
-                              ? 'Renovação pendente'
-                              : 'Aguardando pagamento'}
-                        </span>
-                        <span className="mx-1 text-slate-300">·</span>
-                        <span>{inv.whatsappSent ? 'WhatsApp enviado' : 'Fila local'}</span>
-                      </td>
-                      <td className="py-2.5 px-3 text-right">
-                        {inv.brCode && inv.status === 'PENDING' && (
-                          <button
-                            type="button"
-                            onClick={() => void handleCopy(inv.brCode, 'Código Pix copiado!')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-md transition-colors"
-                          >
-                            <Copy className="w-3 h-3" />
-                            Copiar Pix
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+        <div className="pt-2 border-t border-slate-100">
+          <InvoicesTableCard
+            invoices={invoices}
+            loading={loadingInvoices}
+            statusFilter={invoiceStatusFilter}
+            onFilterChange={handleFilterChange}
+            onRefresh={() => loadInvoices(invoiceStatusFilter)}
+            onNotify={onNotify}
+            showOrchestration
+            refreshLabel="Atualizar Faturas"
+          />
         </div>
       </section>
     </div>

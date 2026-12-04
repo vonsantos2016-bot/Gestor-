@@ -513,6 +513,17 @@ export function createDiagnosticErrorScreenshotSvg(title: string, detail: string
 export const DEFAULT_RENEWAL_RECEIPT_TEMPLATE =
   'Pagamento confirmado! Olá {{nome}}, seu acesso ({{usuario}}) no plano {{plano}} foi renovado até {{vencimento}} (+{{dias}} dias).';
 
+export const DEFAULT_INVOICE_CANCELED_TEMPLATE = `⚠️ Olá *{{nome}}*, informamos que sua fatura no valor de *{{valor}}* (vencimento {{vencimento}}) foi *cancelada*.
+
+Por favor, entre em contato conosco caso tenha alguma dúvida ou precise de uma nova cobrança.`;
+
+export const DEFAULT_HUMAN_AGENT_TEMPLATE = `👤 *Atendimento Humano*
+
+Para falar diretamente com nossa equipe de suporte, clique no link abaixo:
+👉 {{link_atendente}}
+
+_O atendimento automático foi encerrado por aqui. Se precisar voltar ao menu mais tarde, basta digitar *Oi*._`;
+
 export const DEFAULT_ACCESS_DELIVERY_TEMPLATE = `✅ *Acesso liberado com sucesso!*
 
 👤 *Usuário:* {{usuario}}
@@ -671,6 +682,7 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
       billingMessageTemplate:
         'Olá {{nome}}, seu acesso no plano {{plano}} vence em {{vencimento}}. Utilize o código Pix abaixo para renovar automaticamente por +{{dias}} dias.',
       renewalReceiptTemplate: DEFAULT_RENEWAL_RECEIPT_TEMPLATE,
+      invoiceCanceledTemplate: DEFAULT_INVOICE_CANCELED_TEMPLATE,
       reminderDaysBefore: 3,
       antiBanLevel: 'REINFORCED',
       botWelcomeMessage: {
@@ -698,6 +710,11 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
       botTrialBlockDays: 30,
       botOption0Handoff: {
         text: 'Atendimento humano solicitado! As respostas automáticas foram pausadas por 4 horas e um operador já foi notificado.',
+        mediaType: 'text',
+      },
+      humanAgentWhatsapp: '',
+      humanAgentTemplate: {
+        text: DEFAULT_HUMAN_AGENT_TEMPLATE,
         mediaType: 'text',
       },
       botOption9Close: {
@@ -736,6 +753,18 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
     }
     if (existing.renewalReceiptTemplate === undefined) {
       existing.renewalReceiptTemplate = DEFAULT_RENEWAL_RECEIPT_TEMPLATE;
+    }
+    if (existing.invoiceCanceledTemplate === undefined) {
+      existing.invoiceCanceledTemplate = DEFAULT_INVOICE_CANCELED_TEMPLATE;
+    }
+    if (existing.humanAgentWhatsapp === undefined) {
+      existing.humanAgentWhatsapp = '';
+    }
+    if (!existing.humanAgentTemplate || !existing.humanAgentTemplate.text?.trim()) {
+      existing.humanAgentTemplate = {
+        text: DEFAULT_HUMAN_AGENT_TEMPLATE,
+        mediaType: 'text',
+      };
     }
     if (existing.autoCollectionEnabled === undefined) {
       existing.autoCollectionEnabled = true;

@@ -273,7 +273,7 @@ export interface PixCharge {
   amountCents: number;
   brCode: string;
   qrCodeDataUrl: string;
-  status: 'PENDING' | 'PAID' | 'EXPIRED';
+  status: 'PENDING' | 'PAID' | 'EXPIRED' | 'CANCELED';
   sandbox: boolean;
   expiresAt: string;
   paidAt: string | null;
@@ -376,6 +376,7 @@ export interface WhatsappConfig {
   botExactMatchKeywords?: string;
   billingMessageTemplate: string;
   renewalReceiptTemplate: string;
+  invoiceCanceledTemplate?: string;
   reminderDaysBefore: number;
   antiBanLevel?: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY';
   botWelcomeMessage?: BotMessageTemplate;
@@ -387,6 +388,8 @@ export interface WhatsappConfig {
   botTrialPackageId?: string;
   botTrialBlockDays?: number;
   botOption0Handoff?: BotMessageTemplate;
+  humanAgentWhatsapp?: string;
+  humanAgentTemplate?: BotMessageTemplate;
   botOption9Close?: BotMessageTemplate;
   botFallback?: BotMessageTemplate;
   botAiEnabled?: boolean;
@@ -455,7 +458,7 @@ export interface StoreOrder {
 export interface PublicPayInfo {
   chargeToken: string;
   txid: string;
-  status: 'PENDING' | 'PAID' | 'EXPIRED';
+  status: 'PENDING' | 'PAID' | 'EXPIRED' | 'CANCELED';
   amountCents: number;
   brCode: string;
   qrCodeDataUrl: string;

@@ -460,6 +460,7 @@ export const api = {
     botExactMatchKeywords?: string;
     billingMessageTemplate: string;
     renewalReceiptTemplate?: string;
+    invoiceCanceledTemplate?: string;
     reminderDaysBefore: number;
     antiBanLevel?: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY';
     botWelcomeMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
@@ -471,6 +472,8 @@ export const api = {
     botTrialPackageId?: string;
     botTrialBlockDays?: number;
     botOption0Handoff?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+    humanAgentWhatsapp?: string;
+    humanAgentTemplate?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botOption9Close?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botFallback?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botAiEnabled?: boolean;
@@ -496,6 +499,26 @@ export const api = {
     request<{ items: InvoiceItem[] }>(
       `/api/invoices${status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : ''}`,
     ),
+  cancelInvoice: (id: string, sendWhatsapp = true) =>
+    request<{ invoice: InvoiceItem; whatsappSent: boolean; whatsappReason: string }>(
+      `/api/invoices/${encodeURIComponent(id)}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ sendWhatsapp }),
+      },
+    ),
+  bulkDeleteInvoices: (payload: {
+    filter?: 'CANCELED_EXPIRED' | 'PENDING' | 'PAID' | 'TEST';
+    ids?: string[];
+  }) =>
+    request<{ deletedCount: number }>('/api/invoices/bulk', {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    }),
+  deleteInvoice: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/invoices/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
   runCollectionSequence: () =>
     request<CollectionSequenceResult>('/api/cron/regua-cobranca', {
       method: 'POST',

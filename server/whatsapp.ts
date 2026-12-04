@@ -1,5 +1,8 @@
 import { sendBaileysText } from './baileysManager.ts';
-import { DEFAULT_RENEWAL_RECEIPT_TEMPLATE } from './store.ts';
+import {
+  DEFAULT_INVOICE_CANCELED_TEMPLATE,
+  DEFAULT_RENEWAL_RECEIPT_TEMPLATE,
+} from './store.ts';
 import type { InvoiceStage, WhatsappConfig } from './types.ts';
 
 export function formatBrl(amountCents: number): string {
@@ -93,6 +96,28 @@ export function formatRenewalReceiptMessage(params: {
     .replace(/\{\{vencimento\}\}/gi, expiryPt)
     .replace(/\{\{dias\}\}/gi, days)
     .replace(/\{\{txid\}\}/gi, params.txid);
+}
+
+export function formatInvoiceCanceledMessage(params: {
+  template?: string;
+  customerName: string;
+  planName: string;
+  amountCents: number;
+  dueDateIso: string;
+}): string {
+  const duePt = params.dueDateIso
+    ? new Date(params.dueDateIso).toLocaleDateString('pt-BR', {
+        timeZone: 'America/Sao_Paulo',
+      })
+    : '—';
+  const valorBrl = formatBrl(params.amountCents);
+  const rawTemplate = params.template?.trim() || DEFAULT_INVOICE_CANCELED_TEMPLATE;
+
+  return rawTemplate
+    .replace(/\{\{\s*nome\s*\}\}/gi, params.customerName || 'Cliente')
+    .replace(/\{\{\s*valor\s*\}\}/gi, valorBrl)
+    .replace(/\{\{\s*vencimento\s*\}\}/gi, duePt)
+    .replace(/\{\{\s*plano\s*\}\}/gi, params.planName || 'Mensal');
 }
 
 export async function sendWhatsappText(params: {

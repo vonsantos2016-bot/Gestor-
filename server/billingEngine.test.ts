@@ -1534,5 +1534,520 @@ test('Reenviar Acesso (POST /api/customers/:id/send-whatsapp) usa exatamente o m
   }
 });
 
+test('Chatbot shows full Main Menu on first non-menu reply after collection, only falling back later, and Option 0 redirects to clean wa.me link without duplicating 55', async (t) => {
+  const db = getDb();
+  const tenantId = newId('tnt');
+  const serverId = newId('srv');
+  const planId = newId('pln');
+  const customerId = newId('cus');
+  const now = new Date().toISOString();
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId);
+    db.servers = db.servers.filter((item) => item.id !== serverId);
+    db.plans = db.plans.filter((item) => item.id !== planId);
+    db.customers = db.customers.filter((item) => item.id !== customerId);
+    db.invoices = db.invoices.filter((item) => item.tenantId !== tenantId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((item) => item.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((item) => item.tenantId !== tenantId);
+    db.supportAlerts = db.supportAlerts.filter((item) => item.tenantId !== tenantId);
+    db.logs = db.logs.filter((item) => item.tenantId !== tenantId);
+  });
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant Menu Test',
+    slug: `tenant-${tenantId}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2027-01-01T00:00:00Z',
+    createdAt: now,
+  });
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'srv-menu',
+    type: 'XUI_ONE',
+    url: 'https://panel.example.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 100,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: { usernameEnc: '', passwordEnc: '', apiKeyEnc: '', proxyEnc: '' },
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Mensal Top',
+    priceCents: 3500,
+    durationDays: 30,
+    externalPlanId: 'PKG_1',
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.customers.push({
+    id: customerId,
+    tenantId,
+    serverId,
+    planId,
+    externalId: '501',
+    name: 'João Oxe',
+    whatsapp: '5571988887777',
+    email: 'joao@example.com',
+    username: 'joao_oxe',
+    passwordEnc: encryptSecret('123456'),
+    status: 'ACTIVE',
+    expiresAt: '2027-01-01T00:00:00Z',
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.invoices.push({
+    id: newId('inv'),
+    tenantId,
+    customerId,
+    customerName: 'João Oxe',
+    serverId,
+    planId,
+    pixChargeId: null,
+    txid: 'TXID_MENU_OXE',
+    amountCents: 3500,
+    status: 'PENDING',
+    stage: 'D_ZERO',
+    dueDate: '2027-01-01T00:00:00Z',
+    brCode: '000201',
+    qrCodeDataUrl: '',
+    paidAt: null,
+    remoteRenewed: false,
+    remoteRenewMessage: null,
+    whatsappSent: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.botTriggerRule = 'AFTER_COLLECTION_ONLY';
+  wpp.humanAgentWhatsapp = '+55 (71) 99999-8888';
+
+  const remoteJid = '5571988887777@s.whatsapp.net';
+
+  // 1. Primeira mensagem após cobrança com texto não listado ("Oxe") deve disparar Menu Principal completo (não FALLBACK)
+  const firstRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: 'Oxe',
+  });
+  assert.equal(firstRes.ignored, false);
+  assert.equal(firstRes.action, 'MENU');
+  assert.ok(firstRes.replyText?.includes('1 — Renovar Assinatura'));
+  assert.ok(firstRes.replyText?.includes('0 — Falar com Atendente'));
+
+  // 2. Segunda mensagem desconhecida na mesma sessão (com menu já exibido) dispara FALLBACK
+  const secondUnknown = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: 'blabla123',
+  });
+  assert.equal(secondUnknown.ignored, false);
+  assert.equal(secondUnknown.action, 'FALLBACK');
+  assert.ok(secondUnknown.replyText?.includes('Opção inválida'));
+
+  // 3. Opção 0 monta link wa.me/5571999998888 sem duplicar 55 e encerra sessão
+  const option0 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '0',
+  });
+  assert.equal(option0.ignored, false);
+  assert.equal(option0.action, 'HANDOFF_OPERATOR');
+  assert.ok(
+    option0.replyText?.includes(
+      'https://wa.me/5571999998888?text=Ol%C3%A1!%20Vim%20pelo%20autoatendimento%20e%20preciso%20falar%20com%20um%20atendente.',
+    ),
+  );
+  assert.ok(!option0.replyText?.includes('wa.me/5555'));
+
+  const session = db.whatsappBotSessions.find((s) => s.tenantId === tenantId);
+  assert.equal(session?.mainMenuShown, false);
+  assert.ok(session?.sessionClosedAt);
+});
+
+test('Invoice cancellation prevents webhook renewal and bulk/individual deletion enforces strict multi-tenant isolation', async (t) => {
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const { signAccessToken } = await import('./crypto.ts');
+  const { createApiRouter } = await import('./routes.ts');
+
+  const db = getDb();
+  const tenantA = newId('tnt');
+  const tenantB = newId('tnt');
+  const userA = newId('usr');
+  const serverA = newId('srv');
+  const planA = newId('pln');
+  const gatewayA = newId('gtw');
+  const customerA = newId('cus');
+  const now = new Date().toISOString();
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantA && item.id !== tenantB);
+    db.users = db.users.filter((item) => item.id !== userA);
+    db.servers = db.servers.filter((item) => item.id !== serverA);
+    db.plans = db.plans.filter((item) => item.id !== planA);
+    db.gateways = db.gateways.filter((item) => item.id !== gatewayA);
+    db.customers = db.customers.filter((item) => item.id !== customerA);
+    db.invoices = db.invoices.filter((item) => item.tenantId !== tenantA && item.tenantId !== tenantB);
+    db.pixCharges = db.pixCharges.filter((item) => item.tenantId !== tenantA && item.tenantId !== tenantB);
+    db.logs = db.logs.filter((item) => item.tenantId !== tenantA && item.tenantId !== tenantB);
+    db.whatsappConfigs = db.whatsappConfigs.filter((item) => item.tenantId !== tenantA);
+  });
+
+  db.tenants.push(
+    {
+      id: tenantA,
+      name: 'Tenant A',
+      slug: `t-${tenantA}`,
+      planType: 'PRO',
+      maxServers: 5,
+      maxClients: 200,
+      subscriptionStatus: 'ACTIVE',
+      expiresAt: '2027-01-01T00:00:00Z',
+      createdAt: now,
+    },
+    {
+      id: tenantB,
+      name: 'Tenant B',
+      slug: `t-${tenantB}`,
+      planType: 'PRO',
+      maxServers: 5,
+      maxClients: 200,
+      subscriptionStatus: 'ACTIVE',
+      expiresAt: '2027-01-01T00:00:00Z',
+      createdAt: now,
+    },
+  );
+  db.users.push({
+    id: userA,
+    tenantId: tenantA,
+    name: 'Admin A',
+    email: 'admin-a@example.com',
+    passwordHash: 'hash',
+    role: 'TENANT_ADMIN',
+    createdAt: now,
+  });
+  db.servers.push({
+    id: serverA,
+    tenantId: tenantA,
+    name: 'Srv A',
+    type: 'XUI_ONE',
+    url: 'https://panel-a.example.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 100,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: { usernameEnc: '', passwordEnc: '', apiKeyEnc: '', proxyEnc: '' },
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.plans.push({
+    id: planA,
+    tenantId: tenantA,
+    serverId: serverA,
+    name: 'Plano A',
+    priceCents: 4500,
+    durationDays: 30,
+    externalPlanId: 'PKG_A',
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.gateways.push({
+    id: gatewayA,
+    tenantId: tenantA,
+    provider: 'MERCADO_PAGO',
+    label: 'MP Sandbox',
+    active: true,
+    sandbox: true,
+    apiKeyEnc: '',
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: '',
+    certificateEnc: '',
+    certificatePasswordEnc: '',
+    pixKey: '',
+    customApiUrl: '',
+    customBrCodePath: '',
+    customTxidPath: '',
+    fallbackCpfCnpj: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.customers.push({
+    id: customerA,
+    tenantId: tenantA,
+    serverId: serverA,
+    planId: planA,
+    externalId: '888',
+    name: 'Maria Cancela',
+    whatsapp: '5511999990000',
+    email: 'maria@example.com',
+    username: 'maria888',
+    passwordEnc: encryptSecret('1234'),
+    status: 'ACTIVE',
+    expiresAt: '2026-12-01T00:00:00Z',
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const chargeCancelId = newId('pix');
+  const chargeTestId = newId('pix');
+  const chargeTenantBId = newId('pix');
+  const txidCancel = `TX_CANCEL_${Date.now()}`;
+  const txidTest = `TX_TEST_${Date.now()}`;
+  const txidTenantB = `TX_B_${Date.now()}`;
+
+  db.pixCharges.push(
+    {
+      id: chargeCancelId,
+      tenantId: tenantA,
+      gatewayId: gatewayA,
+      provider: 'MERCADO_PAGO',
+      customerId: customerA,
+      txid: txidCancel,
+      amountCents: 4500,
+      brCode: '000201',
+      qrCodeDataUrl: '',
+      status: 'PENDING',
+      sandbox: true,
+      expiresAt: '2027-01-01T00:00:00Z',
+      paidAt: null,
+      createdAt: now,
+    },
+    {
+      id: chargeTestId,
+      tenantId: tenantA,
+      gatewayId: gatewayA,
+      provider: 'MERCADO_PAGO',
+      customerId: customerA,
+      txid: txidTest,
+      amountCents: 3500,
+      brCode: '000201',
+      qrCodeDataUrl: '',
+      status: 'PENDING',
+      sandbox: true,
+      expiresAt: '2027-01-01T00:00:00Z',
+      paidAt: null,
+      createdAt: now,
+    },
+    {
+      id: chargeTenantBId,
+      tenantId: tenantB,
+      gatewayId: gatewayA,
+      provider: 'MERCADO_PAGO',
+      customerId: null,
+      txid: txidTenantB,
+      amountCents: 5000,
+      brCode: '000201',
+      qrCodeDataUrl: '',
+      status: 'EXPIRED',
+      sandbox: true,
+      expiresAt: '2027-01-01T00:00:00Z',
+      paidAt: null,
+      createdAt: now,
+    },
+  );
+
+  const invCancelId = newId('inv');
+  const invTestId = newId('inv');
+  const invSingleId = newId('inv');
+  const invTenantBId = newId('inv');
+
+  db.invoices.push(
+    {
+      id: invCancelId,
+      tenantId: tenantA,
+      customerId: customerA,
+      customerName: 'Maria Cancela',
+      serverId: serverA,
+      planId: planA,
+      pixChargeId: chargeCancelId,
+      txid: txidCancel,
+      amountCents: 4500,
+      status: 'PENDING',
+      stage: 'MANUAL',
+      dueDate: '2026-12-01T00:00:00Z',
+      brCode: '000201',
+      qrCodeDataUrl: '',
+      paidAt: null,
+      remoteRenewed: false,
+      remoteRenewMessage: null,
+      whatsappSent: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: invTestId,
+      tenantId: tenantA,
+      customerId: customerA,
+      customerName: 'Cliente Teste Sandbox',
+      serverId: serverA,
+      planId: planA,
+      pixChargeId: chargeTestId,
+      txid: txidTest,
+      amountCents: 3500,
+      status: 'PENDING',
+      stage: 'MANUAL',
+      dueDate: '2026-12-01T00:00:00Z',
+      brCode: '000201',
+      qrCodeDataUrl: '',
+      paidAt: null,
+      remoteRenewed: false,
+      remoteRenewMessage: null,
+      whatsappSent: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: invSingleId,
+      tenantId: tenantA,
+      customerId: customerA,
+      customerName: 'Fatura Paga A',
+      serverId: serverA,
+      planId: planA,
+      pixChargeId: null,
+      txid: `TX_PAID_${Date.now()}`,
+      amountCents: 4500,
+      status: 'PAID',
+      stage: 'WEBHOOK',
+      dueDate: '2026-12-01T00:00:00Z',
+      brCode: '000201',
+      qrCodeDataUrl: '',
+      paidAt: now,
+      remoteRenewed: true,
+      remoteRenewMessage: 'OK',
+      whatsappSent: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: invTenantBId,
+      tenantId: tenantB,
+      customerId: 'cus_b',
+      customerName: 'Cliente Teste Tenant B',
+      serverId: 'srv_b',
+      planId: 'pln_b',
+      pixChargeId: chargeTenantBId,
+      txid: txidTenantB,
+      amountCents: 5000,
+      status: 'CANCELED',
+      stage: 'MANUAL',
+      dueDate: '2026-12-01T00:00:00Z',
+      brCode: '000201',
+      qrCodeDataUrl: '',
+      paidAt: null,
+      remoteRenewed: false,
+      remoteRenewMessage: null,
+      whatsappSent: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+  );
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createApiRouter());
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const jwtA = signAccessToken({ id: userA, tenantId: tenantA, role: 'TENANT_ADMIN', email: 'admin-a@example.com' });
+
+  try {
+    // 1. Cancelar fatura deve marcar fatura + pixCharge como CANCELED
+    const cancelRes = await fetch(`${baseUrl}/api/invoices/${invCancelId}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${jwtA}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sendWhatsapp: true }),
+    });
+    assert.equal(cancelRes.status, 200);
+    const canceledInv = db.invoices.find((i) => i.id === invCancelId);
+    const canceledCharge = db.pixCharges.find((c) => c.id === chargeCancelId);
+    assert.equal(canceledInv?.status, 'CANCELED');
+    assert.equal(canceledCharge?.status, 'CANCELED');
+
+    // 2. Baixa automática via webhook deve ser bloqueada para fatura/cobrança cancelada
+    const webhookRes = await reconcilePaidPixAndRenew({
+      tenantId: tenantA,
+      provider: 'MERCADO_PAGO',
+      txid: txidCancel,
+      statusRaw: 'PAID',
+      sandboxFallback: true,
+    });
+    assert.equal(webhookRes.reconciled, false);
+    assert.equal(canceledCharge?.status, 'CANCELED');
+    assert.equal(canceledInv?.status, 'CANCELED');
+
+    // 3. Tenant A não consegue cancelar ou deletar fatura de Tenant B
+    const crossCancel = await fetch(`${baseUrl}/api/invoices/${invTenantBId}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${jwtA}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sendWhatsapp: false }),
+    });
+    assert.equal(crossCancel.status, 404);
+
+    const crossDel = await fetch(`${baseUrl}/api/invoices/${invTenantBId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${jwtA}` },
+    });
+    assert.equal(crossDel.status, 404);
+
+    // 4. Bulk TEST limpa apenas registros de teste de Tenant A, preservando Tenant B e removendo pixCharge órfã de A
+    const bulkTestRes = await fetch(`${baseUrl}/api/invoices/bulk`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${jwtA}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filter: 'TEST' }),
+    });
+    assert.equal(bulkTestRes.status, 200);
+    const bulkTestJson = (await bulkTestRes.json()) as { deletedCount: number };
+    assert.equal(bulkTestJson.deletedCount, 1);
+    assert.equal(db.invoices.some((i) => i.id === invTestId), false);
+    assert.equal(db.pixCharges.some((c) => c.id === chargeTestId), false);
+    assert.equal(db.invoices.some((i) => i.id === invTenantBId), true);
+    assert.equal(db.pixCharges.some((c) => c.id === chargeTenantBId), true);
+
+    // 5. Bulk CANCELED_EXPIRED remove fatura cancelada de Tenant A, preservando Tenant B
+    const bulkCanceledRes = await fetch(`${baseUrl}/api/invoices/bulk`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${jwtA}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filter: 'CANCELED_EXPIRED' }),
+    });
+    assert.equal(bulkCanceledRes.status, 200);
+    const bulkCanceledJson = (await bulkCanceledRes.json()) as { deletedCount: number };
+    assert.equal(bulkCanceledJson.deletedCount, 1);
+    assert.equal(db.invoices.some((i) => i.id === invCancelId), false);
+    assert.equal(db.invoices.some((i) => i.id === invTenantBId), true);
+
+    // 6. Exclusão individual remove fatura paga de Tenant A
+    const delSingleRes = await fetch(`${baseUrl}/api/invoices/${invSingleId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${jwtA}` },
+    });
+    assert.equal(delSingleRes.status, 200);
+    assert.equal(db.invoices.some((i) => i.id === invSingleId), false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+
 
 

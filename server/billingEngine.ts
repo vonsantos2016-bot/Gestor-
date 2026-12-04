@@ -211,6 +211,34 @@ export async function reconcilePaidPixAndRenew(params: {
         (inv.txid === charge!.txid || inv.pixChargeId === charge!.id),
     ) || null;
 
+  if (charge.status === 'CANCELED' || invoice?.status === 'CANCELED') {
+    addIntegrationLog({
+      tenantId,
+      action: 'WEBHOOK_IGNORED_CANCELED',
+      engine: 'PIX_WEBHOOK',
+      status: charge.sandbox ? 'SANDBOX' : 'ERROR',
+      summary: `Webhook recebido de ${provider} para ${charge.txid}, mas a fatura/cobrança foi cancelada (baixa automática bloqueada).`,
+      durationMs: Date.now() - start,
+      sandbox: charge.sandbox,
+      errorScreenshot: null,
+      metadata: {
+        gateway: provider,
+        txid: charge.txid,
+        chargeStatus: charge.status,
+        invoiceStatus: invoice?.status || null,
+      },
+    });
+    return {
+      matched: true,
+      reconciled: false,
+      charge,
+      invoice,
+      renewedCustomerName: null,
+      remoteRenewed: false,
+      whatsappReceiptSent: false,
+    };
+  }
+
   if (reconcilingPixChargeLocks.has(charge.id)) {
     return {
       matched: true,

@@ -176,7 +176,7 @@ export interface PanelAdapter extends IExternalPanelAdapter {
 }
 
 const TRANSIENT_STATUSES = new Set([502, 503, 504]);
-const RETRY_DELAYS_MS = [2000, 4000, 8000];
+const RETRY_DELAYS_MS = [400, 900];
 const panelJwtTokenCache = new Map<string, { token: string; expiresAtMs: number }>();
 
 function sleep(ms: number): Promise<void> {
@@ -920,48 +920,103 @@ class RestApiPanelAdapter implements PanelAdapter {
   async listarClientesCompletos(server: ServerRecord): Promise<ExternalClientsFullResult> {
     const seenKeys = new Set<string>();
     const allCustomers: ExternalParsedCustomer[] = [];
-    let actionHint: string | undefined;
-    let firstStatusText = 'Sem resposta';
-    let firstSample: unknown = null;
-    let creditsRemaining: number | undefined;
-    let anyOk = false;
-    let batchesProcessed = 0;
+    const batchSize = 50;
+    const maxPages = 40;
+    const concurrency = 5;
 
-    for (let page = 1; page <= 40; page += 1) {
-      if (page > 1) await sleep(600);
-      const batch = await this.fetchCustomersBatch(server, {
-        page,
-        limit: 50,
-        actionHint,
-      });
-      if (page === 1) {
-        firstStatusText = batch.statusText;
-        firstSample = batch.rawSample;
-        actionHint = batch.actionUsed;
-        creditsRemaining = batch.creditsRemaining;
+    const firstBatch = await this.fetchCustomersBatch(server, {
+      page: 1,
+      limit: batchSize,
+    });
+    const firstStatusText = firstBatch.statusText;
+    const firstSample = firstBatch.rawSample;
+    const actionHint = firstBatch.actionUsed;
+    const creditsRemaining = firstBatch.creditsRemaining;
+
+    if (!firstBatch.ok) {
+      return {
+        ok: false,
+        statusText: firstStatusText,
+        customers: [],
+        batchesProcessed: 0,
+        creditsRemaining,
+        rawSample: firstSample,
+      };
+    }
+
+    let batchesProcessed = 1;
+    for (const cus of firstBatch.customers) {
+      const key = cus.externalId ? `id:${cus.externalId}` : `user:${cus.username.toLowerCase()}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        allCustomers.push(cus);
       }
-      if (!batch.ok) break;
-      anyOk = true;
-      batchesProcessed = page;
-      if (batch.customers.length === 0) break;
+    }
 
-      let newInBatch = 0;
-      for (const cus of batch.customers) {
-        const key = cus.externalId ? `id:${cus.externalId}` : `user:${cus.username.toLowerCase()}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          allCustomers.push(cus);
-          newInBatch += 1;
+    const totalPagesKnown = firstBatch.totalPages
+      ? Math.min(maxPages, firstBatch.totalPages)
+      : firstBatch.totalCount
+        ? Math.min(maxPages, Math.ceil(firstBatch.totalCount / batchSize))
+        : null;
+
+    const shouldStopEarly =
+      firstBatch.customers.length === 0 ||
+      (firstBatch.totalCount !== undefined && allCustomers.length >= firstBatch.totalCount) ||
+      (totalPagesKnown !== null && totalPagesKnown <= 1) ||
+      (totalPagesKnown === null && firstBatch.customers.length < batchSize);
+
+    if (!shouldStopEarly) {
+      const lastPage = totalPagesKnown ?? maxPages;
+      for (let startPage = 2; startPage <= lastPage; startPage += concurrency) {
+        const wavePages: number[] = [];
+        for (let p = startPage; p < startPage + concurrency && p <= lastPage; p += 1) {
+          wavePages.push(p);
         }
+        const waveSettled = await Promise.allSettled(
+          wavePages.map((p) =>
+            this.fetchCustomersBatch(server, {
+              page: p,
+              limit: batchSize,
+              actionHint,
+            }),
+          ),
+        );
+
+        let waveShouldStop = false;
+        for (const outcome of waveSettled) {
+          if (outcome.status !== 'fulfilled' || !outcome.value.ok) {
+            if (totalPagesKnown === null) waveShouldStop = true;
+            continue;
+          }
+          const batch = outcome.value;
+          batchesProcessed += 1;
+          if (batch.customers.length === 0) {
+            waveShouldStop = true;
+            continue;
+          }
+          let newInBatch = 0;
+          for (const cus of batch.customers) {
+            const key = cus.externalId ? `id:${cus.externalId}` : `user:${cus.username.toLowerCase()}`;
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              allCustomers.push(cus);
+              newInBatch += 1;
+            }
+          }
+          if (
+            newInBatch === 0 ||
+            (firstBatch.totalCount !== undefined && allCustomers.length >= firstBatch.totalCount) ||
+            (totalPagesKnown === null && batch.customers.length < batchSize)
+          ) {
+            waveShouldStop = true;
+          }
+        }
+        if (waveShouldStop) break;
       }
-      if (newInBatch === 0) break;
-      if (batch.totalCount && allCustomers.length >= batch.totalCount) break;
-      if (batch.totalPages && page >= batch.totalPages) break;
-      if (!batch.totalPages && !batch.totalCount && batch.customers.length < 50) break;
     }
 
     return {
-      ok: anyOk,
+      ok: true,
       statusText: firstStatusText,
       customers: allCustomers,
       batchesProcessed,

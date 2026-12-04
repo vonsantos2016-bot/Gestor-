@@ -31,6 +31,12 @@ export function FinancialPage({ mode, onNotify }: FinancialPageProps) {
   // Invoices state
   const [invoices, setInvoices] = useState<InvoiceItem[]>([]);
   const [invoiceFilter, setInvoiceFilter] = useState('ALL');
+  const [invoicePage, setInvoicePage] = useState(1);
+  const [invoiceTotalPages, setInvoiceTotalPages] = useState(1);
+  const [invoiceTotal, setInvoiceTotal] = useState(0);
+  const [invoicePaidTotalCents, setInvoicePaidTotalCents] = useState(0);
+  const [invoicePendingTotalCents, setInvoicePendingTotalCents] = useState(0);
+  const [invoiceAllCount, setInvoiceAllCount] = useState(0);
 
   // Extra transactions state
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
@@ -62,8 +68,19 @@ export function FinancialPage({ mode, onNotify }: FinancialPageProps) {
     setLoading(true);
     try {
       if (mode === 'invoices') {
-        const res = await api.getInvoices(invoiceFilter);
+        const res = await api.getInvoices(invoiceFilter, { page: invoicePage, limit: 50 });
         setInvoices(res.items);
+        setInvoiceTotalPages(res.totalPages ?? 1);
+        setInvoiceTotal(res.total ?? res.items.length);
+        setInvoicePaidTotalCents(
+          res.paidTotalCents ??
+            res.items.filter((i) => i.status === 'PAID').reduce((acc, i) => acc + i.amountCents, 0),
+        );
+        setInvoicePendingTotalCents(
+          res.pendingTotalCents ??
+            res.items.filter((i) => i.status === 'PENDING').reduce((acc, i) => acc + i.amountCents, 0),
+        );
+        setInvoiceAllCount(res.totalCount ?? res.total ?? res.items.length);
       } else if (mode === 'extra') {
         const res = await api.getFinancialTransactions(txTypeFilter);
         setTransactions(res.items);
@@ -76,7 +93,7 @@ export function FinancialPage({ mode, onNotify }: FinancialPageProps) {
     } finally {
       setLoading(false);
     }
-  }, [mode, invoiceFilter, txTypeFilter, onNotify]);
+  }, [mode, invoiceFilter, invoicePage, txTypeFilter, onNotify]);
 
   useEffect(() => {
     void loadData();
@@ -213,13 +230,6 @@ export function FinancialPage({ mode, onNotify }: FinancialPageProps) {
   };
 
   if (mode === 'invoices') {
-    const paidSum = invoices
-      .filter((i) => i.status === 'PAID')
-      .reduce((acc, i) => acc + i.amountCents, 0);
-    const pendingSum = invoices
-      .filter((i) => i.status === 'PENDING')
-      .reduce((acc, i) => acc + i.amountCents, 0);
-
     return (
       <div className="space-y-6">
         <div>
@@ -235,19 +245,19 @@ export function FinancialPage({ mode, onNotify }: FinancialPageProps) {
           <div className="bg-white border border-slate-200 border-t-4 border-t-emerald-500 rounded-xl p-4">
             <p className="text-xs text-slate-500">Faturas Pagas</p>
             <p className="mt-1 font-display text-2xl font-bold text-emerald-700 tabular-nums">
-              {formatCurrencyBRL(paidSum)}
+              {formatCurrencyBRL(invoicePaidTotalCents)}
             </p>
           </div>
           <div className="bg-white border border-slate-200 border-t-4 border-t-amber-500 rounded-xl p-4">
             <p className="text-xs text-slate-500">Faturas Pendentes</p>
             <p className="mt-1 font-display text-2xl font-bold text-amber-700 tabular-nums">
-              {formatCurrencyBRL(pendingSum)}
+              {formatCurrencyBRL(invoicePendingTotalCents)}
             </p>
           </div>
           <div className="bg-white border border-slate-200 border-t-4 border-t-sky-500 rounded-xl p-4">
-            <p className="text-xs text-slate-500">Total de Faturas Listadas</p>
+            <p className="text-xs text-slate-500">Total de Faturas</p>
             <p className="mt-1 font-display text-2xl font-bold text-slate-900 tabular-nums">
-              {invoices.length}
+              {invoiceAllCount}
             </p>
           </div>
         </div>
@@ -256,10 +266,17 @@ export function FinancialPage({ mode, onNotify }: FinancialPageProps) {
           invoices={invoices}
           loading={loading}
           statusFilter={invoiceFilter}
-          onFilterChange={setInvoiceFilter}
+          onFilterChange={(next) => {
+            setInvoiceFilter(next);
+            setInvoicePage(1);
+          }}
           onRefresh={loadData}
           onNotify={onNotify}
           refreshLabel="Atualizar"
+          page={invoicePage}
+          totalPages={invoiceTotalPages}
+          totalCount={invoiceTotal}
+          onPageChange={setInvoicePage}
         />
       </div>
     );

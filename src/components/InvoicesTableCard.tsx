@@ -24,6 +24,10 @@ interface InvoicesTableCardProps {
   onNotify: (type: 'success' | 'error', message: string) => void;
   showOrchestration?: boolean;
   refreshLabel?: string;
+  page?: number;
+  totalPages?: number;
+  totalCount?: number;
+  onPageChange?: (nextPage: number) => void;
 }
 
 const STAGE_LABELS: Record<InvoiceStage, string> = {
@@ -77,6 +81,10 @@ export function InvoicesTableCard({
   onNotify,
   showOrchestration = false,
   refreshLabel = 'Atualizar',
+  page = 1,
+  totalPages = 1,
+  totalCount,
+  onPageChange,
 }: InvoicesTableCardProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkMenuOpen, setBulkMenuOpen] = useState(false);
@@ -495,6 +503,34 @@ export function InvoicesTableCard({
             </tbody>
           </table>
         </div>
+        {onPageChange && (totalPages > 1 || (totalCount ?? invoices.length) > 0) && (
+          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+            <span className="tabular-nums">
+              Página <strong>{page}</strong> de <strong>{totalPages}</strong> ·{' '}
+              <strong>{totalCount ?? invoices.length}</strong> fatura(s)
+            </span>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => onPageChange(Math.max(1, page - 1))}
+                  className="px-3 py-1.5 font-medium bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Anterior
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+                  className="px-3 py-1.5 font-medium bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Próxima
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Cancel Confirmation Modal */}

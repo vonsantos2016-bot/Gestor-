@@ -134,6 +134,8 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
     t: Tenant,
     patch: { aiSupportEnabled?: boolean; aiSupportMaxNumbers?: number },
   ) => {
+    const previousTenant = t;
+    setTenants((prev) => prev.map((item) => (item.id === t.id ? { ...item, ...patch } : item)));
     setUpdatingAiTenantId(t.id);
     try {
       const res = await api.updateAdminTenant(t.id, patch);
@@ -143,6 +145,7 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
         `Suporte IA (Opção 5) de "${t.name}" atualizado (${res.item.aiSupportEnabled ? 'Liberado' : 'Desativado'} · máx. ${res.item.aiSupportMaxNumbers ?? 1} número(s)).`,
       );
     } catch (err) {
+      setTenants((prev) => prev.map((item) => (item.id === t.id ? previousTenant : item)));
       onNotify('error', err instanceof Error ? err.message : 'Erro ao atualizar Suporte IA.');
     } finally {
       setUpdatingAiTenantId(null);

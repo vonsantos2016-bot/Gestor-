@@ -115,12 +115,27 @@ export function formatRenewalReceiptMessage(params: {
     .replace(/\{\{\s*txid\s*\}\}/gi, () => params.txid || '');
 }
 
+export function buildSupportWhatsappVars(rawNumber?: string): {
+  whatsappSuporte: string;
+  linkSuporte: string;
+} {
+  const cleaned = String(rawNumber || '').replace(/\D/g, '').replace(/^0+/, '');
+  const digitsWithout55 =
+    cleaned.startsWith('55') && cleaned.length >= 12 ? cleaned.slice(2) : cleaned;
+  const whatsappSuporte = digitsWithout55 ? `55${digitsWithout55}` : '';
+  const linkSuporte = digitsWithout55
+    ? `https://wa.me/55${digitsWithout55}?text=Ol%C3%A1!%20Minha%20fatura%20foi%20cancelada%20e%20gostaria%20de%20falar%20com%20o%20suporte.`
+    : '';
+  return { whatsappSuporte, linkSuporte };
+}
+
 export function formatInvoiceCanceledMessage(params: {
   template?: string;
   customerName: string;
   planName: string;
   amountCents: number;
   dueDateIso: string;
+  supportWhatsapp?: string;
 }): string {
   const duePt = params.dueDateIso
     ? new Date(params.dueDateIso).toLocaleDateString('pt-BR', {
@@ -129,12 +144,20 @@ export function formatInvoiceCanceledMessage(params: {
     : '—';
   const valorBrl = formatBrl(params.amountCents);
   const rawTemplate = params.template?.trim() || DEFAULT_INVOICE_CANCELED_TEMPLATE;
+  const { whatsappSuporte, linkSuporte } = buildSupportWhatsappVars(params.supportWhatsapp);
 
-  return rawTemplate
-    .replace(/\{\{\s*nome\s*\}\}/gi, params.customerName || 'Cliente')
-    .replace(/\{\{\s*valor\s*\}\}/gi, valorBrl)
-    .replace(/\{\{\s*vencimento\s*\}\}/gi, duePt)
-    .replace(/\{\{\s*plano\s*\}\}/gi, params.planName || 'Mensal');
+  const formatted = rawTemplate
+    .replace(/\{\{\s*nome\s*\}\}/gi, () => params.customerName || 'Cliente')
+    .replace(/\{\{\s*valor\s*\}\}/gi, () => valorBrl)
+    .replace(/\{\{\s*vencimento\s*\}\}/gi, () => duePt)
+    .replace(/\{\{\s*plano\s*\}\}/gi, () => params.planName || 'Mensal')
+    .replace(/\{\{\s*whatsapp_suporte\s*\}\}/gi, () => whatsappSuporte)
+    .replace(/\{\{\s*link_suporte\s*\}\}/gi, () => linkSuporte);
+
+  if (!linkSuporte) {
+    return formatted.replace(/\n*👉\s*$/gm, '').trim();
+  }
+  return formatted;
 }
 
 export async function sendWhatsappText(params: {

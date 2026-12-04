@@ -544,14 +544,34 @@ export async function processWhatsappChatbotMessage(
     }
   }
 
-  const rawCommand = cleanText.split(/\s+/)[0] || '';
+  const sanitizedText = cleanText.replace(/[\u200B-\u200F\uFEFF]/g, '').trim();
+  const rawCommand = sanitizedText.split(/\s+/)[0] || '';
   const command = rawCommand.replace(/[^\da-zA-Z]/g, '') || rawCommand;
+  const resolveDirectNumericOption = (
+    text: string,
+    aiActive: boolean,
+  ): '0' | '1' | '2' | '3' | '5' | '9' | null => {
+    const cleaned = text.replace(/[\u200B-\u200F\uFEFF]/g, '').trim();
+    if (!cleaned) return null;
+    const explicitMatch = cleaned.match(
+      /^(?:(?:op[çc][aã]o|opc|n[uú]mero|num)\s*)?([012359])(?:[\s\p{P}\p{S}\p{M}]*)$/iu,
+    );
+    const candidate = explicitMatch?.[1] || (['0', '1', '2', '3', '5', '9'].includes(command) ? command : '');
+    if (!candidate) return null;
+    if (candidate === '5') {
+      return aiActive ? '5' : null;
+    }
+    if (candidate === '0' || candidate === '1' || candidate === '2' || candidate === '3' || candidate === '9') {
+      return candidate;
+    }
+    return null;
+  };
   const isOption5Trigger =
     isAiOption5Enabled &&
     (command === '5' ||
-      /^5(\s*✨.*)?$/i.test(cleanText) ||
+      /^5(\s*✨.*)?$/i.test(sanitizedText) ||
       /^(ia|ajuda\s+painel|integrar\s+painel|suporte\s*ia|assistente\s*ia|ajuda\s+gateway|integrar\s+gateway)(\s*✨.*)?$/i.test(
-        cleanText,
+        sanitizedText,
       ));
 
   if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > nowMs) {
@@ -602,7 +622,9 @@ export async function processWhatsappChatbotMessage(
     .filter(Boolean);
   const normalizedIncomingLower = cleanText.trim().toLowerCase();
   const isCustomExactMatch = configuredExactKeywords.includes(normalizedIncomingLower);
-  const isKnownMenuCommand = ['1', '2', '3', '0', '9', '5'].includes(command);
+  const directNumericOption = resolveDirectNumericOption(cleanText, isAiOption5Enabled);
+  const isKnownMenuCommand =
+    Boolean(directNumericOption) || ['1', '2', '3', '0', '9', '5'].includes(command);
   const isExactMatchTrigger =
     isCustomExactMatch || isKnownMenuCommand || isOption5Trigger;
 
@@ -637,6 +659,7 @@ export async function processWhatsappChatbotMessage(
     const canReopenByRule =
       triggerRule !== 'AFTER_COLLECTION_ONLY' &&
       (isCustomExactMatch ||
+        (Boolean(directNumericOption) && directNumericOption !== '9') ||
         ['1', '2', '3', '0', '5'].includes(command) ||
         isOption5Trigger ||
         triggerRule === 'ALWAYS_ACTIVE');
@@ -700,13 +723,14 @@ export async function processWhatsappChatbotMessage(
   };
 
   const isFarewellOrPostponement =
+    directNumericOption === '9' ||
     command === '9' ||
     /^(9|obrigad|valeu|tchau|pode encerrar|depois eu pago|ja paguei|já paguei|tudo certo|só vou ter|so vou ter|agradec)/i.test(
-      cleanText,
+      sanitizedText,
     );
 
   if (isAiOption5Enabled && effectiveAiConfig && botSession.aiSupportMode) {
-    if (/^(0|sair|voltar|menu)$/i.test(cleanText)) {
+    if (/^(0|sair|voltar|menu)$/i.test(sanitizedText)) {
       actionTaken = 'MENU';
       botSession.aiSupportMode = false;
       botSession.aiUpdatedAt = nowIso;
@@ -769,7 +793,8 @@ export async function processWhatsappChatbotMessage(
         replyText = aiRes.replyText;
       }
     }
-  } else if (isOption5Trigger && effectiveAiConfig) {
+  } else if ((isOption5Trigger || directNumericOption === '5') && effectiveAiConfig) {
+    botSession.mainMenuShown = true;
     const access = checkAiSupportAccess({
       aiConfig: effectiveAiConfig,
       senderNormalized: whatsappNormalized,
@@ -820,7 +845,7 @@ export async function processWhatsappChatbotMessage(
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
-  } else if (command === '0') {
+  } else if (directNumericOption === '0' || command === '0') {
     actionTaken = 'HANDOFF_OPERATOR';
     botSession.aiSupportMode = false;
     botSession.aiHistory = [];
@@ -891,7 +916,8 @@ export async function processWhatsappChatbotMessage(
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
-  } else if (command === '1') {
+  } else if (directNumericOption === '1' || command === '1') {
+    botSession.mainMenuShown = true;
     if (!customer) {
       actionTaken = 'RENEW_PIX_NO_CUSTOMER';
       replyText =
@@ -996,7 +1022,8 @@ export async function processWhatsappChatbotMessage(
         }
       }
     }
-  } else if (command === '2') {
+  } else if (directNumericOption === '2' || command === '2') {
+    botSession.mainMenuShown = true;
     if (!customer) {
       actionTaken = 'ACCESS_DATA_NO_CUSTOMER';
       replyText =
@@ -1013,7 +1040,8 @@ export async function processWhatsappChatbotMessage(
       mediaType = resTpl.mediaType;
       mediaUrl = resTpl.mediaUrl;
     }
-  } else if (command === '3') {
+  } else if (directNumericOption === '3' || command === '3') {
+    botSession.mainMenuShown = true;
     actionTaken = 'FREE_TRIAL';
     const blockDays = Math.max(1, Number(wpp.botTrialBlockDays) || 30);
     const blockWindowMs = blockDays * 24 * 60 * 60 * 1000;

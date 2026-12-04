@@ -162,9 +162,15 @@ export function useServerConnectionStatus(
         (srv): srv is ServerItem => Boolean(srv?.id),
       );
       if (validTargets.length === 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       setCheckingAll(true);
       try {
-        await Promise.all(validTargets.map((srv) => checkServer(srv.id)));
+        const CONCURRENCY = 5;
+        for (let i = 0; i < validTargets.length; i += CONCURRENCY) {
+          if (!mountedRef.current) break;
+          const batch = validTargets.slice(i, i + CONCURRENCY);
+          await Promise.allSettled(batch.map((srv) => checkServer(srv.id)));
+        }
       } finally {
         if (mountedRef.current) {
           setCheckingAll(false);
@@ -176,6 +182,7 @@ export function useServerConnectionStatus(
 
   // Automatically verify connection status when ServersPage loads servers
   useEffect(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     const validList = (Array.isArray(servers) ? servers : []).filter(
       (srv): srv is ServerItem => Boolean(srv?.id),
     );

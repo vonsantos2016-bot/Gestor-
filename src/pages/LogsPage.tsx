@@ -15,7 +15,19 @@ export function LogsPage({ onNotify }: LogsPageProps) {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [engineFilter, setEngineFilter] = useState('ALL');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalLogs, setTotalLogs] = useState(0);
   const [selectedLog, setSelectedLog] = useState<IntegrationLog | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
@@ -23,15 +35,19 @@ export function LogsPage({ onNotify }: LogsPageProps) {
       const res = await api.getLogs({
         status: statusFilter,
         engine: engineFilter,
-        search,
+        search: debouncedSearch,
+        page,
+        limit: 50,
       });
       setLogs(res.items);
+      setTotalPages(res.totalPages ?? 1);
+      setTotalLogs(res.total ?? res.items.length);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao carregar logs.');
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, engineFilter, search, onNotify]);
+  }, [statusFilter, engineFilter, debouncedSearch, page, onNotify]);
 
   useEffect(() => {
     loadLogs();
@@ -70,7 +86,10 @@ export function LogsPage({ onNotify }: LogsPageProps) {
         <div className="flex flex-wrap items-center gap-3">
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
             className="px-3 py-2 text-xs font-medium border border-slate-200 rounded-lg bg-white"
           >
             <option value="ALL">Todos os status</option>
@@ -81,7 +100,10 @@ export function LogsPage({ onNotify }: LogsPageProps) {
 
           <select
             value={engineFilter}
-            onChange={(e) => setEngineFilter(e.target.value)}
+            onChange={(e) => {
+              setEngineFilter(e.target.value);
+              setPage(1);
+            }}
             className="px-3 py-2 text-xs font-medium border border-slate-200 rounded-lg bg-white"
           >
             <option value="ALL">Todos os motores</option>
@@ -152,6 +174,34 @@ export function LogsPage({ onNotify }: LogsPageProps) {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {!loading && totalLogs > 0 && (
+          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+            <span className="tabular-nums">
+              Página <strong>{page}</strong> de <strong>{totalPages}</strong> ·{' '}
+              <strong>{totalLogs}</strong> registro(s)
+            </span>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 font-medium bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Anterior
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-3 py-1.5 font-medium bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Próxima
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

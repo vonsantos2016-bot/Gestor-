@@ -126,6 +126,9 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
 
   const [invoices, setInvoices] = useState<InvoiceItem[]>([]);
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<string>('ALL');
+  const [invoicePage, setInvoicePage] = useState(1);
+  const [invoiceTotalPages, setInvoiceTotalPages] = useState(1);
+  const [invoiceTotal, setInvoiceTotal] = useState(0);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
   const [runningCron, setRunningCron] = useState(false);
   const [lastRunSummary, setLastRunSummary] = useState<CollectionSequenceResult | null>(null);
@@ -134,11 +137,13 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [resolvingId, setResolvingId] = useState<string | null>(null);
 
   const loadInvoices = useCallback(
-    async (statusFilter: string) => {
+    async (statusFilter: string, pageNum = 1) => {
       setLoadingInvoices(true);
       try {
-        const res = await api.getInvoices(statusFilter);
+        const res = await api.getInvoices(statusFilter, { page: pageNum, limit: 50 });
         setInvoices(res.items);
+        setInvoiceTotalPages(res.totalPages ?? 1);
+        setInvoiceTotal(res.total ?? res.items.length);
       } catch (err) {
         onNotify('error', err instanceof Error ? err.message : 'Erro ao carregar faturas.');
       } finally {
@@ -213,7 +218,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       api.getWhatsappConfig(),
       api.getBaileysStatus(),
       api.getBaileysSessions().catch(() => ({ sessions: [] as BaileysSessionSummary[] })),
-      api.getInvoices('ALL'),
+      api.getInvoices('ALL', { page: 1, limit: 50 }),
       api.getSupportAlerts(),
     ])
       .then(([cfgRes, baileysRes, sessionsRes, invRes, alertRes]) => {
@@ -271,6 +276,8 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
           setActive(true);
         }
         setInvoices(invRes.items);
+        setInvoiceTotalPages(invRes.totalPages ?? 1);
+        setInvoiceTotal(invRes.total ?? invRes.items.length);
         setSupportAlerts(alertRes.items);
       })
       .catch((err) => {
@@ -286,13 +293,14 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     };
   }, [onNotify]);
 
-  // Poll Baileys session status every 2s while waiting for QR scan or pairing handshake
+  // Poll Baileys session status every 3s while waiting for QR scan or pairing handshake (paused when tab is hidden)
   useEffect(() => {
     if (baileysSession.status !== 'CONNECTING' && baileysSession.status !== 'QR_READY') {
       return;
     }
 
-    const timer = window.setInterval(() => {
+    const pollOnce = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       api
         .getBaileysStatus()
         .then((res) => {
@@ -306,9 +314,20 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
           }
         })
         .catch(() => undefined);
-    }, 2000);
+    };
 
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(pollOnce, 3000);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        pollOnce();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [baileysSession.status, onNotify]);
 
   const handleConnectQr = async (forceNew = true) => {
@@ -458,7 +477,8 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     try {
       const result = await api.runCollectionSequence();
       setLastRunSummary(result);
-      await loadInvoices(invoiceStatusFilter);
+      setInvoicePage(1);
+      await loadInvoices(invoiceStatusFilter, 1);
       onNotify(
         'success',
         `Régua executada (${result.dispatchDateKey}): ${result.sentCount} fatura(s) gerada(s), ${result.skippedDuplicate} já enviada(s) hoje.`,
@@ -485,7 +505,13 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
 
   const handleFilterChange = (nextFilter: string) => {
     setInvoiceStatusFilter(nextFilter);
-    void loadInvoices(nextFilter);
+    setInvoicePage(1);
+    void loadInvoices(nextFilter, 1);
+  };
+
+  const handleInvoicePageChange = (nextPage: number) => {
+    setInvoicePage(nextPage);
+    void loadInvoices(invoiceStatusFilter, nextPage);
   };
 
   const handleCopy = async (text: string, label: string) => {
@@ -1353,7 +1379,8 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                   className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                 />
                 <p className="mt-1 text-[11px] text-slate-500 font-mono">
-                  Variáveis: {'{{nome}}'}, {'{{valor}}'}, {'{{vencimento}}'}, {'{{plano}}'}
+                  Variáveis: {'{{nome}}'}, {'{{valor}}'}, {'{{vencimento}}'}, {'{{plano}}'},{' '}
+                  {'{{whatsapp_suporte}}'}, {'{{link_suporte}}'}
                 </p>
               </div>
             </div>
@@ -1577,10 +1604,14 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
             loading={loadingInvoices}
             statusFilter={invoiceStatusFilter}
             onFilterChange={handleFilterChange}
-            onRefresh={() => loadInvoices(invoiceStatusFilter)}
+            onRefresh={() => loadInvoices(invoiceStatusFilter, invoicePage)}
             onNotify={onNotify}
             showOrchestration
             refreshLabel="Atualizar Faturas"
+            page={invoicePage}
+            totalPages={invoiceTotalPages}
+            totalCount={invoiceTotal}
+            onPageChange={handleInvoicePageChange}
           />
         </div>
       </section>

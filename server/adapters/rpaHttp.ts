@@ -816,7 +816,7 @@ async function fetchHttpWithSession(
       body: currentMethod === 'GET' || currentMethod === 'HEAD' ? undefined : currentBody,
       headers,
       redirect: 'manual',
-      signal: init.signal || AbortSignal.timeout(9000),
+      signal: init.signal || AbortSignal.timeout(8000),
     });
 
     await parseSetCookiesIntoJar(session.jar, response.headers, currentUrl);

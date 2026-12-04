@@ -88,9 +88,14 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
   const [loading, setLoading] = useState(true);
 
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [page, setPage] = useState(1);
+  const [totalCustomers, setTotalCustomers] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [busyId, setBusyId] = useState<string | null>(null);
   const activeLockRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
 
   const [selectedSyncServerId, setSelectedSyncServerId] = useState('');
   const [syncAllJob, setSyncAllJob] = useState<SyncJobProgress | null>(null);
@@ -109,37 +114,116 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
     planName: string;
   } | null>(null);
 
-  const loadAll = useCallback(async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Debounce search input (300ms) and reset to page 1 on filter change
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  // Load servers & plans once on mount instead of re-fetching on every search/filter change
+  useEffect(() => {
+    let active = true;
+    Promise.all([api.getServers(), api.getPlans()])
+      .then(([srvRes, plnRes]) => {
+        if (!active) return;
+        const validServers = (srvRes.items || []).filter((s): s is ServerItem => Boolean(s?.id));
+        setServers(validServers);
+        setPlans(plnRes.items || []);
+        if (validServers.length > 0) {
+          setSelectedSyncServerId((prev) =>
+            prev && validServers.some((s) => s.id === prev) ? prev : validServers[0].id,
+          );
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadCustomers = useCallback(async () => {
     setLoading(true);
     try {
-      const [cusRes, srvRes, plnRes] = await Promise.all([
-        api.getCustomers({
-          search,
-          status: statusFilter === 'PENDING_REVIEW' ? 'ALL' : statusFilter,
-          pendingReview: statusFilter === 'PENDING_REVIEW',
-        }),
-        api.getServers(),
-        api.getPlans(),
-      ]);
-      const validServers = (srvRes.items || []).filter((s): s is ServerItem => Boolean(s?.id));
+      const cusRes = await api.getCustomers({
+        search: debouncedSearch,
+        status: statusFilter === 'PENDING_REVIEW' ? 'ALL' : statusFilter,
+        pendingReview: statusFilter === 'PENDING_REVIEW',
+        page,
+        limit: 50,
+      });
+      if (!mountedRef.current) return;
       setCustomers(cusRes.items || []);
-      setServers(validServers);
-      setPlans(plnRes.items || []);
-      if (validServers.length > 0) {
-        setSelectedSyncServerId((prev) =>
-          prev && validServers.some((s) => s.id === prev) ? prev : validServers[0].id,
-        );
-      }
+      setTotalCustomers(cusRes.total ?? (cusRes.items || []).length);
+      setTotalPages(cusRes.totalPages ?? 1);
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Erro ao carregar clientes.');
+      if (mountedRef.current) {
+        onNotify('error', err instanceof Error ? err.message : 'Erro ao carregar clientes.');
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
-  }, [search, statusFilter, onNotify]);
+  }, [debouncedSearch, statusFilter, page, onNotify]);
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    void loadCustomers();
+  }, [loadCustomers]);
+
+  const pollSyncUntilDone = useCallback(
+    async (initialJob: SyncJobProgress) => {
+      let currentJob = initialJob;
+      setSyncAllJob(currentJob);
+      setSyncingAll(true);
+      try {
+        while (
+          mountedRef.current &&
+          (currentJob.status === 'PENDING' || currentJob.status === 'RUNNING')
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, document.hidden ? 2500 : 1200));
+          if (!mountedRef.current) break;
+          if (typeof document !== 'undefined' && document.hidden) continue;
+          const poll = await api.getSyncStatus({ jobId: currentJob.jobId });
+          if (!mountedRef.current || !poll.job) break;
+          currentJob = poll.job;
+          setSyncAllJob(currentJob);
+          if (currentJob.status === 'COMPLETED' || currentJob.status === 'FAILED') {
+            onNotify(currentJob.status === 'COMPLETED' ? 'success' : 'error', currentJob.summary);
+            await loadCustomers();
+            break;
+          }
+        }
+      } finally {
+        if (mountedRef.current) {
+          setSyncingAll(false);
+        }
+      }
+    },
+    [loadCustomers, onNotify],
+  );
+
+  // Resume active sync progress bar if user navigates back while a sync job is running
+  useEffect(() => {
+    api
+      .getSyncStatus()
+      .then((res) => {
+        if (!mountedRef.current || !res.job) return;
+        if (res.status === 'syncing') {
+          void pollSyncUntilDone(res.job);
+        }
+      })
+      .catch(() => undefined);
+  }, [pollSyncUntilDone]);
 
   const serverMap = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers]);
   const planMap = useMemo(() => new Map(plans.map((p) => [p.id, p])), [plans]);
@@ -155,24 +239,12 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
     setSyncingAll(true);
     try {
       const startRes = await api.syncServerAsync(targetServer.id);
-      let currentJob = startRes.job;
-      setSyncAllJob(currentJob);
-
-      while (currentJob.status === 'PENDING' || currentJob.status === 'RUNNING') {
-        await new Promise((resolve) => setTimeout(resolve, 650));
-        const poll = await api.getSyncJobStatus(currentJob.jobId);
-        currentJob = poll.job;
-        setSyncAllJob(currentJob);
-        if (currentJob.status === 'COMPLETED' || currentJob.status === 'FAILED') {
-          onNotify(currentJob.status === 'COMPLETED' ? 'success' : 'error', currentJob.summary);
-          await loadAll();
-          break;
-        }
-      }
+      await pollSyncUntilDone(startRes.job);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao sincronizar do painel externo.');
-    } finally {
-      setSyncingAll(false);
+      if (mountedRef.current) {
+        setSyncingAll(false);
+      }
     }
   };
 
@@ -182,11 +254,12 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
     setBusyId(cus.id);
     try {
       const res = await api.syncCustomer(cus.id);
+      if (res.item) {
+        setCustomers((prev) => prev.map((row) => (row.id === cus.id ? res.item : row)));
+      }
       onNotify('success', res.log.summary);
-      await loadAll();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao sincronizar cliente.');
-      await loadAll();
     } finally {
       activeLockRef.current.delete(cus.id);
       setBusyId(null);
@@ -201,12 +274,13 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
     setBusyId(cus.id);
     try {
       const res = await api.renewCustomer(cus.id, 30);
+      if (res.item) {
+        setCustomers((prev) => prev.map((row) => (row.id === cus.id ? res.item : row)));
+      }
       onNotify('success', res.log.summary);
       setRenewTarget(null);
-      await loadAll();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao renovar cliente.');
-      await loadAll();
     } finally {
       activeLockRef.current.delete(cus.id);
       setBusyId(null);
@@ -252,11 +326,19 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
     if (activeLockRef.current.has(cus.id)) return;
     activeLockRef.current.add(cus.id);
     setBusyId(cus.id);
+    const previous = cus;
+    const optimisticStatus = cus.status === 'BLOCKED' ? 'ACTIVE' : 'BLOCKED';
+    setCustomers((prev) =>
+      prev.map((row) => (row.id === cus.id ? { ...row, status: optimisticStatus } : row)),
+    );
     try {
       const res = await api.blockCustomer(cus.id, cus.status === 'BLOCKED');
+      if (res.item) {
+        setCustomers((prev) => prev.map((row) => (row.id === cus.id ? res.item : row)));
+      }
       onNotify('success', res.log.summary);
-      await loadAll();
     } catch (err) {
+      setCustomers((prev) => prev.map((row) => (row.id === cus.id ? previous : row)));
       onNotify('error', err instanceof Error ? err.message : 'Erro ao alterar bloqueio.');
     } finally {
       activeLockRef.current.delete(cus.id);
@@ -266,15 +348,17 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
 
   const handleConfirmDelete = async (forceLocal = false) => {
     if (!deleteTarget) return;
-    if (activeLockRef.current.has(deleteTarget.id)) return;
-    activeLockRef.current.add(deleteTarget.id);
-    setBusyId(deleteTarget.id);
+    const targetId = deleteTarget.id;
+    if (activeLockRef.current.has(targetId)) return;
+    activeLockRef.current.add(targetId);
+    setBusyId(targetId);
     setDeleteError(null);
     try {
-      const res = await api.deleteCustomer(deleteTarget.id, forceLocal);
+      const res = await api.deleteCustomer(targetId, forceLocal);
+      setCustomers((prev) => prev.filter((row) => row.id !== targetId));
+      setTotalCustomers((prev) => Math.max(0, prev - 1));
       onNotify('success', res.log.summary);
       setDeleteTarget(null);
-      await loadAll();
     } catch (err) {
       const e = err as Error & { canForceLocal?: boolean };
       setDeleteError({
@@ -282,15 +366,16 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
         canForceLocal: Boolean(e.canForceLocal),
       });
     } finally {
-      activeLockRef.current.delete(deleteTarget.id);
+      activeLockRef.current.delete(targetId);
       setBusyId(null);
     }
   };
 
   const syncPercent = syncAllJob
-    ? syncAllJob.status === 'COMPLETED'
-      ? 100
-      : Math.min(92, Math.max(12, syncAllJob.batchesProcessed * 25))
+    ? syncAllJob.progressPercent ??
+      (syncAllJob.status === 'COMPLETED' || syncAllJob.status === 'FAILED'
+        ? 100
+        : Math.min(92, Math.max(12, syncAllJob.batchesProcessed * 18)))
     : 0;
 
   return (
@@ -410,7 +495,10 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
             <button
               key={t.key}
               type="button"
-              onClick={() => setStatusFilter(t.key)}
+              onClick={() => {
+                setStatusFilter(t.key);
+                setPage(1);
+              }}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 statusFilter === t.key
                   ? 'bg-white text-slate-900 shadow-sm'
@@ -604,6 +692,34 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
             </table>
           </div>
         )}
+        {!loading && totalCustomers > 0 && (
+          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+            <span className="tabular-nums">
+              Página <strong>{page}</strong> de <strong>{totalPages}</strong> ·{' '}
+              <strong>{totalCustomers}</strong> cliente(s)
+            </span>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 font-medium bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Anterior
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-3 py-1.5 font-medium bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Próxima
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Confirm External-First Renew +30d Dialog */}
@@ -733,7 +849,7 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
         onClose={() => setAddOpen(false)}
         onCreated={() => {
           onNotify('success', 'Cliente cadastrado com sucesso.');
-          loadAll();
+          void loadCustomers();
         }}
       />
 
@@ -745,7 +861,7 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
         onClose={() => setEditCustomer(null)}
         onUpdated={() => {
           onNotify('success', 'Dados do cliente atualizados.');
-          loadAll();
+          void loadCustomers();
         }}
       />
 
@@ -757,7 +873,7 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
         onClose={() => setPixData(null)}
         onPaymentConfirmed={() => {
           onNotify('success', 'Pagamento Pix conciliado e cliente renovado!');
-          loadAll();
+          void loadCustomers();
         }}
       />
     </div>

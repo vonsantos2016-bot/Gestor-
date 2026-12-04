@@ -48,19 +48,33 @@ export function PublicPayPage({ chargeToken }: PublicPayPageProps) {
     void fetchInfo();
   }, [fetchInfo]);
 
-  // Countdown tick
+  // Countdown tick (paused when tab is hidden)
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setNowMs(Date.now());
+    }, 1000);
     return () => clearInterval(id);
   }, []);
 
-  // Poll every 3 seconds while pending
+  // Poll every 5 seconds while pending (paused when tab is hidden)
   useEffect(() => {
     if (!info || info.status !== 'PENDING') return;
     const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void fetchInfo();
-    }, 3000);
-    return () => clearInterval(id);
+    }, 5000);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setNowMs(Date.now());
+        void fetchInfo();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [info, fetchInfo]);
 
   const handleCopy = async () => {

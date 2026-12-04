@@ -749,7 +749,9 @@ export async function connectBaileysSession(
           if (
             db.campaigns &&
             db.campaignRecipients &&
-            !/^(1|2|3|5|0|9)$/.test(trimmedIncoming)
+            !/^(?:(?:op[çc][aã]o|opc|n[uú]mero|num)\s*)?(1|2|3|5|0|9)[\s\p{P}\p{S}\p{M}]*$/iu.test(
+              trimmedIncoming,
+            )
           ) {
             const recentThresholdMs = Date.now() - 14 * 24 * 60 * 60 * 1000;
             const eligibleCampaigns = db.campaigns.filter(

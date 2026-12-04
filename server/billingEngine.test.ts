@@ -2236,6 +2236,644 @@ test('Background billing sequence and chatbot Option 1 resolve full public pay U
   assert.ok(botPixRes.replyText?.includes('https://topgestor.shardweb.app/pagar/'));
 });
 
+test('First message after collection executes direct numeric options (0, 1, 2, 3, 5) immediately without showing menu first and marks attendance started', async (t) => {
+  const { enqueueBotTaskWithResult, enviarRespostaHumanizada } = await import('./baileysManager.ts');
+  const db = getDb();
+  const tenantId = newId('tnt');
+  const serverId = newId('srv');
+  const planId = newId('pln');
+  const gatewayId = newId('gtw');
+  const now = new Date().toISOString();
+
+  const cust0Id = newId('cus');
+  const cust1Id = newId('cus');
+  const cust2Id = newId('cus');
+  const cust3Id = newId('cus');
+  const cust5Id = newId('cus');
+  const custOxeId = newId('cus');
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((i) => i.id !== tenantId);
+    db.servers = db.servers.filter((i) => i.id !== serverId);
+    db.plans = db.plans.filter((i) => i.id !== planId);
+    db.gateways = db.gateways.filter((i) => i.id !== gatewayId);
+    db.customers = db.customers.filter((i) => i.tenantId !== tenantId);
+    db.invoices = db.invoices.filter((i) => i.tenantId !== tenantId);
+    db.pixCharges = db.pixCharges.filter((i) => i.tenantId !== tenantId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((i) => i.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((i) => i.tenantId !== tenantId);
+    db.supportAlerts = db.supportAlerts.filter((i) => i.tenantId !== tenantId);
+    db.logs = db.logs.filter((i) => i.tenantId !== tenantId);
+  });
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant Atalho Direto',
+    slug: `atalho-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    aiSupportEnabled: true,
+    aiSupportNumbers: ['5571988880005'],
+    expiresAt: '2027-01-01T00:00:00Z',
+    createdAt: now,
+  });
+
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Servidor Atalho',
+    type: 'XUI_ONE',
+    url: 'https://panel.example.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 100,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: { usernameEnc: '', passwordEnc: '', apiKeyEnc: '', proxyEnc: '' },
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Plano Direto',
+    priceCents: 3500,
+    durationDays: 30,
+    externalPlanId: 'PKG_1',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.gateways.push({
+    id: gatewayId,
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    label: 'MP Sandbox',
+    sandbox: true,
+    active: true,
+    apiKeyEnc: encryptSecret('mp_key'),
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const makeCustomer = (id: string, name: string, phone: string, username: string) => {
+    db.customers.push({
+      id,
+      tenantId,
+      serverId,
+      planId,
+      name,
+      whatsapp: phone,
+      email: `${username}@example.com`,
+      username,
+      passwordEnc: encryptSecret('senha123'),
+      status: 'ACTIVE',
+      expiresAt: '2027-01-01T00:00:00Z',
+      notes: '',
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.invoices.push({
+      id: newId('inv'),
+      tenantId,
+      customerId: id,
+      customerName: name,
+      serverId,
+      planId,
+      pixChargeId: null,
+      txid: `TX_${id}`,
+      amountCents: 3500,
+      status: 'PENDING',
+      stage: 'D_ZERO',
+      dueDate: '2027-01-01T00:00:00Z',
+      brCode: '000201',
+      qrCodeDataUrl: '',
+      paidAt: null,
+      remoteRenewed: false,
+      remoteRenewMessage: null,
+      whatsappSent: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+  };
+
+  makeCustomer(cust0Id, 'Cliente Zero', '5571988880000', 'user_0');
+  makeCustomer(cust1Id, 'Cliente Um', '5571988880001', 'user_1');
+  makeCustomer(cust2Id, 'Cliente Dois', '5571988880002', 'user_2');
+  makeCustomer(cust3Id, 'Cliente Tres', '5571988880003', 'user_3');
+  makeCustomer(cust5Id, 'Cliente Cinco', '5571988880005', 'user_5');
+  makeCustomer(custOxeId, 'Cliente Oxe', '5571988880006', 'user_oxe');
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.botTriggerRule = 'AFTER_COLLECTION_ONLY';
+  wpp.humanAgentWhatsapp = '5571999998888';
+  wpp.botAiEnabled = false;
+
+  // 1. Primeira mensagem '0' após cobrança executa Opção 0 direto (sem enviar Menu antes)
+  const res0 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5571988880000@s.whatsapp.net',
+    incomingText: '0',
+  });
+  assert.equal(res0.action, 'HANDOFF_OPERATOR');
+  assert.ok(res0.replyText?.includes('https://wa.me/5571999998888'));
+  assert.ok(!res0.replyText?.includes('1 — Renovar Assinatura'));
+
+  // 2. Primeira mensagem '1' após cobrança executa Opção 1 direto e marca atendimento iniciado
+  const res1 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5571988880001@s.whatsapp.net',
+    incomingText: '1',
+  });
+  assert.equal(res1.action, 'RENEW_PIX');
+  assert.ok(res1.replyText?.includes('https://topgestor.shardweb.app/pagar/'));
+  const session1 = db.whatsappBotSessions.find(
+    (s) => s.tenantId === tenantId && s.whatsappNormalized === '5571988880001',
+  );
+  assert.equal(session1?.mainMenuShown, true);
+
+  // Mensagem desconhecida seguinte na sessão 1 cai em FALLBACK (não envia menu inicial novamente)
+  const res1After = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5571988880001@s.whatsapp.net',
+    incomingText: 'xyz_desconhecido',
+  });
+  assert.equal(res1After.action, 'FALLBACK');
+
+  // 3. Primeira mensagem '2' após cobrança executa Opção 2 direto e marca atendimento iniciado
+  const res2 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5571988880002@s.whatsapp.net',
+    incomingText: '2',
+  });
+  assert.equal(res2.action, 'ACCESS_DATA');
+  assert.ok(res2.replyText?.includes('user_2'));
+
+  // 4. Primeira mensagem '3' após cobrança executa Opção 3 direto
+  const res3 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5571988880003@s.whatsapp.net',
+    incomingText: '3',
+  });
+  assert.equal(res3.action, 'FREE_TRIAL');
+  assert.ok(res3.replyText?.includes('Acesso liberado com sucesso!'));
+
+  // 5. Primeira mensagem '5' com Opção 5 DESATIVADA mostra Menu Principal (sem 5 ✨)
+  const res5Off = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5571988880005@s.whatsapp.net',
+    incomingText: '5',
+  });
+  assert.equal(res5Off.action, 'MENU');
+  assert.ok(!res5Off.replyText?.includes('5 ✨'));
+
+  // Reset sessão 5 e ativa Opção 5: agora '5' na primeira mensagem entra direto no Modo IA
+  const s5 = db.whatsappBotSessions.find(
+    (s) => s.tenantId === tenantId && s.whatsappNormalized === '5571988880005',
+  );
+  if (s5) s5.mainMenuShown = false;
+  wpp.botAiEnabled = true;
+
+  const res5On = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5571988880005@s.whatsapp.net',
+    incomingText: '5',
+  });
+  assert.equal(res5On.action, 'AI_SUPPORT_START');
+  assert.equal(s5?.aiSupportMode, true);
+  assert.equal(s5?.mainMenuShown, true);
+
+  // 6. Primeira mensagem não numérica ('Oxe') exibe Menu Principal completo
+  const resOxe = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5571988880006@s.whatsapp.net',
+    incomingText: 'Oxe',
+  });
+  assert.equal(resOxe.action, 'MENU');
+  assert.ok(resOxe.replyText?.includes('1 — Renovar Assinatura'));
+
+  // 7. Envio da resposta direta passa pela fila sequencial + proteção anti-banimento completa
+  const events: string[] = [];
+  const fakeSock = {
+    readMessages: async () => {
+      events.push('read');
+    },
+    sendPresenceUpdate: async (state: string) => {
+      events.push(`presence:${state}`);
+    },
+    sendMessage: async (_jid: string, payload: { text?: string }) => {
+      events.push(`send:${payload.text?.slice(0, 20)}`);
+      return { key: { id: 'BOT_TEST_1' } };
+    },
+  };
+
+  await enqueueBotTaskWithResult(tenantId, async () => {
+    await enviarRespostaHumanizada({
+      sock: fakeSock as any,
+      remoteJid: '5571988880000@s.whatsapp.net',
+      msgKey: { id: 'MSG_IN_0' },
+      text: res0.replyText,
+      antiBanLevel: 'MODERATE',
+    });
+  });
+
+  assert.deepEqual(events.slice(0, 3), ['read', 'presence:composing', 'presence:paused']);
+  assert.ok(events[3]?.startsWith('send:'));
+});
+
+test('Performance: Map-indexed bulk upsert, async sync 202 + GET /api/sync/status, pagination, and slimmed payloads', async (t) => {
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const { createApiRouter } = await import('./routes.ts');
+  const { signAccessToken } = await import('./crypto.ts');
+  const { applyUpsertBatch } = await import('./syncWorker.ts');
+
+  const db = getDb();
+  const tenantId = newId('tnt');
+  const otherTenantId = newId('tnt');
+  const userId = newId('usr');
+  const otherUserId = newId('usr');
+  const serverId = newId('srv');
+  const planId = newId('pln');
+  const now = new Date().toISOString();
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((i) => i.id !== tenantId && i.id !== otherTenantId);
+    db.users = db.users.filter((i) => i.id !== userId && i.id !== otherUserId);
+    db.servers = db.servers.filter((i) => i.id !== serverId);
+    db.plans = db.plans.filter((i) => i.tenantId !== tenantId);
+    db.customers = db.customers.filter((i) => i.tenantId !== tenantId);
+    db.invoices = db.invoices.filter((i) => i.tenantId !== tenantId);
+    db.logs = db.logs.filter((i) => i.tenantId !== tenantId);
+  });
+
+  db.tenants.push(
+    {
+      id: tenantId,
+      name: 'Tenant Perf',
+      slug: `perf-${Date.now()}`,
+      planType: 'PRO',
+      maxServers: 5,
+      maxClients: 5000,
+      subscriptionStatus: 'ACTIVE',
+      expiresAt: '2027-01-01T00:00:00Z',
+      createdAt: now,
+    },
+    {
+      id: otherTenantId,
+      name: 'Tenant Outro',
+      slug: `perf-other-${Date.now()}`,
+      planType: 'PRO',
+      maxServers: 5,
+      maxClients: 500,
+      subscriptionStatus: 'ACTIVE',
+      expiresAt: '2027-01-01T00:00:00Z',
+      createdAt: now,
+    },
+  );
+  db.users.push(
+    {
+      id: userId,
+      tenantId,
+      name: 'Admin Perf',
+      email: 'perf@example.com',
+      passwordHash: 'hash',
+      role: 'TENANT_ADMIN',
+      createdAt: now,
+    },
+    {
+      id: otherUserId,
+      tenantId: otherTenantId,
+      name: 'Admin Outro',
+      email: 'other@example.com',
+      passwordHash: 'hash',
+      role: 'TENANT_ADMIN',
+      createdAt: now,
+    },
+  );
+
+  const srv = {
+    id: serverId,
+    tenantId,
+    name: 'Servidor Sandbox Perf',
+    type: 'XUI_ONE' as const,
+    url: 'https://panel.example.com',
+    integrationMode: 'REST_API' as const,
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 100,
+    status: 'ONLINE' as const,
+    lastSyncAt: now,
+    credentials: { usernameEnc: '', passwordEnc: '', apiKeyEnc: '', proxyEnc: '' },
+    createdAt: now,
+    updatedAt: now,
+  };
+  db.servers.push(srv);
+
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Plano 30D',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: 'P30',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Seed one manualName customer and one soft-deleted customer
+  db.customers.push(
+    {
+      id: newId('cus'),
+      tenantId,
+      serverId,
+      planId,
+      externalId: 'EXT-1',
+      name: 'Nome Manual Protegido',
+      manualName: true,
+      whatsapp: '5511999990001',
+      email: '',
+      username: 'user_manual',
+      passwordEnc: encryptSecret('1234'),
+      status: 'ACTIVE',
+      expiresAt: '2027-02-01T00:00:00Z',
+      notes: '',
+      deletedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: newId('cus'),
+      tenantId,
+      serverId,
+      planId,
+      externalId: 'EXT-DEL',
+      name: 'Deletado',
+      whatsapp: '',
+      email: '',
+      username: 'user_deleted',
+      passwordEnc: encryptSecret('1234'),
+      status: 'EXPIRED',
+      expiresAt: '2026-01-01T00:00:00Z',
+      notes: '',
+      deletedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    },
+  );
+
+  // 1. Bulk Upsert via Map indexing preserves manualName, skips deleted, updates & inserts batch
+  const batchRows = [
+    {
+      externalId: 'EXT-1',
+      name: 'Ignorado',
+      pendingReview: false,
+      username: 'user_manual',
+      password: '',
+      whatsapp: '5511999990001',
+      email: '',
+      expiresAt: '2027-03-01T00:00:00Z',
+      status: 'ACTIVE' as const,
+      planExternalId: 'P30',
+      notes: 'Nome da Observacao',
+      rawMetadata: {},
+    },
+    {
+      externalId: 'EXT-DEL',
+      name: 'Nao Ressuscitar',
+      pendingReview: false,
+      username: 'user_deleted',
+      password: '',
+      whatsapp: '',
+      email: '',
+      expiresAt: '2027-03-01T00:00:00Z',
+      status: 'ACTIVE' as const,
+      planExternalId: 'P30',
+      notes: '',
+      rawMetadata: {},
+    },
+    ...Array.from({ length: 12 }, (_, idx) => ({
+      externalId: `EXT-NEW-${idx + 1}`,
+      name: `Cliente ${idx + 1}`,
+      pendingReview: false,
+      username: `user_new_${idx + 1}`,
+      password: 'abc',
+      whatsapp: '',
+      email: '',
+      expiresAt: '2027-03-01T00:00:00Z',
+      status: 'ACTIVE' as const,
+      planExternalId: 'P30',
+      notes: idx === 0 ? 'Maria Oliveira' : '',
+      rawMetadata: {},
+    })),
+  ];
+
+  const stats = applyUpsertBatch(tenantId, srv, [], batchRows, now);
+  assert.equal(stats.updatedCustomers, 1);
+  assert.equal(stats.importedCustomers, 12);
+
+  const manualCus = db.customers.find((c) => c.tenantId === tenantId && c.externalId === 'EXT-1');
+  assert.equal(manualCus?.name, 'Nome Manual Protegido');
+  assert.equal(manualCus?.notes, 'Nome da Observacao');
+
+  const firstNewCus = db.customers.find((c) => c.tenantId === tenantId && c.externalId === 'EXT-NEW-1');
+  assert.equal(firstNewCus?.name, 'Maria Oliveira');
+
+  // Seed invoices with large qrCodeDataUrl & logs with large errorScreenshot
+  for (let i = 0; i < 6; i += 1) {
+    db.invoices.push({
+      id: newId('inv'),
+      tenantId,
+      customerId: manualCus!.id,
+      customerName: `Fatura ${i + 1}`,
+      serverId,
+      planId,
+      pixChargeId: null,
+      txid: `TXPERF${i + 1}`,
+      amountCents: 3500,
+      status: i % 2 === 0 ? 'PAID' : 'PENDING',
+      stage: 'MANUAL',
+      dueDate: now,
+      brCode: '00020101',
+      qrCodeDataUrl: 'data:image/png;base64,' + 'A'.repeat(2000),
+      paidAt: i % 2 === 0 ? now : null,
+      remoteRenewed: false,
+      remoteRenewMessage: null,
+      whatsappSent: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.logs.push({
+      id: newId('log'),
+      tenantId,
+      action: `ACTION_${i + 1}`,
+      engine: 'REST_API',
+      status: 'ERROR',
+      summary: `Resumo ${i + 1}`,
+      durationMs: 120,
+      sandbox: false,
+      errorScreenshot: 'data:image/svg+xml;base64,' + 'B'.repeat(2000),
+      metadata: {},
+      createdAt: now,
+    });
+  }
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createApiRouter());
+  const httpServer = http.createServer(app);
+  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+  const addr = httpServer.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const jwt = signAccessToken({ id: userId, tenantId, role: 'TENANT_ADMIN', email: 'perf@example.com' });
+  const otherJwt = signAccessToken({
+    id: otherUserId,
+    tenantId: otherTenantId,
+    role: 'TENANT_ADMIN',
+    email: 'other@example.com',
+  });
+
+  try {
+    // 2. POST /api/servers/:id/sync-async returns 202 + status: 'syncing'
+    const asyncRes = await fetch(`${baseUrl}/api/servers/${serverId}/sync-async`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    assert.equal(asyncRes.status, 202);
+    const asyncBody = (await asyncRes.json()) as { status: string; job: { jobId: string } };
+    assert.equal(asyncBody.status, 'syncing');
+    assert.ok(asyncBody.job.jobId);
+
+    // Wait briefly for sandbox sync job to finish
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // 3. GET /api/sync/status returns progress & enforces tenant isolation
+    const statusRes = await fetch(`${baseUrl}/api/sync/status?jobId=${encodeURIComponent(asyncBody.job.jobId)}`, {
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    assert.equal(statusRes.status, 200);
+    const statusBody = (await statusRes.json()) as {
+      status: string;
+      job: { status: string; progressPercent: number };
+    };
+    assert.equal(statusBody.status, 'completed');
+    assert.equal(statusBody.job.progressPercent, 100);
+
+    const forbiddenStatusRes = await fetch(
+      `${baseUrl}/api/sync/status?jobId=${encodeURIComponent(asyncBody.job.jobId)}`,
+      { headers: { Authorization: `Bearer ${otherJwt}` } },
+    );
+    assert.equal(forbiddenStatusRes.status, 404);
+
+    // 4. Paginated GET /api/customers
+    const cusPageRes = await fetch(`${baseUrl}/api/customers?page=2&limit=5`, {
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    assert.equal(cusPageRes.status, 200);
+    const cusPageBody = (await cusPageRes.json()) as {
+      items: unknown[];
+      total: number;
+      page: number;
+      totalPages: number;
+    };
+    assert.equal(cusPageBody.items.length, 5);
+    assert.equal(cusPageBody.total, 13);
+    assert.equal(cusPageBody.page, 2);
+    assert.equal(cusPageBody.totalPages, 3);
+
+    // 5. Slimmed & paginated GET /api/invoices (no qrCodeDataUrl in list)
+    const invRes = await fetch(`${baseUrl}/api/invoices?page=1&limit=4`, {
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    assert.equal(invRes.status, 200);
+    const invBody = (await invRes.json()) as {
+      items: Array<{ qrCodeDataUrl: string }>;
+      total: number;
+      paidTotalCents: number;
+      pendingTotalCents: number;
+    };
+    assert.equal(invBody.items.length, 4);
+    assert.equal(invBody.total, 6);
+    assert.equal(invBody.paidTotalCents, 10500);
+    assert.equal(invBody.pendingTotalCents, 10500);
+    assert.equal(invBody.items[0].qrCodeDataUrl, '');
+
+    // 6. Slimmed & paginated GET /api/logs (no errorScreenshot in list)
+    const logsRes = await fetch(`${baseUrl}/api/logs?page=1&limit=3`, {
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    assert.equal(logsRes.status, 200);
+    const logsBody = (await logsRes.json()) as {
+      items: Array<{ errorScreenshot: string | null }>;
+      total: number;
+      totalPages: number;
+    };
+    assert.equal(logsBody.items.length, 3);
+    assert.equal(logsBody.total, 6);
+    assert.equal(logsBody.totalPages, 2);
+    assert.equal(logsBody.items[0].errorScreenshot, null);
+  } finally {
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+  }
+});
+
+test('Invoice Canceled message includes clickable WhatsApp support link without duplicating 55 prefix', async () => {
+  const { buildSupportWhatsappVars, formatInvoiceCanceledMessage } = await import('./whatsapp.ts');
+  const { DEFAULT_INVOICE_CANCELED_TEMPLATE } = await import('./store.ts');
+
+  assert.ok(DEFAULT_INVOICE_CANCELED_TEMPLATE.includes('👉 {{link_suporte}}'));
+
+  const varsWithout55 = buildSupportWhatsappVars('(71) 99999-8888');
+  assert.equal(varsWithout55.whatsappSuporte, '5571999998888');
+  assert.equal(
+    varsWithout55.linkSuporte,
+    'https://wa.me/5571999998888?text=Ol%C3%A1!%20Minha%20fatura%20foi%20cancelada%20e%20gostaria%20de%20falar%20com%20o%20suporte.',
+  );
+
+  const varsWith55 = buildSupportWhatsappVars('+55 71 99999-8888');
+  assert.equal(varsWith55.whatsappSuporte, '5571999998888');
+  assert.equal(varsWith55.linkSuporte, varsWithout55.linkSuporte);
+
+  const msgDefault = formatInvoiceCanceledMessage({
+    customerName: 'Ana Paula',
+    planName: 'Mensal VIP',
+    amountCents: 3500,
+    dueDateIso: '2026-12-10T12:00:00Z',
+    supportWhatsapp: '5571999998888',
+  });
+  assert.ok(msgDefault.includes('*Ana Paula*'));
+  assert.ok(msgDefault.includes('R$ 35,00'));
+  assert.ok(
+    msgDefault.includes(
+      'https://wa.me/5571999998888?text=Ol%C3%A1!%20Minha%20fatura%20foi%20cancelada%20e%20gostaria%20de%20falar%20com%20o%20suporte.',
+    ),
+  );
+
+  const msgCustom = formatInvoiceCanceledMessage({
+    template: 'Oi {{nome}}, suporte: {{whatsapp_suporte}} -> {{link_suporte}}',
+    customerName: 'Ana',
+    planName: 'Mensal',
+    amountCents: 3500,
+    dueDateIso: '2026-12-10T12:00:00Z',
+    supportWhatsapp: '11988887777',
+  });
+  assert.ok(msgCustom.includes('suporte: 5511988887777'));
+  assert.ok(msgCustom.includes('https://wa.me/5511988887777?text=Ol%C3%A1!'));
+});
+
+
+
+
 
 
 

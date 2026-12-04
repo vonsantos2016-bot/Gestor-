@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -137,8 +137,14 @@ export function ServersPage({ onNotify }: ServersPageProps) {
     }
   }, [onNotify]);
 
+  const mountedRef = useRef(true);
+
   useEffect(() => {
+    mountedRef.current = true;
     loadServers();
+    return () => {
+      mountedRef.current = false;
+    };
   }, [loadServers]);
 
   const handleTestConnection = async (server: ServerItem) => {
@@ -169,9 +175,15 @@ export function ServersPage({ onNotify }: ServersPageProps) {
       let currentJob = startRes.job;
       setActiveSyncJob(currentJob);
 
-      while (currentJob.status === 'PENDING' || currentJob.status === 'RUNNING') {
-        await new Promise((resolve) => setTimeout(resolve, 700));
-        const poll = await api.getSyncJobStatus(currentJob.jobId);
+      while (
+        mountedRef.current &&
+        (currentJob.status === 'PENDING' || currentJob.status === 'RUNNING')
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, document.hidden ? 2500 : 1200));
+        if (!mountedRef.current) break;
+        if (typeof document !== 'undefined' && document.hidden) continue;
+        const poll = await api.getSyncStatus({ jobId: currentJob.jobId });
+        if (!mountedRef.current || !poll.job) break;
         currentJob = poll.job;
         setActiveSyncJob(currentJob);
         if (currentJob.status === 'COMPLETED' || currentJob.status === 'FAILED') {
@@ -190,15 +202,23 @@ export function ServersPage({ onNotify }: ServersPageProps) {
             },
           });
           onNotify(currentJob.status === 'COMPLETED' ? 'success' : 'error', currentJob.summary);
-          await loadServers();
+          if (poll.server) {
+            handleServerSynced(poll.server);
+          } else {
+            await loadServers();
+          }
           break;
         }
       }
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Falha ao sincronizar servidor.');
+      if (mountedRef.current) {
+        onNotify('error', err instanceof Error ? err.message : 'Falha ao sincronizar servidor.');
+      }
     } finally {
-      setActiveSyncJob(null);
-      setBusyId(null);
+      if (mountedRef.current) {
+        setActiveSyncJob(null);
+        setBusyId(null);
+      }
     }
   };
 

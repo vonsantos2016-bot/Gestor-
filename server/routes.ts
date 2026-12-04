@@ -97,7 +97,13 @@ import {
   persistStore,
   seedWorkspaceForSuperAdmin,
 } from './store.ts';
-import { createSyncJob, getSyncJob, runServerSyncJob, startAsyncServerSync } from './syncWorker.ts';
+import {
+  createSyncJob,
+  getLatestSyncJobForTenant,
+  getSyncJob,
+  runServerSyncJob,
+  startAsyncServerSync,
+} from './syncWorker.ts';
 import type {
   CampaignRecord,
   CampaignType,
@@ -1319,6 +1325,9 @@ export function createApiRouter(): express.Router {
       config: wpp,
       toWhatsapp: result.whatsappNormalized,
       text: result.replyText,
+      mediaType: result.mediaType,
+      mediaUrl: result.mediaUrl,
+      spintax: true,
     });
 
     logChatbotInteraction({
@@ -2340,7 +2349,41 @@ export function createApiRouter(): express.Router {
 
     clearStealthRpaCache(server.id);
     const { job, alreadyRunning } = startAsyncServerSync(tenantId, server, req.auth?.email);
-    res.status(alreadyRunning ? 200 : 202).json({ job, alreadyRunning });
+    res.status(alreadyRunning ? 200 : 202).json({ status: 'syncing', job, alreadyRunning });
+  });
+
+  // GET /api/sync/status (Lightweight async progress polling, strictly tenant-scoped)
+  router.get('/sync/status', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const jobId = String(req.query.jobId || '').trim();
+    const serverId = String(req.query.serverId || '').trim();
+    const job = jobId
+      ? getSyncJob(tenantId, jobId)
+      : getLatestSyncJobForTenant(tenantId, serverId || undefined);
+
+    if (!job) {
+      if (jobId) {
+        res.status(404).json({ error: 'Job de sincronização não encontrado.' });
+        return;
+      }
+      res.json({ status: 'idle', job: null, server: null });
+      return;
+    }
+
+    const db = getDb();
+    const server = db.servers.find((s) => s.id === job.serverId && s.tenantId === tenantId);
+    const status =
+      job.status === 'COMPLETED'
+        ? 'completed'
+        : job.status === 'FAILED'
+          ? 'failed'
+          : 'syncing';
+
+    res.json({
+      status,
+      job,
+      server: server ? sanitizeServer(server) : null,
+    });
   });
 
   // GET /api/servers/sync-jobs/:jobId
@@ -2514,15 +2557,21 @@ export function createApiRouter(): express.Router {
     const search = String(req.query.search || '').trim().toLowerCase();
     const statusFilter = String(req.query.status || 'ALL').toUpperCase();
     const pendingReviewOnly = String(req.query.pendingReview || '').toLowerCase() === 'true';
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+    const rawPage = Number.parseInt(String(req.query.page || '1'), 10);
+    const rawLimit = Number.parseInt(String(req.query.limit || '50'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
+
     const db = getDb();
     const validServerIds = new Set(db.servers.filter((s) => s.tenantId === tenantId).map((s) => s.id));
 
-    let list = db.customers
-      .filter((c) => c.tenantId === tenantId && validServerIds.has(c.serverId) && isCustomerNotDeleted(c))
-      .map(sanitizeCustomer);
+    // Filter raw records first to avoid decrypting passwords on excluded or off-page rows
+    let filtered = db.customers.filter(
+      (c) => c.tenantId === tenantId && validServerIds.has(c.serverId) && isCustomerNotDeleted(c),
+    );
 
     if (search) {
-      list = list.filter(
+      filtered = filtered.filter(
         (c) =>
           c.name.toLowerCase().includes(search) ||
           c.username.toLowerCase().includes(search) ||
@@ -2533,12 +2582,35 @@ export function createApiRouter(): express.Router {
     }
 
     if (pendingReviewOnly) {
-      list = list.filter((c) => c.pendingReview);
+      filtered = filtered.filter((c) => Boolean(c.pendingReview));
     } else if (statusFilter !== 'ALL') {
-      list = list.filter((c) => c.status === statusFilter);
+      filtered = filtered.filter((c) => computeEffectiveCustomerStatus(c) === statusFilter);
     }
 
-    res.json({ items: list });
+    const total = filtered.length;
+    if (!hasPagination) {
+      res.json({
+        items: filtered.map(sanitizeCustomer),
+        total,
+        page: 1,
+        limit: total || 1,
+        totalPages: 1,
+      });
+      return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Number.isFinite(rawPage) ? Math.min(totalPages, Math.max(1, rawPage)) : 1;
+    const startIdx = (page - 1) * limit;
+    const pageItems = filtered.slice(startIdx, startIdx + limit).map(sanitizeCustomer);
+
+    res.json({
+      items: pageItems,
+      total,
+      page,
+      limit,
+      totalPages,
+    });
   });
 
   // POST /api/customers
@@ -4389,19 +4461,44 @@ export function createApiRouter(): express.Router {
   router.get('/invoices', (req: AuthenticatedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const statusFilter = String(req.query.status || 'ALL').toUpperCase();
+    const rawPage = Number.parseInt(String(req.query.page || '1'), 10);
+    const rawLimit = Number.parseInt(String(req.query.limit || (req.query.page ? '50' : '200')), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
+
     const db = getDb();
     const planMap = new Map(db.plans.filter((p) => p.tenantId === tenantId).map((p) => [p.id, p.name]));
 
-    let items = db.invoices.filter((inv) => inv.tenantId === tenantId);
-    if (statusFilter !== 'ALL') {
-      items = items.filter((inv) => inv.status === statusFilter);
+    const tenantInvoices = db.invoices.filter((inv) => inv.tenantId === tenantId);
+    let paidTotalCents = 0;
+    let pendingTotalCents = 0;
+    for (const inv of tenantInvoices) {
+      if (inv.status === 'PAID') paidTotalCents += inv.amountCents;
+      else if (inv.status === 'PENDING') pendingTotalCents += inv.amountCents;
     }
 
+    const filtered =
+      statusFilter !== 'ALL'
+        ? tenantInvoices.filter((inv) => inv.status === statusFilter)
+        : tenantInvoices;
+
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Number.isFinite(rawPage) ? Math.min(totalPages, Math.max(1, rawPage)) : 1;
+    const startIdx = (page - 1) * limit;
+
     res.json({
-      items: items.slice(0, 200).map((inv) => ({
+      items: filtered.slice(startIdx, startIdx + limit).map((inv) => ({
         ...inv,
+        qrCodeDataUrl: '',
         planName: planMap.get(inv.planId) || 'Mensal',
       })),
+      total,
+      page,
+      limit,
+      totalPages,
+      paidTotalCents,
+      pendingTotalCents,
+      totalCount: tenantInvoices.length,
     });
   });
 
@@ -4455,12 +4552,18 @@ export function createApiRouter(): express.Router {
         whatsappReason = 'Cliente sem número de WhatsApp válido cadastrado.';
       } else if (isBaileysConnected(tenantId)) {
         const wpp = ensureTenantWhatsappConfig(tenantId);
+        const supportInfo = resolvePlatformSupportPublicInfo(db);
+        const supportWhatsappSource =
+          (wpp.humanAgentWhatsapp || '').trim() ||
+          (db.platformSupport?.supportWhatsapp || '').trim() ||
+          supportInfo.whatsappDigits;
         const messageText = formatInvoiceCanceledMessage({
           template: wpp.invoiceCanceledTemplate,
           customerName: inv.customerName || customer?.name || 'Cliente',
           planName: plan?.name || 'Mensal',
           amountCents: inv.amountCents,
           dueDateIso: inv.dueDate,
+          supportWhatsapp: supportWhatsappSource,
         });
         const delivery = await sendBaileysText(
           tenantId,
@@ -5698,8 +5801,11 @@ export function createApiRouter(): express.Router {
     const statusFilter = String(req.query.status || 'ALL').toUpperCase();
     const engineFilter = String(req.query.engine || 'ALL').toUpperCase();
     const search = String(req.query.search || '').trim().toLowerCase();
-    const db = getDb();
+    const rawPage = Number.parseInt(String(req.query.page || '1'), 10);
+    const rawLimit = Number.parseInt(String(req.query.limit || (req.query.page ? '50' : '150')), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(150, Math.max(1, rawLimit)) : 50;
 
+    const db = getDb();
     let items = db.logs.filter((l) => l.tenantId === tenantId);
 
     if (statusFilter !== 'ALL') {
@@ -5717,7 +5823,21 @@ export function createApiRouter(): express.Router {
       );
     }
 
-    res.json({ items: items.slice(0, 150) });
+    const total = items.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Number.isFinite(rawPage) ? Math.min(totalPages, Math.max(1, rawPage)) : 1;
+    const startIdx = (page - 1) * limit;
+
+    res.json({
+      items: items.slice(startIdx, startIdx + limit).map((l) => ({
+        ...l,
+        errorScreenshot: null,
+      })),
+      total,
+      page,
+      limit,
+      totalPages,
+    });
   });
 
   // GET /api/logs/:id

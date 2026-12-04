@@ -146,6 +146,7 @@ let pgPool: Pool | null = null;
 let supabaseClient: SupabaseClient | null = null;
 let pgSyncInFlight = false;
 let pgSyncQueued = false;
+let pgFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 const BAK_STORE_PATH = path.join(DATA_DIR, 'store.json.bak');
 const TMP_PERSISTENT_BACKUP_PATH = path.resolve('/tmp', 'painelsync_store_backup.json');
@@ -235,7 +236,7 @@ function writeLocalStoreFile(): void {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    const jsonStr = JSON.stringify(state, null, 2);
+    const jsonStr = JSON.stringify(state);
     const hasData =
       (state.tenants?.length || 0) > 0 ||
       (state.servers?.length || 0) > 0 ||
@@ -445,10 +446,22 @@ export async function initStore(): Promise<{ mode: 'postgres' | 'supabase' | 'js
   return { mode: 'json' };
 }
 
+function schedulePostgresFlush(): void {
+  if (!pgPool && !supabaseClient) return;
+  if (pgFlushTimer) return;
+  pgFlushTimer = setTimeout(() => {
+    pgFlushTimer = null;
+    void flushToPostgres();
+  }, 200);
+  if (typeof pgFlushTimer.unref === 'function') {
+    pgFlushTimer.unref();
+  }
+}
+
 export function persistStore(): void {
   writeLocalStoreFile();
   if (pgPool || supabaseClient) {
-    void flushToPostgres();
+    schedulePostgresFlush();
   }
 }
 
@@ -528,7 +541,8 @@ export const DEFAULT_RENEWAL_RECEIPT_TEMPLATE =
 
 export const DEFAULT_INVOICE_CANCELED_TEMPLATE = `⚠️ Olá *{{nome}}*, informamos que sua fatura no valor de *{{valor}}* (vencimento {{vencimento}}) foi *cancelada*.
 
-Por favor, entre em contato conosco caso tenha alguma dúvida ou precise de uma nova cobrança.`;
+Por favor, entre em contato conosco caso tenha alguma dúvida ou precise de uma nova cobrança:
+👉 {{link_suporte}}`;
 
 export const DEFAULT_HUMAN_AGENT_TEMPLATE = `👤 *Atendimento Humano*
 
@@ -776,7 +790,12 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
     if (existing.renewalReceiptTemplate === undefined) {
       existing.renewalReceiptTemplate = DEFAULT_RENEWAL_RECEIPT_TEMPLATE;
     }
-    if (existing.invoiceCanceledTemplate === undefined) {
+    const legacyCanceledDefault =
+      '⚠️ Olá *{{nome}}*, informamos que sua fatura no valor de *{{valor}}* (vencimento {{vencimento}}) foi *cancelada*.\n\nPor favor, entre em contato conosco caso tenha alguma dúvida ou precise de uma nova cobrança.';
+    if (
+      existing.invoiceCanceledTemplate === undefined ||
+      existing.invoiceCanceledTemplate.trim() === legacyCanceledDefault
+    ) {
       existing.invoiceCanceledTemplate = DEFAULT_INVOICE_CANCELED_TEMPLATE;
     }
     if (existing.humanAgentWhatsapp === undefined) {

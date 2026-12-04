@@ -156,7 +156,10 @@ export interface SyncJobProgress {
   serverName: string;
   status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED';
   batchesProcessed: number;
+  totalPages?: number;
   customersProcessed: number;
+  totalCustomers?: number;
+  progressPercent?: number;
   importedPlans: number;
   importedCustomers: number;
   updatedCustomers: number;

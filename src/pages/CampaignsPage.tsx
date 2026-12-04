@@ -114,14 +114,24 @@ export function CampaignsPage({ onNotify }: CampaignsPageProps) {
     void loadCampaigns();
   }, [loadCampaigns]);
 
-  // Real-time refresh every 10s while any campaign is running
+  // Real-time refresh every 15s while any campaign is running (paused when tab is hidden)
   useEffect(() => {
     const hasRunning = campaigns.some((c) => c.status === 'rodando');
     if (!hasRunning) return;
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void loadCampaigns(true);
-    }, 10000);
-    return () => clearInterval(timer);
+    }, 15000);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void loadCampaigns(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [campaigns, loadCampaigns]);
 
   const handleTipoChange = (nextTipo: CampaignType) => {

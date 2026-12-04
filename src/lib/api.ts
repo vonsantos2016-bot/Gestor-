@@ -209,7 +209,7 @@ export const api = {
   syncServer: (id: string) =>
     request<import('../types').ServerSyncResult>(`/api/servers/${id}/sync`, { method: 'POST' }),
   syncServerAsync: (id: string) =>
-    request<{ job: import('../types').SyncJobProgress; alreadyRunning: boolean }>(
+    request<{ status?: string; job: import('../types').SyncJobProgress; alreadyRunning: boolean }>(
       `/api/servers/${id}/sync-async`,
       { method: 'POST' },
     ),
@@ -217,6 +217,17 @@ export const api = {
     request<{ job: import('../types').SyncJobProgress; server: ServerItem | null }>(
       `/api/servers/sync-jobs/${jobId}`,
     ),
+  getSyncStatus: (params?: { jobId?: string; serverId?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.jobId) qs.set('jobId', params.jobId);
+    if (params?.serverId) qs.set('serverId', params.serverId);
+    const query = qs.toString();
+    return request<{
+      status: 'idle' | 'syncing' | 'completed' | 'failed';
+      job: import('../types').SyncJobProgress | null;
+      server: ServerItem | null;
+    }>(`/api/sync/status${query ? `?${query}` : ''}`);
+  },
   quickTestServer: (id: string) =>
     request<{
       username: string;
@@ -228,13 +239,27 @@ export const api = {
     }>(`/api/servers/${id}/quick-test`, { method: 'POST' }),
 
   // Customers
-  getCustomers: (params?: { search?: string; status?: string; pendingReview?: boolean }) => {
+  getCustomers: (params?: {
+    search?: string;
+    status?: string;
+    pendingReview?: boolean;
+    page?: number;
+    limit?: number;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set('search', params.search);
     if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
     if (params?.pendingReview) qs.set('pendingReview', 'true');
+    if (params?.page !== undefined) qs.set('page', String(params.page));
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
     const query = qs.toString();
-    return request<{ items: CustomerItem[] }>(`/api/customers${query ? `?${query}` : ''}`);
+    return request<{
+      items: CustomerItem[];
+      total?: number;
+      page?: number;
+      limit?: number;
+      totalPages?: number;
+    }>(`/api/customers${query ? `?${query}` : ''}`);
   },
   createCustomer: (payload: {
     name: string;
@@ -495,10 +520,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ resumeBot }),
     }),
-  getInvoices: (status = 'ALL') =>
-    request<{ items: InvoiceItem[] }>(
-      `/api/invoices${status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : ''}`,
-    ),
+  getInvoices: (status = 'ALL', params?: { page?: number; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (status && status !== 'ALL') qs.set('status', status);
+    if (params?.page !== undefined) qs.set('page', String(params.page));
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    const query = qs.toString();
+    return request<{
+      items: InvoiceItem[];
+      total?: number;
+      page?: number;
+      limit?: number;
+      totalPages?: number;
+      paidTotalCents?: number;
+      pendingTotalCents?: number;
+      totalCount?: number;
+    }>(`/api/invoices${query ? `?${query}` : ''}`);
+  },
   cancelInvoice: (id: string, sendWhatsapp = true) =>
     request<{ invoice: InvoiceItem; whatsappSent: boolean; whatsappReason: string }>(
       `/api/invoices/${encodeURIComponent(id)}/cancel`,
@@ -652,13 +690,27 @@ export const api = {
     request<{ deleted: boolean }>(`/api/store/orders/${id}`, { method: 'DELETE' }),
 
   // Logs
-  getLogs: (params?: { status?: string; engine?: string; search?: string }) => {
+  getLogs: (params?: {
+    status?: string;
+    engine?: string;
+    search?: string;
+    page?: number;
+    limit?: number;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
     if (params?.engine && params.engine !== 'ALL') qs.set('engine', params.engine);
     if (params?.search) qs.set('search', params.search);
+    if (params?.page !== undefined) qs.set('page', String(params.page));
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
     const query = qs.toString();
-    return request<{ items: IntegrationLog[] }>(`/api/logs${query ? `?${query}` : ''}`);
+    return request<{
+      items: IntegrationLog[];
+      total?: number;
+      page?: number;
+      limit?: number;
+      totalPages?: number;
+    }>(`/api/logs${query ? `?${query}` : ''}`);
   },
   getLogDetail: (id: string) => request<{ item: IntegrationLog }>(`/api/logs/${id}`),
 

@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import { getByDotPath } from '../adapters/PanelAdapter.ts';
 import { decryptSecret } from '../crypto.ts';
+import { buildGatewayWebhookUrl, ensureFreshGatewayAccessToken } from '../gatewayOAuth.ts';
 import { buildPixBrCode, generatePixQrDataUrl, generateTxId } from '../pix.ts';
 import { validatePublicHttpsUrl } from '../ssrf.ts';
-import { getDb } from '../store.ts';
 import type { GatewayConfig, PixProvider } from '../types.ts';
 
 export interface GatewayChargeContext {
@@ -178,39 +178,60 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
       return generateSandboxCharge(ctx);
     }
 
-    const oauthToken =
-      ctx.gateway.oauthConnected && ctx.gateway.oauthAccessTokenEnc
-        ? decryptSecret(ctx.gateway.oauthAccessTokenEnc)
-        : '';
-    const accessToken = oauthToken || decryptSecret(ctx.gateway.apiKeyEnc);
+    let accessToken = await ensureFreshGatewayAccessToken(ctx.gateway);
     if (!accessToken) {
       throw new Error('Access Token ou Conta Conectada do Mercado Pago não configurada para produção.');
     }
 
     const txid = generateTxId(ctx.txidPrefix || 'MP');
-    const resp = await fetch('https://api.mercadopago.com/v1/payments', {
-      method: 'POST',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(8000),
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-        'X-Idempotency-Key': txid,
-      },
-      body: JSON.stringify({
-        transaction_amount: Number((ctx.amountCents / 100).toFixed(2)),
-        description: ctx.description,
-        payment_method_id: 'pix',
-        external_reference: txid,
-        notification_url: ctx.webhookUrl || undefined,
-        payer: {
-          email: ctx.customerEmail || 'pagamentos@painelsync.br',
-          first_name: ctx.customerName || 'Cliente',
-        },
-      }),
-    });
+    let candidateOrigin: string | undefined;
+    if (ctx.webhookUrl) {
+      try {
+        candidateOrigin = new URL(ctx.webhookUrl).origin;
+      } catch {
+        candidateOrigin = undefined;
+      }
+    }
+    const notificationUrl =
+      ctx.webhookUrl &&
+      ctx.webhookUrl.startsWith('https://') &&
+      !ctx.webhookUrl.includes('localhost') &&
+      !ctx.webhookUrl.includes('127.0.0.1')
+        ? ctx.webhookUrl
+        : buildGatewayWebhookUrl('MERCADO_PAGO', ctx.gateway.tenantId, candidateOrigin);
 
-    const json = await resp.json().catch(() => null);
+    const callMpPayments = async (token: string) => {
+      const resp = await fetch('https://api.mercadopago.com/v1/payments', {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': txid,
+        },
+        body: JSON.stringify({
+          transaction_amount: Number((ctx.amountCents / 100).toFixed(2)),
+          description: ctx.description,
+          payment_method_id: 'pix',
+          external_reference: txid,
+          notification_url: notificationUrl,
+          payer: {
+            email: ctx.customerEmail || 'pagamentos@painelsync.br',
+            first_name: ctx.customerName || 'Cliente',
+          },
+        }),
+      });
+      const json = await resp.json().catch(() => null);
+      return { resp, json };
+    };
+
+    let { resp, json } = await callMpPayments(accessToken);
+    if (resp.status === 401 && ctx.gateway.oauthConnected && ctx.gateway.oauthRefreshTokenEnc) {
+      accessToken = await ensureFreshGatewayAccessToken(ctx.gateway, true);
+      ({ resp, json } = await callMpPayments(accessToken));
+    }
+
     if (!resp.ok) {
       const apiMsg =
         (json && typeof json === 'object' && String((json as Record<string, unknown>).message || '')) ||
@@ -633,63 +654,82 @@ class PagbankStrategy implements PaymentGatewayStrategy {
       return generateSandboxCharge(ctx);
     }
 
-    const db = getDb();
-    const conn = db.pagbankConnections?.find(
-      (c) => c.tenantId === ctx.gateway.tenantId && c.isConnected,
-    );
-    const accessToken = conn && conn.accessTokenEnc
-      ? decryptSecret(conn.accessTokenEnc)
-      : decryptSecret(ctx.gateway.apiKeyEnc);
-
+    let accessToken = await ensureFreshGatewayAccessToken(ctx.gateway);
     if (!accessToken) {
       throw new Error('Access Token ou Conta Conectada do PagBank não configurada.');
     }
 
     const txid = generateTxId(ctx.txidPrefix || 'PBK');
-    const resp = await fetch('https://api.pagseguro.com/orders', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        reference_id: txid,
-        customer: {
-          name: ctx.customerName || 'Cliente',
-          email: ctx.customerEmail || 'pagamentos@painelsync.br',
-        },
-        items: [
-          {
-            name: ctx.description || 'Renovação IPTV',
-            quantity: 1,
-            unit_amount: ctx.amountCents,
-          },
-        ],
-        qr_codes: [
-          {
-            amount: {
-              value: ctx.amountCents,
-            },
-            expiration_date: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-          },
-        ],
-        notification_urls: [
-          ctx.webhookUrl || `https://ais-dev-rzbucepudwbhxxv6wcdwcz-718843956739.us-west2.run.app/api/gateway/pagbank/webhook?tenant_id=${ctx.gateway.tenantId}&txid=${txid}`,
-        ],
-      }),
-    });
+    let candidateOrigin: string | undefined;
+    if (ctx.webhookUrl) {
+      try {
+        candidateOrigin = new URL(ctx.webhookUrl).origin;
+      } catch {
+        candidateOrigin = undefined;
+      }
+    }
+    const notificationUrl =
+      ctx.webhookUrl &&
+      ctx.webhookUrl.startsWith('https://') &&
+      !ctx.webhookUrl.includes('localhost') &&
+      !ctx.webhookUrl.includes('127.0.0.1')
+        ? ctx.webhookUrl
+        : buildGatewayWebhookUrl('PAGBANK', ctx.gateway.tenantId, candidateOrigin, txid);
 
-    const json = await resp.json().catch(() => null);
+    const callPagbankOrders = async (token: string) => {
+      const resp = await fetch('https://api.pagseguro.com/orders', {
+        method: 'POST',
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          reference_id: txid,
+          customer: {
+            name: ctx.customerName || 'Cliente',
+            email: ctx.customerEmail || 'pagamentos@painelsync.br',
+          },
+          items: [
+            {
+              name: ctx.description || 'Renovação IPTV',
+              quantity: 1,
+              unit_amount: ctx.amountCents,
+            },
+          ],
+          qr_codes: [
+            {
+              amount: {
+                value: ctx.amountCents,
+              },
+              expiration_date: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+            },
+          ],
+          notification_urls: [notificationUrl],
+        }),
+      });
+      const json = await resp.json().catch(() => null);
+      return { resp, json };
+    };
+
+    let { resp, json } = await callPagbankOrders(accessToken);
+    if (resp.status === 401 && (ctx.gateway.oauthConnected || ctx.gateway.oauthRefreshTokenEnc)) {
+      accessToken = await ensureFreshGatewayAccessToken(ctx.gateway, true);
+      ({ resp, json } = await callPagbankOrders(accessToken));
+    }
+
     if (!resp.ok) {
       const apiMsg = (json && typeof json === 'object' && String((json as Record<string, unknown>).message || '')) || `HTTP ${resp.status}`;
       throw new Error(`PagBank recusou a cobrança: ${apiMsg}`);
     }
 
-    const qrCodes = Array.isArray((json as any)?.qr_codes) ? (json as any).qr_codes : [];
+    const qrCodes = Array.isArray((json as Record<string, unknown>)?.qr_codes)
+      ? ((json as Record<string, unknown>).qr_codes as Array<Record<string, unknown>>)
+      : [];
     const qrCodeObj = qrCodes[0] || {};
-    const brCode = qrCodeObj.text || qrCodeObj.qr_code || '';
+    const brCode = String(qrCodeObj.text || qrCodeObj.qr_code || '');
     if (!brCode) {
-      const fallback = generateSandboxCharge(ctx);
+      const fallback = await generateSandboxCharge(ctx);
       return {
         ...fallback,
         liveApiCalled: true,

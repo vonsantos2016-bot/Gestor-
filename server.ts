@@ -14,6 +14,7 @@ import { createApiRouter } from './server/routes.ts';
 import { runBillingCollectionSequence } from './server/billingEngine.ts';
 import { restoreBaileysSessions } from './server/baileysManager.ts';
 import { startCampaignWorker } from './server/campaignWorker.ts';
+import { refreshExpiringGatewayTokens } from './server/gatewayOAuth.ts';
 import { initStore } from './server/store.ts';
 
 process.on('uncaughtException', (err) => {
@@ -109,6 +110,10 @@ async function startServer() {
     console.log(`PainelSync server listening on http://0.0.0.0:${PORT}`);
     void restoreBaileysSessions();
     startCampaignWorker();
+    void refreshExpiringGatewayTokens();
+    setInterval(() => {
+      void refreshExpiringGatewayTokens();
+    }, 6 * 60 * 60 * 1000);
   });
 }
 

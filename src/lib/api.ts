@@ -402,6 +402,10 @@ export const api = {
     request<{ charge: PixCharge; gatewayLabel: string }>(`/api/gateways/${id}/test-pix`, {
       method: 'POST',
     }),
+  getMercadoPagoOAuthUrl: () =>
+    request<{ url: string; redirectUri: string; state: string }>('/api/gateway/mercadopago/connect'),
+  getPagBankOAuthUrl: () =>
+    request<{ url: string; redirectUri: string; state: string }>('/api/gateway/pagbank/connect'),
   disconnectMercadoPagoOAuth: () =>
     request<{ ok: boolean }>('/api/gateway/mercadopago/disconnect', { method: 'POST' }),
   disconnectPagBankOAuth: () =>

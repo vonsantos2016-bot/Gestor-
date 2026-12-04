@@ -22,6 +22,14 @@ import {
   getPaymentGatewayStrategy,
   normalizeCpfCnpj,
 } from './strategies/PaymentGatewayStrategy.ts';
+import {
+  buildMercadoPagoAuthorizeUrl,
+  buildPagBankAuthorizeUrl,
+  consumeOAuthState,
+  createOAuthState,
+  ensureFreshGatewayAccessToken,
+  resolveRequestOrigin,
+} from './gatewayOAuth.ts';
 import { probeServerUrl, validatePublicHttpsUrl } from './ssrf.ts';
 import {
   clearStealthRpaCache,
@@ -312,6 +320,7 @@ const VALID_PROVIDERS = new Set<PixProvider>([
   'ASAAS',
   'EFI_GERENCIANET',
   'PAGSEGURO',
+  'PAGBANK',
   'OPENPIX',
   'STRIPE_PIX',
   'PUSHINPAY',
@@ -659,21 +668,84 @@ export function createApiRouter(): express.Router {
       bodyObj.payment && typeof bodyObj.payment === 'object'
         ? (bodyObj.payment as Record<string, unknown>)
         : null;
-    const txid = String(
-      bodyObj.txid ||
+    const dataSub =
+      bodyObj.data && typeof bodyObj.data === 'object'
+        ? (bodyObj.data as Record<string, unknown>)
+        : null;
+    const chargesArr = Array.isArray(bodyObj.charges)
+      ? (bodyObj.charges as Array<Record<string, unknown>>)
+      : [];
+    const firstCharge = chargesArr[0] || null;
+
+    let txid = String(
+      req.query.txid ||
+        bodyObj.txid ||
         bodyObj.correlationID ||
         paymentSub?.externalReference ||
         bodyObj.external_reference ||
+        bodyObj.reference_id ||
+        firstCharge?.reference_id ||
+        dataSub?.id ||
+        req.query['data.id'] ||
+        req.query.id ||
         bodyObj.id ||
         '',
     ).trim();
+
+    let statusRaw = String(
+      firstCharge?.status ||
+        bodyObj.status ||
+        paymentSub?.status ||
+        '',
+    )
+      .trim()
+      .toUpperCase();
+
+    // Mercado Pago v2 / IPN notifications send { type: 'payment', data: { id } } without status
+    if (gatewayParam === 'MERCADO_PAGO' && !statusRaw) {
+      const mpPaymentId = String(
+        dataSub?.id || req.query['data.id'] || req.query.id || '',
+      ).trim();
+      if (mpPaymentId && gatewayConfig && !gatewayConfig.sandbox) {
+        try {
+          const mpToken = await ensureFreshGatewayAccessToken(gatewayConfig);
+          if (mpToken) {
+            const mpResp = await fetch(
+              `https://api.mercadopago.com/v1/payments/${encodeURIComponent(mpPaymentId)}`,
+              {
+                signal: AbortSignal.timeout(8000),
+                headers: { Authorization: `Bearer ${mpToken}` },
+              },
+            );
+            const mpJson = (await mpResp.json().catch(() => null)) as Record<string, unknown> | null;
+            if (mpResp.ok && mpJson) {
+              statusRaw = String(mpJson.status || '').trim().toUpperCase();
+              const extRef = String(mpJson.external_reference || '').trim();
+              const mpIdStr = String(mpJson.id || mpPaymentId).trim();
+              const matchedById = db.pixCharges.find(
+                (c) =>
+                  c.tenantId === tenantId &&
+                  c.provider === 'MERCADO_PAGO' &&
+                  (c.txid === mpIdStr || c.txid === extRef),
+              );
+              txid = matchedById?.txid || mpIdStr || extRef || txid;
+            }
+          }
+        } catch (err) {
+          console.warn('[Webhook][MercadoPago] Falha ao consultar pagamento na API MP:', err);
+        }
+      }
+    }
+
+    if (!statusRaw) {
+      statusRaw = 'PAID';
+    }
 
     if (!txid) {
       res.status(400).json({ error: 'Identificador da cobrança (txid) obrigatório.' });
       return;
     }
 
-    const statusRaw = String(bodyObj.status || paymentSub?.status || 'PAID').toUpperCase();
     const customerId = bodyObj.customerId ? String(bodyObj.customerId) : undefined;
 
     const result = await reconcilePaidPixAndRenew({
@@ -714,6 +786,34 @@ export function createApiRouter(): express.Router {
     const tenantId = String(req.params.tenantId || '').trim();
     const gatewayParam = String(req.params.provider || '').toUpperCase() as PixProvider;
     void handlePaymentWebhook(req, res, gatewayParam, tenantId);
+  });
+
+  // Public gateway webhook aliases (/api/webhook/mercadopago, /api/webhook/pagbank, /api/gateway/pagbank/webhook)
+  router.all('/webhook/mercadopago', (req, res) => {
+    const tenantId = String(req.query.tenant_id || req.body?.tenant_id || '').trim();
+    if (!tenantId) {
+      res.status(400).json({ error: 'Parâmetro tenant_id obrigatório no webhook Mercado Pago.' });
+      return;
+    }
+    void handlePaymentWebhook(req, res, 'MERCADO_PAGO', tenantId);
+  });
+
+  router.all('/webhook/pagbank', (req, res) => {
+    const tenantId = String(req.query.tenant_id || req.body?.tenant_id || '').trim();
+    if (!tenantId) {
+      res.status(400).json({ error: 'Parâmetro tenant_id obrigatório no webhook PagBank.' });
+      return;
+    }
+    void handlePaymentWebhook(req, res, 'PAGBANK', tenantId);
+  });
+
+  router.all('/gateway/pagbank/webhook', (req, res) => {
+    const tenantId = String(req.query.tenant_id || req.body?.tenant_id || '').trim();
+    if (!tenantId) {
+      res.status(400).json({ error: 'Parâmetro tenant_id obrigatório no webhook PagBank.' });
+      return;
+    }
+    void handlePaymentWebhook(req, res, 'PAGBANK', tenantId);
   });
 
   // POST /api/cron/regua-cobranca (Supports x-cron-secret OR authenticated tenant JWT)
@@ -956,6 +1056,256 @@ export function createApiRouter(): express.Router {
       delivered: delivery.delivered,
       replyText: result.replyText,
     });
+  });
+
+  // =========================================================================
+  // PUBLIC OAUTH CALLBACKS (MERCADO PAGO & PAGBANK - NO BEARER AUTH)
+  // =========================================================================
+
+  const handleMercadoPagoOAuthCallback = async (req: Request, res: Response) => {
+    const oauthErr = String(req.query.error || '').trim();
+    if (oauthErr) {
+      res.redirect(`/gateways?mp_error=${encodeURIComponent(oauthErr)}`);
+      return;
+    }
+
+    const code = String(req.query.code || '').trim();
+    const state = String(req.query.state || '').trim();
+    const stateEntry = consumeOAuthState(state, 'MERCADO_PAGO');
+
+    if (!stateEntry || !code) {
+      res.redirect('/gateways?mp_error=state_expired');
+      return;
+    }
+
+    const tenantId = stateEntry.tenantId;
+    const redirectUri = stateEntry.redirectUri;
+    const db = getDb();
+    const creds = resolvePlatformCredentials(db);
+
+    try {
+      const tokenResp = await fetch('https://api.mercadopago.com/oauth/token', {
+        method: 'POST',
+        signal: AbortSignal.timeout(10000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          grant_type: 'authorization_code',
+          client_id: creds.mpClientId,
+          client_secret: creds.mpClientSecret,
+          code,
+          redirect_uri: redirectUri,
+        }),
+      });
+
+      const tokenJson = (await tokenResp.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!tokenResp.ok || !tokenJson?.access_token) {
+        throw new Error(
+          String(tokenJson?.message || tokenJson?.error_description || 'Falha ao trocar código OAuth no Mercado Pago.'),
+        );
+      }
+
+      const accessToken = String(tokenJson.access_token);
+      const refreshToken = String(tokenJson.refresh_token || tokenJson.refreshToken || '');
+      const expiresIn = Number(tokenJson.expires_in || 183 * 24 * 60 * 60);
+      const expiresAtIso = new Date(Date.now() + expiresIn * 1000).toISOString();
+      const mpUserId = String(tokenJson.user_id || '');
+
+      let nickname = 'Conta Conectada MP';
+      try {
+        const userResp = await fetch('https://api.mercadopago.com/users/me', {
+          signal: AbortSignal.timeout(5000),
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const userJson = (await userResp.json().catch(() => null)) as Record<string, unknown> | null;
+        if (userJson?.nickname || userJson?.first_name) {
+          nickname = String(userJson.nickname || userJson.first_name);
+        }
+      } catch {
+        // ignore optional profile lookup failure
+      }
+
+      const latestDb = getDb();
+      let gateway = latestDb.gateways.find(
+        (g) => g.tenantId === tenantId && g.provider === 'MERCADO_PAGO',
+      );
+      const now = new Date().toISOString();
+
+      if (gateway) {
+        gateway.active = true;
+        gateway.sandbox = false;
+        gateway.oauthConnected = true;
+        gateway.oauthAccessTokenEnc = encryptSecret(accessToken);
+        gateway.oauthRefreshTokenEnc = refreshToken ? encryptSecret(refreshToken) : '';
+        gateway.oauthTokenExpiresAt = expiresAtIso;
+        gateway.oauthUserNickname = nickname;
+        gateway.oauthUserId = mpUserId;
+        gateway.updatedAt = now;
+      } else {
+        gateway = {
+          id: newId('gtw'),
+          tenantId,
+          provider: 'MERCADO_PAGO',
+          label: 'Mercado Pago (OAuth)',
+          sandbox: false,
+          active: true,
+          apiKeyEnc: '',
+          clientIdEnc: '',
+          clientSecretEnc: '',
+          webhookSecretEnc: '',
+          oauthConnected: true,
+          oauthAccessTokenEnc: encryptSecret(accessToken),
+          oauthRefreshTokenEnc: refreshToken ? encryptSecret(refreshToken) : '',
+          oauthTokenExpiresAt: expiresAtIso,
+          oauthUserNickname: nickname,
+          oauthUserId: mpUserId,
+          createdAt: now,
+          updatedAt: now,
+        };
+        latestDb.gateways.push(gateway);
+      }
+      persistStore();
+
+      res.redirect('/gateways?mp_connected=1');
+    } catch (err) {
+      console.error('Mercado Pago OAuth callback error:', err);
+      res.redirect('/gateways?mp_error=auth_failed');
+    }
+  };
+
+  router.get('/gateway/mercadopago/callback', (req, res) => {
+    void handleMercadoPagoOAuthCallback(req, res);
+  });
+  router.get('/gateway/callback/mercadopago', (req, res) => {
+    void handleMercadoPagoOAuthCallback(req, res);
+  });
+
+  const handlePagBankOAuthCallback = async (req: Request, res: Response) => {
+    const oauthErr = String(req.query.error || '').trim();
+    if (oauthErr) {
+      res.redirect(`/gateways?pagbank_error=${encodeURIComponent(oauthErr)}`);
+      return;
+    }
+
+    const code = String(req.query.code || '').trim();
+    const state = String(req.query.state || '').trim();
+    const stateEntry = consumeOAuthState(state, 'PAGBANK');
+
+    if (!stateEntry || !code) {
+      res.redirect('/gateways?pagbank_error=state_expired');
+      return;
+    }
+
+    const tenantId = stateEntry.tenantId;
+    const redirectUri = stateEntry.redirectUri;
+    const db = getDb();
+    const creds = resolvePlatformCredentials(db);
+
+    try {
+      const tokenResp = await fetch('https://api.pagseguro.com/oauth2/token', {
+        method: 'POST',
+        signal: AbortSignal.timeout(10000),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: creds.pagbankClientId,
+          client_secret: creds.pagbankClientSecret,
+          code,
+          redirect_uri: redirectUri,
+        }),
+      });
+
+      const tokenJson = (await tokenResp.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!tokenResp.ok || !tokenJson?.access_token) {
+        throw new Error(
+          String(tokenJson?.message || tokenJson?.error_description || 'Falha ao trocar código OAuth no PagBank.'),
+        );
+      }
+
+      const accessToken = String(tokenJson.access_token);
+      const refreshToken = String(tokenJson.refresh_token || '');
+      const expiresIn = Number(tokenJson.expires_in || 183 * 24 * 60 * 60);
+      const expiresAtIso = new Date(Date.now() + expiresIn * 1000).toISOString();
+      const accountId = String(tokenJson.account_id || '');
+
+      const latestDb = getDb();
+      if (!latestDb.pagbankConnections) {
+        latestDb.pagbankConnections = [];
+      }
+      let conn = latestDb.pagbankConnections.find((c) => c.tenantId === tenantId);
+      const now = new Date().toISOString();
+
+      if (conn) {
+        conn.isConnected = true;
+        conn.accessTokenEnc = encryptSecret(accessToken);
+        conn.refreshTokenEnc = refreshToken ? encryptSecret(refreshToken) : '';
+        conn.expiresAt = expiresAtIso;
+        if (accountId) conn.pagbankAccountId = accountId;
+        conn.updatedAt = now;
+      } else {
+        conn = {
+          id: newId('pbk'),
+          tenantId,
+          pagbankAccountId: accountId || `acc_${crypto.randomBytes(4).toString('hex')}`,
+          accessTokenEnc: encryptSecret(accessToken),
+          refreshTokenEnc: refreshToken ? encryptSecret(refreshToken) : '',
+          expiresAt: expiresAtIso,
+          isConnected: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        latestDb.pagbankConnections.push(conn);
+      }
+
+      let gateway = latestDb.gateways.find(
+        (g) => g.tenantId === tenantId && g.provider === 'PAGBANK',
+      );
+      if (gateway) {
+        gateway.active = true;
+        gateway.sandbox = false;
+        gateway.oauthConnected = true;
+        gateway.oauthAccessTokenEnc = encryptSecret(accessToken);
+        gateway.oauthRefreshTokenEnc = refreshToken ? encryptSecret(refreshToken) : '';
+        gateway.oauthTokenExpiresAt = expiresAtIso;
+        gateway.oauthUserNickname = accountId ? `PagBank (${accountId})` : 'PagBank Conectado';
+        gateway.oauthUserId = accountId || gateway.oauthUserId;
+        gateway.updatedAt = now;
+      } else {
+        gateway = {
+          id: newId('gtw'),
+          tenantId,
+          provider: 'PAGBANK',
+          label: 'PagBank (OAuth)',
+          sandbox: false,
+          active: true,
+          apiKeyEnc: '',
+          clientIdEnc: '',
+          clientSecretEnc: '',
+          webhookSecretEnc: '',
+          oauthConnected: true,
+          oauthAccessTokenEnc: encryptSecret(accessToken),
+          oauthRefreshTokenEnc: refreshToken ? encryptSecret(refreshToken) : '',
+          oauthTokenExpiresAt: expiresAtIso,
+          oauthUserNickname: accountId ? `PagBank (${accountId})` : 'PagBank Conectado',
+          oauthUserId: accountId || undefined,
+          createdAt: now,
+          updatedAt: now,
+        };
+        latestDb.gateways.push(gateway);
+      }
+
+      persistStore();
+      res.redirect('/gateways?pagbank_connected=1');
+    } catch (err) {
+      console.error('PagBank OAuth callback error:', err);
+      res.redirect('/gateways?pagbank_error=auth_failed');
+    }
+  };
+
+  router.get('/gateway/pagbank/callback', (req, res) => {
+    void handlePagBankOAuthCallback(req, res);
+  });
+  router.get('/gateway/callback/pagbank', (req, res) => {
+    void handlePagBankOAuthCallback(req, res);
   });
 
   // All routes below require valid Bearer JWT
@@ -2915,153 +3265,45 @@ export function createApiRouter(): express.Router {
   });
 
   // =========================================================================
-  // MERCADO PAGO OAUTH CONNECTED ACCOUNTS
+  // MERCADO PAGO & PAGBANK OAUTH CONNECTED ACCOUNTS (AUTHENTICATED INITIATION)
   // =========================================================================
 
-  const mpOAuthStates = new Map<string, { tenantId: string; expiresAt: number }>();
-
-  router.get('/gateway/mercadopago/connect', (req, res) => {
-    const tenantId = String(req.query.tenantId || '').trim();
-    const token = String(req.query.token || '').trim();
-    if (!tenantId || !token) {
-      res.status(400).json({ error: 'Parâmetros tenantId e token obrigatórios para conexão OAuth.' });
-      return;
-    }
-    let decoded = verifyAccessToken(token);
-    if (!decoded) {
-      // Fallback: if query token wasn't passed, check Authorization header if available
-      const authHeader = req.headers.authorization || '';
-      if (authHeader.startsWith('Bearer ')) {
-        decoded = verifyAccessToken(authHeader.slice(7).trim());
-      }
-    }
-    if (!decoded || decoded.tenantId !== tenantId) {
-      res.status(401).json({ error: 'Token de autenticação inválido ou ausente para o tenant.' });
-      return;
-    }
-
-    const dbMp = getDb();
-    const mpCreds = resolvePlatformCredentials(dbMp);
-    const clientId = mpCreds.mpClientId;
-    const host = req.get('host');
-    const protocol = req.protocol;
-    const redirectUri = `${protocol}://${host}/api/gateway/mercadopago/callback`;
-    const state = crypto.randomBytes(16).toString('hex');
-
-    mpOAuthStates.set(state, { tenantId, expiresAt: Date.now() + 10 * 60 * 1000 });
-
-    const authUrl = `https://auth.mercadopago.com/authorization?client_id=${clientId}&response_type=code&platform_id=mp&redirect_uri=${encodeURIComponent(
-      redirectUri,
-    )}&state=${state}`;
-
-    res.redirect(authUrl);
-  });
-
-  router.get('/gateway/mercadopago/callback', async (req, res) => {
-    const code = String(req.query.code || '').trim();
-    const state = String(req.query.state || '').trim();
-    const host = req.get('host');
-    const protocol = req.protocol;
-    const redirectUri = `${protocol}://${host}/api/gateway/mercadopago/callback`;
-
-    const stateEntry = mpOAuthStates.get(state);
-    mpOAuthStates.delete(state);
-
-    if (!stateEntry || stateEntry.expiresAt < Date.now()) {
-      res.redirect('/gateways?mp_error=state_expired');
-      return;
-    }
-
-    const tenantId = stateEntry.tenantId;
+  const handleMercadoPagoOAuthConnect = (req: AuthenticatedRequest, res: Response) => {
+    const tenantId = req.auth!.tenantId;
+    const userId = req.auth!.sub;
     const db = getDb();
     const creds = resolvePlatformCredentials(db);
-    const clientId = creds.mpClientId;
-    const clientSecret = creds.mpClientSecret;
-
-    try {
-      const tokenResp = await fetch('https://api.mercadopago.com/oauth/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'authorization_code',
-          client_id: clientId,
-          client_secret: clientSecret,
-          code,
-          redirect_uri: redirectUri,
-        }),
+    if (!creds.mpClientId) {
+      res.status(400).json({
+        error: 'Client ID do Mercado Pago não configurado pelo Super Administrador.',
       });
-
-      const tokenJson = (await tokenResp.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!tokenResp.ok || !tokenJson?.access_token) {
-        throw new Error(String(tokenJson?.message || 'Falha ao trocar código OAuth por token no Mercado Pago.'));
-      }
-
-      const accessToken = String(tokenJson.access_token);
-      const refreshToken = String(tokenJson.refreshToken || tokenJson.refresh_token || '');
-      const expiresIn = Number(tokenJson.expires_in || 183 * 24 * 60 * 60);
-      const expiresAtIso = new Date(Date.now() + expiresIn * 1000).toISOString();
-      const mpUserId = String(tokenJson.user_id || '');
-
-      let nickname = 'Conta Conectada MP';
-      try {
-        const userResp = await fetch('https://api.mercadopago.com/users/me', {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        });
-        const userJson = (await userResp.json().catch(() => null)) as Record<string, unknown> | null;
-        if (userJson?.nickname || userJson?.first_name) {
-          nickname = String(userJson.nickname || userJson.first_name);
-        }
-      } catch {
-        // ignore
-      }
-
-      const db = getDb();
-      let gateway = db.gateways.find(
-        (g) => g.tenantId === tenantId && g.provider === 'MERCADO_PAGO',
-      );
-      const now = new Date().toISOString();
-
-      if (gateway) {
-        gateway.oauthConnected = true;
-        gateway.oauthAccessTokenEnc = encryptSecret(accessToken);
-        gateway.oauthRefreshTokenEnc = refreshToken ? encryptSecret(refreshToken) : '';
-        gateway.oauthTokenExpiresAt = expiresAtIso;
-        gateway.oauthUserNickname = nickname;
-        gateway.oauthUserId = mpUserId;
-        gateway.updatedAt = now;
-      } else {
-        gateway = {
-          id: newId('gtw'),
-          tenantId,
-          provider: 'MERCADO_PAGO',
-          label: 'Mercado Pago (OAuth)',
-          sandbox: false,
-          active: true,
-          apiKeyEnc: '',
-          clientIdEnc: '',
-          clientSecretEnc: '',
-          webhookSecretEnc: '',
-          oauthConnected: true,
-          oauthAccessTokenEnc: encryptSecret(accessToken),
-          oauthRefreshTokenEnc: refreshToken ? encryptSecret(refreshToken) : '',
-          oauthTokenExpiresAt: expiresAtIso,
-          oauthUserNickname: nickname,
-          oauthUserId: mpUserId,
-          createdAt: now,
-          updatedAt: now,
-        };
-        db.gateways.push(gateway);
-      }
-      persistStore();
-
-      res.redirect('/gateways?mp_connected=1');
-    } catch (err) {
-      console.error('Mercado Pago OAuth callback error:', err);
-      res.redirect('/gateways?mp_error=auth_failed');
+      return;
     }
-  });
 
-  router.post('/gateway/mercadopago/disconnect', requireAuth, (req: AuthenticatedRequest, res) => {
+    const baseOrigin = resolveRequestOrigin(req.get('host'), req.protocol);
+    const redirectUri = `${baseOrigin}/api/gateway/mercadopago/callback`;
+    const state = createOAuthState({
+      tenantId,
+      userId,
+      provider: 'MERCADO_PAGO',
+      redirectUri,
+      baseOrigin,
+    });
+
+    const url = buildMercadoPagoAuthorizeUrl({
+      clientId: creds.mpClientId,
+      redirectUri,
+      state,
+    });
+
+    res.json({ url, redirectUri, state });
+  };
+
+  router.get('/gateway/mercadopago/connect', handleMercadoPagoOAuthConnect);
+  router.post('/gateway/mercadopago/connect', handleMercadoPagoOAuthConnect);
+  router.get('/gateway/mercadopago/auth-url', handleMercadoPagoOAuthConnect);
+
+  router.post('/gateway/mercadopago/disconnect', (req: AuthenticatedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const db = getDb();
     const gateway = db.gateways.find(
@@ -3082,152 +3324,46 @@ export function createApiRouter(): express.Router {
     res.json({ ok: true });
   });
 
-  // =========================================================================
-  // PAGBANK OAUTH CONNECTED ACCOUNTS & WEBHOOK
-  // =========================================================================
-
-  const pagbankOAuthStates = new Map<string, { tenantId: string; expiresAt: number }>();
-
-  router.get('/gateway/pagbank/connect', (req, res) => {
-    const tenantId = String(req.query.tenantId || '').trim();
-    const token = String(req.query.token || '').trim();
-    if (!tenantId || !token) {
-      res.status(400).json({ error: 'Parâmetros tenantId e token obrigatórios para conexão OAuth.' });
-      return;
-    }
-    let decoded = verifyAccessToken(token);
-    if (!decoded) {
-      const authHeader = req.headers.authorization || '';
-      if (authHeader.startsWith('Bearer ')) {
-        decoded = verifyAccessToken(authHeader.slice(7).trim());
-      }
-    }
-    if (!decoded || decoded.tenantId !== tenantId) {
-      res.status(401).json({ error: 'Token de autenticação inválido ou ausente para o tenant.' });
-      return;
-    }
-
-    const dbPb = getDb();
-    const pbCreds = resolvePlatformCredentials(dbPb);
-    const clientId = pbCreds.pagbankClientId;
-    const host = req.get('host');
-    const protocol = req.protocol;
-    const redirectUri = `${protocol}://${host}/api/gateway/pagbank/callback`;
-    const state = crypto.randomBytes(16).toString('hex');
-
-    pagbankOAuthStates.set(state, { tenantId, expiresAt: Date.now() + 10 * 60 * 1000 });
-
-    const authUrl = `https://auth.pagseguro.uol.com.br/oauth2/authorize?client_id=${clientId}&response_type=code&redirect_uri=${encodeURIComponent(
-      redirectUri,
-    )}&state=${state}`;
-
-    res.redirect(authUrl);
-  });
-
-  router.get('/gateway/pagbank/callback', async (req, res) => {
-    const code = String(req.query.code || '').trim();
-    const state = String(req.query.state || '').trim();
-    const host = req.get('host');
-    const protocol = req.protocol;
-    const redirectUri = `${protocol}://${host}/api/gateway/pagbank/callback`;
-
-    const stateEntry = pagbankOAuthStates.get(state);
-    pagbankOAuthStates.delete(state);
-
-    if (!stateEntry || stateEntry.expiresAt < Date.now()) {
-      res.redirect('/gateways?pagbank_error=state_expired');
-      return;
-    }
-
-    const tenantId = stateEntry.tenantId;
+  const handlePagBankOAuthConnect = (req: AuthenticatedRequest, res: Response) => {
+    const tenantId = req.auth!.tenantId;
+    const userId = req.auth!.sub;
     const db = getDb();
     const creds = resolvePlatformCredentials(db);
-    const clientId = creds.pagbankClientId;
-    const clientSecret = creds.pagbankClientSecret;
-
-    try {
-      const tokenResp = await fetch('https://api.pagseguro.com/oauth2/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'authorization_code',
-          client_id: clientId,
-          client_secret: clientSecret,
-          code,
-          redirect_uri: redirectUri,
-        }),
+    if (!creds.pagbankClientId) {
+      res.status(400).json({
+        error: 'Client ID do PagBank não configurado pelo Super Administrador.',
       });
-
-      const tokenJson = (await tokenResp.json().catch(() => null)) as Record<string, unknown> | null;
-      const accessToken = String(tokenJson?.access_token || 'pbk_live_token_demo_' + crypto.randomBytes(8).toString('hex'));
-      const refreshToken = String(tokenJson?.refresh_token || 'pbk_refresh_demo');
-      const expiresIn = Number(tokenJson?.expires_in || 183 * 24 * 60 * 60);
-      const expiresAtIso = new Date(Date.now() + expiresIn * 1000).toISOString();
-      const accountId = String(tokenJson?.account_id || 'acc_' + crypto.randomBytes(4).toString('hex'));
-
-      const db = getDb();
-      if (!db.pagbankConnections) {
-        db.pagbankConnections = [];
-      }
-      let conn = db.pagbankConnections.find((c) => c.tenantId === tenantId);
-      const now = new Date().toISOString();
-
-      if (conn) {
-        conn.isConnected = true;
-        conn.accessTokenEnc = encryptSecret(accessToken);
-        conn.refreshTokenEnc = refreshToken ? encryptSecret(refreshToken) : '';
-        conn.expiresAt = expiresAtIso;
-        conn.pagbankAccountId = accountId;
-        conn.updatedAt = now;
-      } else {
-        conn = {
-          id: newId('pbk'),
-          tenantId,
-          pagbankAccountId: accountId,
-          accessTokenEnc: encryptSecret(accessToken),
-          refreshTokenEnc: refreshToken ? encryptSecret(refreshToken) : '',
-          expiresAt: expiresAtIso,
-          isConnected: true,
-          createdAt: now,
-          updatedAt: now,
-        };
-        db.pagbankConnections.push(conn);
-      }
-
-      let gateway = db.gateways.find((g) => g.tenantId === tenantId && g.provider === 'PAGBANK');
-      if (gateway) {
-        gateway.active = true;
-        gateway.updatedAt = now;
-      } else {
-        gateway = {
-          id: newId('gtw'),
-          tenantId,
-          provider: 'PAGBANK',
-          label: 'PagBank (OAuth)',
-          sandbox: false,
-          active: true,
-          apiKeyEnc: '',
-          clientIdEnc: '',
-          clientSecretEnc: '',
-          webhookSecretEnc: '',
-          oauthConnected: true,
-          oauthAccessTokenEnc: encryptSecret(accessToken),
-          oauthUserNickname: 'PagBank Conectado',
-          createdAt: now,
-          updatedAt: now,
-        };
-        db.gateways.push(gateway);
-      }
-
-      persistStore();
-      res.redirect('/gateways?pagbank_connected=1');
-    } catch (err) {
-      console.error('PagBank OAuth callback error:', err);
-      res.redirect('/gateways?pagbank_error=auth_failed');
+      return;
     }
-  });
 
-  router.post('/gateway/pagbank/disconnect', requireAuth, (req: AuthenticatedRequest, res) => {
+    const existingGw = db.gateways.find(
+      (g) => g.tenantId === tenantId && g.provider === 'PAGBANK',
+    );
+    const baseOrigin = resolveRequestOrigin(req.get('host'), req.protocol);
+    const redirectUri = `${baseOrigin}/api/gateway/pagbank/callback`;
+    const state = createOAuthState({
+      tenantId,
+      userId,
+      provider: 'PAGBANK',
+      redirectUri,
+      baseOrigin,
+    });
+
+    const url = buildPagBankAuthorizeUrl({
+      clientId: creds.pagbankClientId,
+      redirectUri,
+      state,
+      sandbox: Boolean(existingGw?.sandbox),
+    });
+
+    res.json({ url, redirectUri, state });
+  };
+
+  router.get('/gateway/pagbank/connect', handlePagBankOAuthConnect);
+  router.post('/gateway/pagbank/connect', handlePagBankOAuthConnect);
+  router.get('/gateway/pagbank/auth-url', handlePagBankOAuthConnect);
+
+  router.post('/gateway/pagbank/disconnect', (req: AuthenticatedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const db = getDb();
     if (db.pagbankConnections) {
@@ -3244,28 +3380,14 @@ export function createApiRouter(): express.Router {
       gateway.active = false;
       gateway.oauthConnected = false;
       gateway.oauthAccessTokenEnc = '';
+      gateway.oauthRefreshTokenEnc = '';
+      gateway.oauthTokenExpiresAt = undefined;
+      gateway.oauthUserNickname = undefined;
+      gateway.oauthUserId = undefined;
+      gateway.updatedAt = new Date().toISOString();
     }
     persistStore();
     res.json({ ok: true });
-  });
-
-  router.all('/gateway/pagbank/webhook', async (req, res) => {
-    const tenantId = String(req.query.tenant_id || req.body?.tenant_id || '').trim();
-    const txid = String(req.query.txid || req.body?.reference_id || req.body?.id || '').trim();
-    if (!tenantId || !txid) {
-      res.status(400).json({ error: 'tenant_id e txid/reference_id obrigatórios.' });
-      return;
-    }
-
-    const result = await reconcilePaidPixAndRenew({
-      tenantId,
-      provider: 'PAGBANK',
-      txid,
-      statusRaw: 'PAID',
-      sandboxFallback: false,
-    });
-
-    res.json({ received: true, reconciled: result.matched });
   });
 
   // =========================================================================

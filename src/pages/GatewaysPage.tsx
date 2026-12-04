@@ -13,7 +13,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { api, getAccessToken } from '../lib/api';
+import { api } from '../lib/api';
 import type {
   GatewayItem,
   PixCharge,
@@ -57,6 +57,7 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
   const [saving, setSaving] = useState(false);
 
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [connectingOAuth, setConnectingOAuth] = useState<'MERCADO_PAGO' | 'PAGBANK' | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [testPixData, setTestPixData] = useState<{
@@ -102,10 +103,21 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
     }
   }, [loadGateways, onNotify]);
 
-  const handleConnectMercadoPagoOAuth = () => {
-    const token = getAccessToken() || '';
-    const connectUrl = `/api/gateway/mercadopago/connect?tenantId=${tenant.id}&token=${encodeURIComponent(token)}`;
-    window.location.href = connectUrl;
+  const handleConnectMercadoPagoOAuth = async () => {
+    setConnectingOAuth('MERCADO_PAGO');
+    try {
+      const data = await api.getMercadoPagoOAuthUrl();
+      if (!data?.url) {
+        throw new Error('URL de autorização do Mercado Pago não foi retornada.');
+      }
+      window.location.href = data.url;
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Erro ao iniciar conexão OAuth do Mercado Pago.',
+      );
+      setConnectingOAuth(null);
+    }
   };
 
   const handleDisconnectMercadoPagoOAuth = async () => {
@@ -118,10 +130,21 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
     }
   };
 
-  const handleConnectPagBankOAuth = () => {
-    const token = getAccessToken() || '';
-    const connectUrl = `/api/gateway/pagbank/connect?tenantId=${tenant.id}&token=${encodeURIComponent(token)}`;
-    window.location.href = connectUrl;
+  const handleConnectPagBankOAuth = async () => {
+    setConnectingOAuth('PAGBANK');
+    try {
+      const data = await api.getPagBankOAuthUrl();
+      if (!data?.url) {
+        throw new Error('URL de autorização do PagBank não foi retornada.');
+      }
+      window.location.href = data.url;
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Erro ao iniciar conexão OAuth do PagBank.',
+      );
+      setConnectingOAuth(null);
+    }
   };
 
   const handleDisconnectPagBankOAuth = async () => {
@@ -391,10 +414,11 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
               ) : (
                 <button
                   type="button"
-                  onClick={handleConnectMercadoPagoOAuth}
-                  className="px-4 py-2 text-xs font-semibold text-blue-950 bg-white hover:bg-blue-50 rounded-lg transition-colors whitespace-nowrap shrink-0 shadow"
+                  onClick={() => void handleConnectMercadoPagoOAuth()}
+                  disabled={connectingOAuth !== null}
+                  className="px-4 py-2 text-xs font-semibold text-blue-950 bg-white hover:bg-blue-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 shadow"
                 >
-                  Conectar Mercado Pago
+                  {connectingOAuth === 'MERCADO_PAGO' ? 'Redirecionando...' : 'Conectar Mercado Pago'}
                 </button>
               )}
             </div>
@@ -405,7 +429,7 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
       {/* PagBank OAuth Connected Accounts */}
       {(() => {
         const pbkGateway = gateways.find((g) => g.provider === 'PAGBANK');
-        const isConnected = Boolean(pbkGateway?.active || pbkGateway?.oauthConnected);
+        const isConnected = Boolean(pbkGateway?.oauthConnected || (pbkGateway?.active && pbkGateway?.hasApiKey));
         return (
           <div className="bg-gradient-to-r from-amber-950 to-orange-950 text-white rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
             <div className="space-y-1">
@@ -422,7 +446,7 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
               </p>
               {isConnected && (
                 <p className="text-xs font-mono text-emerald-300 pt-1">
-                  ✓ Conta PagBank Conectada ✅
+                  ✓ Conectado como: <strong>{pbkGateway?.oauthUserNickname || 'Conta PagBank Autorizada'}</strong>
                 </p>
               )}
             </div>
@@ -438,10 +462,11 @@ export function GatewaysPage({ tenant, onNotify }: GatewaysPageProps) {
               ) : (
                 <button
                   type="button"
-                  onClick={handleConnectPagBankOAuth}
-                  className="px-4 py-2 text-xs font-semibold text-amber-950 bg-white hover:bg-amber-50 rounded-lg transition-colors whitespace-nowrap shrink-0 shadow"
+                  onClick={() => void handleConnectPagBankOAuth()}
+                  disabled={connectingOAuth !== null}
+                  className="px-4 py-2 text-xs font-semibold text-amber-950 bg-white hover:bg-amber-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 shadow"
                 >
-                  Conectar PagBank
+                  {connectingOAuth === 'PAGBANK' ? 'Redirecionando...' : 'Conectar PagBank'}
                 </button>
               )}
             </div>

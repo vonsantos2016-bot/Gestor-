@@ -36,7 +36,7 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
   const [showGemini, setShowGemini] = useState(false);
   const [showMpSecret, setShowMpSecret] = useState(false);
   const [showPagbankSecret, setShowPagbankSecret] = useState(false);
-  const [copiedRedirect, setCopiedRedirect] = useState(false);
+  const [copiedRedirect, setCopiedRedirect] = useState<'mp' | 'pagbank' | null>(null);
 
   const [detectedWhatsappFormatted, setDetectedWhatsappFormatted] = useState('');
   const [loadingSupport, setLoadingSupport] = useState(true);
@@ -79,12 +79,13 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
     loadSupportSettings();
   }, [loadTenants, loadSupportSettings]);
 
-  const redirectUri = `${window.location.origin}/api/gateway/mercadopago/callback`;
-  const handleCopyRedirect = (uri: string) => {
+  const mpRedirectUri = `${window.location.origin}/api/gateway/mercadopago/callback`;
+  const pagbankRedirectUri = `${window.location.origin}/api/gateway/pagbank/callback`;
+  const handleCopyRedirect = (key: 'mp' | 'pagbank', uri: string) => {
     navigator.clipboard.writeText(uri);
-    setCopiedRedirect(true);
+    setCopiedRedirect(key);
     onNotify('success', 'URL de Callback copiada para a área de transferência.');
-    setTimeout(() => setCopiedRedirect(false), 2000);
+    setTimeout(() => setCopiedRedirect(null), 2000);
   };
 
   const handleSaveSupportSettings = async (e: FormEvent) => {
@@ -391,28 +392,51 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
             </div>
           </div>
 
-          <div className="md:col-span-2 space-y-1">
-            <label className="block text-xs font-medium text-slate-700">
-              URL de Callback / Redirect URI (Somente Leitura)
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                readOnly
-                value={redirectUri}
-                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-slate-100 text-slate-700 select-all"
-              />
-              <button
-                type="button"
-                onClick={() => handleCopyRedirect(redirectUri)}
-                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                {copiedRedirect ? 'Copiado!' : 'Copiar URL'}
-              </button>
+          <div className="md:col-span-2 space-y-2.5">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Redirect URI — Mercado Pago (Somente Leitura)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={mpRedirectUri}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-slate-100 text-slate-700 select-all"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleCopyRedirect('mp', mpRedirectUri)}
+                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  {copiedRedirect === 'mp' ? 'Copiado!' : 'Copiar URL'}
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Redirect URI — PagBank (Somente Leitura)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={pagbankRedirectUri}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-slate-100 text-slate-700 select-all"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleCopyRedirect('pagbank', pagbankRedirectUri)}
+                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  {copiedRedirect === 'pagbank' ? 'Copiado!' : 'Copiar URL'}
+                </button>
+              </div>
             </div>
             <p className="text-[11px] text-slate-500">
-              Cadastre esta exata URL de redirecionamento no painel de desenvolvedor do Mercado Pago e PagBank.
+              Cadastre cada URL exata de redirecionamento no painel de desenvolvedor correspondente (Mercado Pago e PagBank).
             </p>
           </div>
         </div>

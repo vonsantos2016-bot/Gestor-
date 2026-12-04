@@ -13,6 +13,8 @@ export interface GatewayChargeContext {
   description: string;
   customerName?: string;
   customerEmail?: string;
+  customerPhone?: string;
+  customerId?: string;
   customerCpfCnpj?: string;
   webhookUrl?: string;
   txidPrefix?: string;
@@ -53,6 +55,27 @@ export function resolveAsaasCpfCnpj(
   const fallback = normalizeCpfCnpj(gatewayFallbackCpf);
   if (fallback) return fallback;
   return null;
+}
+
+export function resolveMercadoPagoPayerEmail(params: {
+  customerEmail?: string | null;
+  customerPhone?: string | null;
+  customerId?: string | null;
+  txid: string;
+  merchantEmail?: string | null;
+}): string {
+  const candidate = String(params.customerEmail || '').trim().toLowerCase();
+  const merchant = String(params.merchantEmail || '').trim().toLowerCase();
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+  if (candidate && emailRegex.test(candidate) && (!merchant || candidate !== merchant)) {
+    return candidate;
+  }
+
+  const phoneDigits = String(params.customerPhone || '').replace(/\D/g, '');
+  const idClean = String(params.customerId || '').replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase();
+  const suffix = phoneDigits || idClean || params.txid.toLowerCase();
+  return `cliente_${suffix}@pagamentos.topgestor.app`;
 }
 
 export function extractPixPayloadFromJson(
@@ -178,9 +201,14 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
       return generateSandboxCharge(ctx);
     }
 
-    let accessToken = await ensureFreshGatewayAccessToken(ctx.gateway);
-    if (!accessToken) {
+    let accessToken = (await ensureFreshGatewayAccessToken(ctx.gateway)).trim();
+    if (!accessToken || accessToken === 'APP_USR_SANDBOX_DEMO_KEY') {
       throw new Error('Access Token ou Conta Conectada do Mercado Pago não configurada para produção.');
+    }
+    if (accessToken.startsWith('TEST-')) {
+      throw new Error(
+        'Credencial de teste (TEST-...) não pode ser usada em Modo Produção no Mercado Pago. Conecte sua conta de produção via Zero Configuração ou informe um Access Token APP_USR-...',
+      );
     }
 
     const txid = generateTxId(ctx.txidPrefix || 'MP');
@@ -202,16 +230,48 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
         ? ctx.webhookUrl
         : buildGatewayWebhookUrl('MERCADO_PAGO', ctx.gateway.tenantId, candidateOrigin);
 
+    let merchantEmail = String(ctx.gateway.oauthUserEmail || '').trim().toLowerCase();
+    if (!merchantEmail && ctx.customerEmail) {
+      try {
+        const meResp = await fetch('https://api.mercadopago.com/users/me', {
+          signal: AbortSignal.timeout(3000),
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (meResp.ok) {
+          const meJson = (await meResp.json().catch(() => null)) as Record<string, unknown> | null;
+          if (meJson?.email) {
+            merchantEmail = String(meJson.email).trim().toLowerCase();
+            ctx.gateway.oauthUserEmail = merchantEmail;
+          }
+        }
+      } catch {
+        // ignore optional lookup error
+      }
+    }
+
+    const payerEmail = resolveMercadoPagoPayerEmail({
+      customerEmail: ctx.customerEmail,
+      customerPhone: ctx.customerPhone,
+      customerId: ctx.customerId,
+      txid,
+      merchantEmail,
+    });
+
     const callMpPayments = async (token: string) => {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${token.trim()}`,
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': txid,
+      };
+      // Explicitly guarantee no x-test-scope / sandbox headers are sent in production
+      delete headers['x-test-scope'];
+      delete headers['X-Test-Scope'];
+
       const resp = await fetch('https://api.mercadopago.com/v1/payments', {
         method: 'POST',
         redirect: 'manual',
         signal: AbortSignal.timeout(8000),
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          'X-Idempotency-Key': txid,
-        },
+        headers,
         body: JSON.stringify({
           transaction_amount: Number((ctx.amountCents / 100).toFixed(2)),
           description: ctx.description,
@@ -219,8 +279,8 @@ class MercadoPagoStrategy implements PaymentGatewayStrategy {
           external_reference: txid,
           notification_url: notificationUrl,
           payer: {
-            email: ctx.customerEmail || 'pagamentos@painelsync.br',
-            first_name: ctx.customerName || 'Cliente',
+            email: payerEmail,
+            first_name: (ctx.customerName || 'Cliente').trim() || 'Cliente',
           },
         }),
       });

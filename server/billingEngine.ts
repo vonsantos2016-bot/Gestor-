@@ -677,6 +677,8 @@ export async function runBillingCollectionSequence(options?: {
           description: `${plan?.name || 'Renovação'} (${stage}) - ${customer.name}`,
           customerName: customer.name,
           customerEmail: customer.email || undefined,
+          customerPhone: customer.whatsapp || undefined,
+          customerId: customer.id,
           customerCpfCnpj: customer.cpfCnpj || undefined,
           webhookUrl,
           txidPrefix:

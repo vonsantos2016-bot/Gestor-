@@ -847,6 +847,8 @@ export async function processWhatsappChatbotMessage(
             description: `${plan?.name || 'Renovação'} - ${customer.name}`,
             customerName: customer.name,
             customerEmail: customer.email || undefined,
+            customerPhone: customer.whatsapp || undefined,
+            customerId: customer.id,
             customerCpfCnpj: customer.cpfCnpj || undefined,
             webhookUrl,
             txidPrefix: 'BOT',

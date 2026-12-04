@@ -1604,6 +1604,20 @@
       "aiSupportMaxNumbers": 1
     },
     {
+      "id": "tnt_oauth_test",
+      "name": "OAuth Test Workspace",
+      "slug": "oauth-test",
+      "planType": "PRO",
+      "createdAt": "2026-12-04T12:50:34.949Z",
+      "expiresAt": "2026-12-05T12:50:34.950Z",
+      "maxClients": 100,
+      "maxServers": 5,
+      "subscriptionStatus": "ACTIVE",
+      "aiSupportEnabled": false,
+      "aiSupportMaxNumbers": 1,
+      "aiSupportNumbers": []
+    },
+    {
       "id": "tnt_golive_audit",
       "name": "GoLive Audit Workspace",
       "slug": "golive-audit",
@@ -1611,8 +1625,8 @@
       "maxServers": 5,
       "maxClients": 100,
       "subscriptionStatus": "ACTIVE",
-      "expiresAt": "2026-12-05T12:37:00.838Z",
-      "createdAt": "2026-12-04T12:37:00.838Z"
+      "expiresAt": "2026-12-05T12:50:46.848Z",
+      "createdAt": "2026-12-04T12:50:46.848Z"
     }
   ],
   "users": [
@@ -1626,13 +1640,22 @@
       "passwordHash": "2a49c1e2b99f7258b4bdc5c683e1c675:2678523d75228133075031fc640048b3cdd44a3e1c2ee1947f7dd26a33c4eb088fd76de1695228e17f381d6da4684bb49ce5ae099b3b0185b78a73a9c5621e60"
     },
     {
+      "id": "usr_oauth_test",
+      "name": "Tester",
+      "role": "TENANT_ADMIN",
+      "email": "oauth-tester@example.com",
+      "tenantId": "tnt_oauth_test",
+      "createdAt": "2026-12-04T12:50:34.949Z",
+      "passwordHash": "hash"
+    },
+    {
       "id": "usr_golive_audit",
       "tenantId": "tnt_golive_audit",
       "name": "Auditor",
       "email": "auditor@example.com",
       "passwordHash": "hash",
       "role": "TENANT_ADMIN",
-      "createdAt": "2026-12-04T12:37:00.838Z"
+      "createdAt": "2026-12-04T12:50:46.848Z"
     }
   ],
   "servers": [
@@ -3220,8 +3243,8 @@
       "sandbox": false,
       "tenantId": "tnt_20d8dae0c18fbb3b",
       "createdAt": "2026-12-03T13:36:27.449Z",
-      "updatedAt": "2026-12-03T19:27:46.538Z",
-      "lastSyncAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
+      "lastSyncAt": "2026-12-04T12:45:40.404Z",
       "credentials": {
         "proxyEnc": "",
         "apiKeyEnc": "",
@@ -3229,7 +3252,7 @@
         "usernameEnc": "UrdIlnskGZz/0naX:43Fyra1xUFcidDJclBRwmw==:+oF/VVw43mRgTDcOew=="
       },
       "creditsTotal": 500,
-      "sessionCookie": "PHPSESSID=03d99b6d75d5a578a3f5cd0b1f9e4433; keep_logged=1",
+      "sessionCookie": "PHPSESSID=18f81e88e0d38026e6ad21be8fce6e6d; keep_logged=1",
       "integrationMode": "WEB_SESSION",
       "creditsRemaining": 9.93
     }
@@ -4055,13 +4078,52 @@
       "serverId": "srv_3709b077722b7cc6",
       "tenantId": "tnt_20d8dae0c18fbb3b",
       "createdAt": "2026-12-03T13:36:49.057Z",
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "priceCents": 3000,
       "durationDays": 30,
       "externalPlanId": "1"
     }
   ],
   "customers": [
+    {
+      "id": "cus_40c604775710f83b",
+      "name": "628776218",
+      "email": "",
+      "notes": "Sincronizado via API externa",
+      "planId": "pln_31906a6b58d095d8",
+      "status": "EXPIRING",
+      "cpfCnpj": "",
+      "serverId": "srv_3709b077722b7cc6",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "username": "628776218",
+      "whatsapp": "5571984028710",
+      "createdAt": "2026-12-04T12:45:40.404Z",
+      "deletedAt": null,
+      "expiresAt": "2026-12-04T23:59:59.000Z",
+      "syncError": false,
+      "updatedAt": "2026-12-04T12:46:14.161Z",
+      "externalId": "12347257",
+      "manualName": false,
+      "passwordEnc": "g1oH0jywltegH+Od:cQE/R05uprI5HUi89ETXCg==:OjV73vzzyquZ",
+      "rawMetadata": {
+        "id": 12347257,
+        "email": null,
+        "action": "<div class=\"actions text-center\" style=\"\n        display: flex;\n        justify-content: center;\n    \"><a href=\"/iptv/edit/12347257\" class=\"btn btn-icon text-muted\" data-toggle=\"tooltip\" data-original-title=\"Editar Cliente\" data-id=\"12347257\"><i class=\"fad fa-user-edit\" aria-hidden=\"true\" style=\"font-size: 16px --fa-secondary-opacity: 1.0; --fa-secondary-color: dodgerblue;\"></i></a><a href=\"#\" class=\"btn btn-icon text-blue btfastmessage\" data-toggle=\"tooltip\" data-original-title=\"Mensagem Rápida\" data-id=\"12347257\"><i class=\"far fa-sticky-note\" aria-hidden=\"true\" style=\"font-size: 16px\"></i></a><a href=\"#\" class=\"btn btn-icon text-gray btlink\" data-toggle=\"tooltip\" data-original-title=\"Gerar Link\" data-id=\"12347257\" data-user=\"628776218\" data-pass=\"[REDACTED]\"><i class=\"far fa-link\" aria-hidden=\"true\" style=\"font-size: 16px\"></i></a><a href=\"#\" class=\"btn btn-icon text-green btrenewplus\" data-toggle=\"tooltip\" data-original-title=\"Renovar vários meses - custo depende da quantidade de meses e telas.\" data-id=\"12347257\" data-text=\"Usuario: 628776218\"><i class=\"fad fa-calendar-alt\" aria-hidden=\"true\" style=\"font-size: 16px\"></i></a><a href=\"#\" class=\"btn btn-icon bttela\" style=\"color: #7bc1ff\" data-toggle=\"tooltip\" data-original-title=\"Adicionar/Remover telas\" data-id=\"12347257\" data-text=\"Usuario: 628776218 | Telas atuais: 1\"><i class=\"fad fa-desktop-alt\" aria-hidden=\"true\" style=\"font-size: 16px\"></i></a><a href=\"#\" class=\"btn btn-icon text-yellow btblock\" data-toggle=\"tooltip\" data-original-title=\"Bloquear/Desbloquear\" data-id=\"12347257\" data-text=\"Bloquear/desbloquear o usuário: 628776218\"><i class=\"far fa-ban\" aria-hidden=\"true\" style=\"font-size: 16px\"></i></a></div>",
+        "status": "<span class=\"badge badge-success\">Ativo</span>",
+        "isTrial": true,
+        "exp_date": "04/12/2026 12:45",
+        "password": "[REDACTED]",
+        "created_at": "04/12/2026 09:45",
+        "reseller_name": "vonsantos2016",
+        "reseller_notes": "<span data-toggle=\"tooltip\" data-original-title=\"\"></span>",
+        "max_connections": 1,
+        "display_username": "<i class=\"fad fa-clock  text-warning \" data-toggle=\"tooltip\" data-original-title=\"Sou um Teste\"></i> 628776218",
+        "createdAtExternal": "2026-12-04T12:45:00.000Z"
+      },
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
+      "pendingReview": true,
+      "planPriceCents": 3000
+    },
     {
       "id": "cus_64da3368178c0fc3",
       "name": "337199121",
@@ -4077,10 +4139,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-03T17:52:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12345691",
       "manualName": false,
-      "passwordEnc": "qjYkDagrzItr1pmx:xtZ+wFjRSJ+NRbcwoLFTtA==:QWMqybrBJ3oG",
+      "passwordEnc": "v0IBqCUtPwpqozfn:DWSKo4lnBRl17wFWZ7rbcg==:/7/4QtXYX6sf",
       "rawMetadata": {
         "id": 12345691,
         "email": null,
@@ -4096,7 +4158,7 @@
         "display_username": "<i class=\"fad fa-clock  text-warning \" data-toggle=\"tooltip\" data-original-title=\"Sou um Teste\"></i> 337199121",
         "createdAtExternal": "2026-12-03T14:52:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": true,
       "planPriceCents": null
     },
@@ -4115,10 +4177,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-03T17:53:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12345693",
       "manualName": false,
-      "passwordEnc": "rnIHTqQKJsdXwX1k:VecU4Z1yXzIu7Qsnjccqkw==:hIVm/JWYmeqX",
+      "passwordEnc": "WJQI63hJW+xcj7GE:WUJjA2//NUhp8yg7QPtW7g==:uLD0NuCBNTdy",
       "rawMetadata": {
         "id": 12345693,
         "email": null,
@@ -4134,7 +4196,7 @@
         "display_username": "<i class=\"fad fa-clock  text-warning \" data-toggle=\"tooltip\" data-original-title=\"Sou um Teste\"></i> 191894248",
         "createdAtExternal": "2026-12-03T14:53:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": true,
       "planPriceCents": null
     },
@@ -4153,10 +4215,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-17T15:01:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12077171",
       "manualName": false,
-      "passwordEnc": "ubr8Ikn1z1OJMROX:lFUS0DrTO1RkZuH9ncmeUQ==:iPhgt+X8H5LP",
+      "passwordEnc": "QWqDY2in2qQGuTAn:O33yR8EvMEP7aGGKRfgcMQ==:jK5aKY5X1OAT",
       "rawMetadata": {
         "id": 12077171,
         "email": null,
@@ -4172,7 +4234,7 @@
         "display_username": "363280982",
         "createdAtExternal": "2026-08-13T11:52:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4191,10 +4253,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-16T15:15:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12077342",
       "manualName": false,
-      "passwordEnc": "QLSqdEx4EVRU0wZd:Kv8eqKrOfUXBBB4vy9poJg==:IFNv0PcA6IZN",
+      "passwordEnc": "dpP2iw3GI8nGtxJo:OoOH/e5jBCOXYm9Ey0Xz7g==:L3fLIz7emD2d",
       "rawMetadata": {
         "id": 12077342,
         "email": null,
@@ -4210,7 +4272,7 @@
         "display_username": "526612777",
         "createdAtExternal": "2026-08-13T14:43:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4229,10 +4291,10 @@
       "deletedAt": null,
       "expiresAt": "2026-09-16T15:55:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12079325",
       "manualName": false,
-      "passwordEnc": "jB6Kgrr+QBqi9dyq:WXfdqqljIQl7udZkprW94g==:Lx1NAZTmSCJ+",
+      "passwordEnc": "o26LVLNYo4wFNWhX:0+uKhQ8rz40gY78nNZiMgw==:PJLkcQLzYoKJ",
       "rawMetadata": {
         "id": 12079325,
         "email": null,
@@ -4248,7 +4310,7 @@
         "display_username": "855478956",
         "createdAtExternal": "2026-08-14T10:24:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4267,10 +4329,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-19T12:20:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12084993",
       "manualName": false,
-      "passwordEnc": "ihKhhWwTcEkqw+ft:aQeBmY3r07EaErpC1H61yQ==:+8K9vUfwdqF2",
+      "passwordEnc": "hARVmUjwCGw0Zkh3:SVGwGHKUDdU6S0QYoru7GA==:wlz+gu8WwPPB",
       "rawMetadata": {
         "id": 12084993,
         "email": null,
@@ -4286,7 +4348,7 @@
         "display_username": "740702525",
         "createdAtExternal": "2026-08-16T22:29:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4305,10 +4367,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-17T20:46:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12085557",
       "manualName": false,
-      "passwordEnc": "wRDdGAix/xmI0pKl:REGePjH+PnC9k4YxsXwnSg==:Uq0NdSy10904",
+      "passwordEnc": "Y1qlzqHA1k7deOrn:3bFfEzUj8+yADqtMfyzanw==:Djpa7MQfq58f",
       "rawMetadata": {
         "id": 12085557,
         "email": null,
@@ -4324,7 +4386,7 @@
         "display_username": "238270786",
         "createdAtExternal": "2026-08-17T08:42:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4343,10 +4405,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-21T13:25:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12089428",
       "manualName": false,
-      "passwordEnc": "VzJK0sZw+281tX4q:DhemyfFZRhraWzmYD0z1AQ==:BUIkHDtlTAMb",
+      "passwordEnc": "lrdAFRxCFrNN2vjN:953AlohqdK9wc5vcSLX3KA==:AMZTyLhwGImp",
       "rawMetadata": {
         "id": 12089428,
         "email": null,
@@ -4362,7 +4424,7 @@
         "display_username": "433668964",
         "createdAtExternal": "2026-08-19T15:34:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4381,10 +4443,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-19T22:35:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12089856",
       "manualName": false,
-      "passwordEnc": "cOU29bfFkz5Djvz2:8hrVDMG1QZF/2rkioe4vLg==:bGg3p3C2GGMD",
+      "passwordEnc": "RRt7iIo8cJFspgff:I+1lihTj4AyknJnweu468w==:q6Ceua9Nr2zC",
       "rawMetadata": {
         "id": 12089856,
         "email": null,
@@ -4400,7 +4462,7 @@
         "display_username": "441360292",
         "createdAtExternal": "2026-08-19T19:57:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4419,10 +4481,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-22T23:18:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12096242",
       "manualName": false,
-      "passwordEnc": "C8fCRdM6+CzeVNBl:JunA1LsGSxlyzDaE8GLIJw==:buUUrkAeGVuH",
+      "passwordEnc": "O2JfL7Xhcl+WL9PK:kKlmoIsrViydNafAoF6GKw==:J/8gU2PIAIRG",
       "rawMetadata": {
         "id": 12096242,
         "email": null,
@@ -4438,7 +4500,7 @@
         "display_username": "107127011",
         "createdAtExternal": "2026-08-22T18:59:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4457,10 +4519,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-22T23:18:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12096259",
       "manualName": false,
-      "passwordEnc": "NTVLNlQ/oU2PPwch:zpJmvC33Cx2HnfiQIsqwpg==:nMRJLx7btKFv",
+      "passwordEnc": "DN4w/wTlMdM1VDQw:7FA4Mnv+xglVHE7RAdTJNw==:9BE3vw7017nE",
       "rawMetadata": {
         "id": 12096259,
         "email": null,
@@ -4476,7 +4538,7 @@
         "display_username": "027991202",
         "createdAtExternal": "2026-08-22T19:06:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4495,10 +4557,10 @@
       "deletedAt": null,
       "expiresAt": "2027-01-02T02:48:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12100159",
       "manualName": false,
-      "passwordEnc": "SMUpTY/op/+ZQ+NB:cP2AXi3wdmg/z0QIQErN6Q==:+idEtUV/VmPC",
+      "passwordEnc": "PMVdQVksIxXxUUcH:tsUbcxLiVE6TVcWnM5ZH7A==:TupIm9w3ln+p",
       "rawMetadata": {
         "id": 12100159,
         "email": null,
@@ -4514,7 +4576,7 @@
         "display_username": "913678062",
         "createdAtExternal": "2026-08-24T00:59:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4533,10 +4595,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-30T19:36:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12100291",
       "manualName": false,
-      "passwordEnc": "H2RWKliTV6HlyVRw:vUx8eWqVWdyPAWKyLPpoLA==:1KZOm3ApashY",
+      "passwordEnc": "E6+YYu1Ylw7tdc2D:1ME2Yfr2j6gUwVVIahIY7A==:QrOKBRCwEWx3",
       "rawMetadata": {
         "id": 12100291,
         "email": null,
@@ -4552,7 +4614,7 @@
         "display_username": "556185729",
         "createdAtExternal": "2026-08-24T10:04:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4571,10 +4633,10 @@
       "deletedAt": null,
       "expiresAt": "2026-11-27T19:45:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12103098",
       "manualName": false,
-      "passwordEnc": "48CXS1DMVSwtwVk9:uvj4FKwALugum/Jw1L6q0g==:8wMweqn+z0jm",
+      "passwordEnc": "llr4I8K37UQwiLkv:T+9JgVQIQRkljIkexINuwg==:sCMz2BxpZpzF",
       "rawMetadata": {
         "id": 12103098,
         "email": null,
@@ -4590,7 +4652,7 @@
         "display_username": "710146999",
         "createdAtExternal": "2026-08-25T20:30:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4609,10 +4671,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-26T16:58:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12103285",
       "manualName": false,
-      "passwordEnc": "HnT0INTDE0UW+Ne9:KyeGnHDxO2aKCnkNkjn+2g==:jrCbEm+p49E2",
+      "passwordEnc": "tjfZBTunCDFjw7nC:gnME4vYKOgBTLHyGcfupNw==:NEpv3zts+ne2",
       "rawMetadata": {
         "id": 12103285,
         "email": null,
@@ -4628,7 +4690,7 @@
         "display_username": "233055398",
         "createdAtExternal": "2026-08-25T21:38:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4647,10 +4709,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-27T23:08:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12107221",
       "manualName": false,
-      "passwordEnc": "Ys2ichF8jgfYux00:PxMEdsivhfRiuwvwhxCiWg==:bLFtLClCfTdK",
+      "passwordEnc": "z6O+h04QIXucLZjQ:nAgLHSvWgrwXf5hndqjF5w==:9s76xHiLbff9",
       "rawMetadata": {
         "id": 12107221,
         "email": null,
@@ -4666,7 +4728,7 @@
         "display_username": "660478778",
         "createdAtExternal": "2026-08-27T20:15:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4685,10 +4747,10 @@
       "deletedAt": null,
       "expiresAt": "2026-09-28T01:22:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12107504",
       "manualName": false,
-      "passwordEnc": "PPxP6BAwqGmXS40F:8cWTXhz9GOGhBNkDR1mtKQ==:veNpqp+Ot2CV",
+      "passwordEnc": "Es5HV63xhFYRyd94:b0rrECq746PpguDHINz0fA==:aebR2PEI0u3+",
       "rawMetadata": {
         "id": 12107504,
         "email": null,
@@ -4704,7 +4766,7 @@
         "display_username": "834335475",
         "createdAtExternal": "2026-08-27T22:05:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4723,10 +4785,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-04T20:45:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12110296",
       "manualName": false,
-      "passwordEnc": "6rX0WYuql31fLHGt:7LjLKNpMeitugaEn1Pp8Tw==:Trb9OpSLqP/V",
+      "passwordEnc": "G0TX8+v12khtCLKY:Jy2QQ4mdGTXm3vA/O0LZpg==:0XxAMXk/mMIz",
       "rawMetadata": {
         "id": 12110296,
         "email": null,
@@ -4742,7 +4804,7 @@
         "display_username": "627638684",
         "createdAtExternal": "2026-08-29T15:54:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4761,10 +4823,10 @@
       "deletedAt": null,
       "expiresAt": "2027-01-01T18:34:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12110986",
       "manualName": false,
-      "passwordEnc": "C8cWx4pcME2Pblud:NWSWBrEpxyfGjstQ3unOhQ==:0wPPQepU5kqR",
+      "passwordEnc": "1oigrc3xpYaLIttQ:vyxJfM5wKJmhos4L3v6PLw==:/ZxwcX5ULixG",
       "rawMetadata": {
         "id": 12110986,
         "email": null,
@@ -4780,7 +4842,7 @@
         "display_username": "934631383",
         "createdAtExternal": "2026-08-29T21:11:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4799,10 +4861,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-18T11:53:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12111225",
       "manualName": false,
-      "passwordEnc": "aeECU8F26QS1NCGj:bgM1WAQ/B/4H5PfTy7eo0A==:Lf9fYYnEfkRC",
+      "passwordEnc": "QJJDjY57Bzkw7L8l:u6L97C6812Pz+S0qWPSbbA==:mmr7RCqOEkzg",
       "rawMetadata": {
         "id": 12111225,
         "email": null,
@@ -4818,7 +4880,7 @@
         "display_username": "868094037",
         "createdAtExternal": "2026-08-29T22:22:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4837,10 +4899,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-03T01:29:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12111931",
       "manualName": false,
-      "passwordEnc": "U+g3ygVXBj7FkoLS:geqvKp0UaWWlODDwfpcG4w==:isaSN4yUbAK4",
+      "passwordEnc": "EYOSxnjzMoZKshoj:8Q0f8dZgD9oPNs8uL6t+tQ==:NTOjlZJycYu3",
       "rawMetadata": {
         "id": 12111931,
         "email": null,
@@ -4856,7 +4918,7 @@
         "display_username": "644255754",
         "createdAtExternal": "2026-08-30T12:11:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4874,12 +4936,12 @@
       "whatsapp": "5571984709215",
       "createdAt": "2026-12-03T13:36:49.057Z",
       "deletedAt": null,
-      "expiresAt": "2026-12-06T23:59:59.000Z",
+      "expiresAt": "2026-12-06T17:22:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-04T11:17:00.307Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12113221",
       "manualName": false,
-      "passwordEnc": "DxhlbWk3C3nZjgcH:KIdbqXU9RHN/RkHtDtG3dQ==:OXLyWonD1Uvs",
+      "passwordEnc": "7d63uxS8cjNkEXGf:l0WpgNTpANlLDFQkIsw0YQ==:cEYXNgJ2uDPS",
       "rawMetadata": {
         "id": 12113221,
         "email": null,
@@ -4895,7 +4957,7 @@
         "display_username": "038020533",
         "createdAtExternal": "2026-08-30T21:12:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": 3000
     },
@@ -4914,10 +4976,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-10T23:35:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12113450",
       "manualName": false,
-      "passwordEnc": "RIg3MJCoyEtXn0di:UuL6i61vTi6vkdYZ6QRcRw==:wATQpBhly/9j",
+      "passwordEnc": "CSivKguiM1rNhosH:9JVlJwlRHwZOFQT7W+rqUA==:Ta26gIx/nuMl",
       "rawMetadata": {
         "id": 12113450,
         "email": null,
@@ -4933,7 +4995,7 @@
         "display_username": "186720101",
         "createdAtExternal": "2026-08-30T22:03:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4952,10 +5014,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-15T21:30:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12114211",
       "manualName": false,
-      "passwordEnc": "/HjrQu0+rnPnRYV8:G2bjjhy+7+qud3du00VYeA==:vFPAWMTy/QgV",
+      "passwordEnc": "COlB9pi0a58PVbzS:4+ZZxAIbkvMl5p52LHZwtw==:qMG6ePnAkVN7",
       "rawMetadata": {
         "id": 12114211,
         "email": null,
@@ -4971,7 +5033,7 @@
         "display_username": "154744675",
         "createdAtExternal": "2026-08-31T14:23:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -4990,10 +5052,10 @@
       "deletedAt": null,
       "expiresAt": "2026-11-03T01:49:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12115426",
       "manualName": false,
-      "passwordEnc": "VIPaWr6oWoYjvLkm:QAMZaXgqqwOjL62ZCwMbFA==:U/LCpWj/ohyr",
+      "passwordEnc": "a3/0euXFTeBk1x8f:6RZ2Zm6jQPqlc5g/phVJQA==:trwsDrXUeofw",
       "rawMetadata": {
         "id": 12115426,
         "email": null,
@@ -5009,7 +5071,7 @@
         "display_username": "708249557",
         "createdAtExternal": "2026-08-31T23:59:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5027,12 +5089,12 @@
       "whatsapp": "5571991468204",
       "createdAt": "2026-12-03T13:36:49.057Z",
       "deletedAt": null,
-      "expiresAt": "2026-12-07T23:59:59.000Z",
+      "expiresAt": "2026-12-07T23:36:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-04T11:15:15.091Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12120345",
       "manualName": false,
-      "passwordEnc": "B1gPtiiZIgSa2tnC:LStGv5YdMG8xLv5ECuVVfg==:jgwA83a9IiBE",
+      "passwordEnc": "n2MgTPece6rjiYvx:TTh34iFi0nPzLgEMszfz7Q==:/dvNeRdmFou1",
       "rawMetadata": {
         "id": 12120345,
         "email": null,
@@ -5048,7 +5110,7 @@
         "display_username": "310460637",
         "createdAtExternal": "2026-09-03T00:11:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": 3000
     },
@@ -5067,10 +5129,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-11T21:58:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12127179",
       "manualName": false,
-      "passwordEnc": "e6YLWIaJFURorSy7:z5jdUWaQA+nEjFbWt0kA8w==:bFTrsmDY0tSE",
+      "passwordEnc": "nTBSVTT53mhhfQO9:lykBnf8Bh09vmeWdGyzc5w==:gPYKxSfCu5Aw",
       "rawMetadata": {
         "id": 12127179,
         "email": null,
@@ -5086,7 +5148,7 @@
         "display_username": "839003856",
         "createdAtExternal": "2026-09-06T12:33:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5105,10 +5167,10 @@
       "deletedAt": null,
       "expiresAt": "2026-10-18T09:03:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12131910",
       "manualName": false,
-      "passwordEnc": "6cRCFaNARMCHhl/7:/wv7ImsHRVfq+wK8hSGOsw==:c0bsGM6ecSbp",
+      "passwordEnc": "I2AcuNRuH10FN5Ul:S9HEH7nz4n1L+jBf7Xty0w==:J5ZkE/aVgit7",
       "rawMetadata": {
         "id": 12131910,
         "email": null,
@@ -5124,7 +5186,7 @@
         "display_username": "126333855",
         "createdAtExternal": "2026-09-08T18:52:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5143,10 +5205,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-09T20:30:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12133180",
       "manualName": false,
-      "passwordEnc": "h4TV6iS2UWp1KyRs:hbddVxYGYOdMuNPfvO3g/g==:yqgXtS0UqnWn",
+      "passwordEnc": "9zbRQhRlBeu/UJil:8NUMf3OEIFzP8/QNhoPEWw==:LFvZlFsQgNgb",
       "rawMetadata": {
         "id": 12133180,
         "email": null,
@@ -5162,7 +5224,7 @@
         "display_username": "065964143",
         "createdAtExternal": "2026-09-09T00:38:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5181,10 +5243,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-09T22:24:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12133212",
       "manualName": false,
-      "passwordEnc": "NtdctwKAXuLMw1iQ:n6+/Wfj2QHndzZzZVRKD+Q==:nHVw2Af38c/f",
+      "passwordEnc": "vXypkqdiyFRVZYud:IZXOtSemtMYBZZFPxo3VnA==:pLjTExRrpFID",
       "rawMetadata": {
         "id": 12133212,
         "email": null,
@@ -5200,7 +5262,7 @@
         "display_username": "285853586",
         "createdAtExternal": "2026-09-09T00:50:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5219,10 +5281,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-10T02:28:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12135398",
       "manualName": false,
-      "passwordEnc": "QhnkeHYJzeop/lyP:fgITDqCa0pAYQroO1zl/Og==:Zu9tgjwQ3/fw",
+      "passwordEnc": "2yRtLuYm6xrkqO9b:81PDqPEvkyytXRZJf1CVyg==:Uf3IWIWhOGvS",
       "rawMetadata": {
         "id": 12135398,
         "email": null,
@@ -5238,7 +5300,7 @@
         "display_username": "173252809",
         "createdAtExternal": "2026-09-09T23:28:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5257,10 +5319,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-12T18:53:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12142148",
       "manualName": false,
-      "passwordEnc": "9mUrYraO3QCoLSFm:GiC5u3RDL5YeC484eNVHnQ==:Ktd9fAlN4wzA",
+      "passwordEnc": "vxTgetgKxHflJppU:PKOwVESfgQQCTOBVVSZlDA==:cr+5jF3UvwUV",
       "rawMetadata": {
         "id": 12142148,
         "email": null,
@@ -5276,7 +5338,7 @@
         "display_username": "390090921",
         "createdAtExternal": "2026-09-12T18:53:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5295,10 +5357,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-21T00:36:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12148497",
       "manualName": false,
-      "passwordEnc": "g8H05oP3r+SpP76k:XPrVYF93/NXNlnhFG6gApQ==:DUC6KvEd1ZAd",
+      "passwordEnc": "sD/0dlS2RYVvX3pR:yiOvs3Xly1IhL0YiXYgqHQ==:6qFl85YlbkSu",
       "rawMetadata": {
         "id": 12148497,
         "email": null,
@@ -5314,7 +5376,7 @@
         "display_username": "024632016",
         "createdAtExternal": "2026-09-15T14:20:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5333,10 +5395,10 @@
       "deletedAt": null,
       "expiresAt": "2026-10-16T21:49:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12151435",
       "manualName": false,
-      "passwordEnc": "YCGAJ1ZtoBJKpKnK:REvm2YZm4n0QAvxcuPiesw==:3+AP45U2VN8c",
+      "passwordEnc": "8nEIfnGb0zOYmC7/:Q7MH9xeFdDu4s7XesM4DTw==:sPPqOamNRRmU",
       "rawMetadata": {
         "id": 12151435,
         "email": null,
@@ -5352,7 +5414,7 @@
         "display_username": "918558994",
         "createdAtExternal": "2026-09-16T18:49:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5371,10 +5433,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-16T23:49:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12151803",
       "manualName": false,
-      "passwordEnc": "Rg0SL4uoTLExUdfD:RiWQQNPO9e3rEeBFGMKZAw==:2bFTHCB+guGH",
+      "passwordEnc": "LO16RQunck6TuyCn:mM5LIK04DePOtS1Gml+LAg==:nczJtyfWT44t",
       "rawMetadata": {
         "id": 12151803,
         "email": null,
@@ -5390,7 +5452,7 @@
         "display_username": "638683927",
         "createdAtExternal": "2026-09-16T20:49:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5409,10 +5471,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-18T00:32:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12154346",
       "manualName": false,
-      "passwordEnc": "LDfOuP5/nyRi/R4U:soTQRm9EzKMcgl0wnnVTSg==:DnI3C9kB0OQb",
+      "passwordEnc": "uo8EqBiCxwufZ3U9:MZjiqHuydyjwp45cCFsaOQ==:m+ThySG0s6dZ",
       "rawMetadata": {
         "id": 12154346,
         "email": null,
@@ -5428,7 +5490,7 @@
         "display_username": "515396649",
         "createdAtExternal": "2026-09-17T13:40:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5447,10 +5509,10 @@
       "deletedAt": null,
       "expiresAt": "2026-11-20T22:02:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12155680",
       "manualName": false,
-      "passwordEnc": "syZaZ+gdkccZpssd:fYLTJtorVRqD8x7UDrMawA==:fFf8Qnbhe95Y",
+      "passwordEnc": "ZuExMe1djky6BJ9f:ycJV+P/V8FMzuEF/Hid+IA==:EKE3349DwRnb",
       "rawMetadata": {
         "id": 12155680,
         "email": null,
@@ -5466,7 +5528,7 @@
         "display_username": "996255784",
         "createdAtExternal": "2026-09-17T22:37:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5485,10 +5547,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-21T16:16:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12160071",
       "manualName": false,
-      "passwordEnc": "Pyl1M0p2j+PRZXMG:m0LWMdBGNWAniyweypsmhQ==:B3mT2tNEj6P5",
+      "passwordEnc": "ZjifrR5bqBPh1zhl:cwgv7557twEyB81tvHTA1A==:2lsyRQ09tRHY",
       "rawMetadata": {
         "id": 12160071,
         "email": null,
@@ -5504,7 +5566,7 @@
         "display_username": "567665851",
         "createdAtExternal": "2026-09-19T15:53:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5523,10 +5585,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-19T22:31:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12160627",
       "manualName": false,
-      "passwordEnc": "QSxqdhJyW1U3bdZD:oG9QxaGfkbTsvpMy3WEhoA==:AEgZHROya/4o",
+      "passwordEnc": "BgFZW4/Slii6Djgm:/Pk3nMNQEdeg9qhH88BzUw==:aaH7/+XLch12",
       "rawMetadata": {
         "id": 12160627,
         "email": null,
@@ -5542,7 +5604,7 @@
         "display_username": "381176767",
         "createdAtExternal": "2026-09-19T19:09:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5561,10 +5623,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-21T17:46:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12164155",
       "manualName": false,
-      "passwordEnc": "aj9hiun8T/x1cl+B:JV+UD4GztwwDFr9Jn3R5Lw==:NWegvph5/6lf",
+      "passwordEnc": "cLfr/cMP7wAD0hxX:0l+oPmK9sOh4zdA/7qu2bA==:6RTRQ45wawYE",
       "rawMetadata": {
         "id": 12164155,
         "email": null,
@@ -5580,7 +5642,7 @@
         "display_username": "933995241",
         "createdAtExternal": "2026-09-20T20:48:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5599,10 +5661,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-28T17:07:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12176821",
       "manualName": false,
-      "passwordEnc": "6CqmoB63PMJ3QK3y:4qzG+WATjLtSY1pgN9T/XQ==:j8MGkdf162pM",
+      "passwordEnc": "0n33/XICUnNp5OSi:+Jpr5mBj+ER5zeMH/hh1Iw==:gP3vP53xcdgP",
       "rawMetadata": {
         "id": 12176821,
         "email": null,
@@ -5618,7 +5680,7 @@
         "display_username": "977688799",
         "createdAtExternal": "2026-09-27T14:25:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5637,10 +5699,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-17T11:19:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12179772",
       "manualName": false,
-      "passwordEnc": "bfOqCxs0OnkTCIsy:5BJsbeBW0jtpheWmwWPS2Q==:qu2ARFktgFI4",
+      "passwordEnc": "2GRMhbW5VpDwhQci:RkzFBCotDos9AWMFg64Zrg==:URp20DXsmv0j",
       "rawMetadata": {
         "id": 12179772,
         "email": null,
@@ -5656,7 +5718,7 @@
         "display_username": "369765349",
         "createdAtExternal": "2026-09-28T23:34:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5675,10 +5737,10 @@
       "deletedAt": null,
       "expiresAt": "2026-10-30T01:43:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12181741",
       "manualName": false,
-      "passwordEnc": "Y04C+co+fOcTS7EY:hJrjbn6JueKfYVKY9Af3LQ==:QKkyoZHHDGad",
+      "passwordEnc": "dzR/rArin/QkN04j:Pnf0Ls+S6nksoz9aGWw0JQ==:nKc2YcUbUEL4",
       "rawMetadata": {
         "id": 12181741,
         "email": null,
@@ -5694,7 +5756,7 @@
         "display_username": "255328394",
         "createdAtExternal": "2026-09-29T22:43:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5713,10 +5775,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-18T22:39:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12201830",
       "manualName": false,
-      "passwordEnc": "e72qxbQJXO8dBYkE:WEIHMyk3WY0mOYht23n+aQ==:4vJA38CH7GMZ",
+      "passwordEnc": "oClocnfhsKYwZVOk:9P6DJJoo7tZOjO/mhMv+8w==:yU2gE6IE6d03",
       "rawMetadata": {
         "id": 12201830,
         "email": null,
@@ -5732,7 +5794,7 @@
         "display_username": "818845524",
         "createdAtExternal": "2026-10-07T22:38:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5751,10 +5813,10 @@
       "deletedAt": null,
       "expiresAt": "2026-11-10T19:19:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12209570",
       "manualName": false,
-      "passwordEnc": "KbBsDeA0LzzffYKR:AQiwsupuOM3iMY/ZAmeAsg==:dUR1tkjvVttV",
+      "passwordEnc": "NQDIqBUDu+x9J9q/:rSAxqL4mxSfbe65EnGoUsw==:6ZdmJFdHyL+W",
       "rawMetadata": {
         "id": 12209570,
         "email": null,
@@ -5770,7 +5832,7 @@
         "display_username": "358773964",
         "createdAtExternal": "2026-10-10T15:44:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5789,10 +5851,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-19T10:58:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12213323",
       "manualName": false,
-      "passwordEnc": "co1WeM4gBLIJuyX8:cskei+a8FLV1YIz6vA4Vrw==:viqZ/j1ZStx3",
+      "passwordEnc": "ZaSWv46BlwdP+3aY:ScKP9QmgWOSvD3jxyVJmFQ==:KXLKRxhjbpXj",
       "rawMetadata": {
         "id": 12213323,
         "email": null,
@@ -5808,7 +5870,7 @@
         "display_username": "572441879",
         "createdAtExternal": "2026-10-11T21:41:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5827,10 +5889,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-20T23:47:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12217677",
       "manualName": false,
-      "passwordEnc": "cODM68xUP5B/3KZS:RDaxgqgVbKS8YP7W5A893A==:oj7RLg2XLcQl",
+      "passwordEnc": "SYjHbS+EFUZsfw23:73M3rVSqYTE8mQghL6FY+Q==:lqRdAZIiAlDP",
       "rawMetadata": {
         "id": 12217677,
         "email": null,
@@ -5846,7 +5908,7 @@
         "display_username": "591551175",
         "createdAtExternal": "2026-10-13T21:31:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5865,10 +5927,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-17T11:34:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12219109",
       "manualName": false,
-      "passwordEnc": "WAtKlihi7pZu6jyI:tzxoBTgRi/nq3dSBPTcwUw==:HhNliG5Bw2+6",
+      "passwordEnc": "6RBt7b2TW1Keg/sM:kjyLKeEz1aRnqs3n5fM/Ug==:dTb7XqzZxK27",
       "rawMetadata": {
         "id": 12219109,
         "email": null,
@@ -5884,7 +5946,7 @@
         "display_username": "885448514",
         "createdAtExternal": "2026-10-14T14:03:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5903,10 +5965,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-17T14:13:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12222497",
       "manualName": false,
-      "passwordEnc": "XFYcm3Djsr8LMc4H:HIsn3Jw65K420rxP7yoB+g==:HXao5RPbJFcZ",
+      "passwordEnc": "iKjKjka1Qj753HB6:NGoj0FIjuwuGR3TpbYidaQ==:wrFS8SBVhzQZ",
       "rawMetadata": {
         "id": 12222497,
         "email": null,
@@ -5922,7 +5984,7 @@
         "display_username": "574242895",
         "createdAtExternal": "2026-10-15T21:31:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5941,10 +6003,10 @@
       "deletedAt": null,
       "expiresAt": "2026-11-16T23:38:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12226080",
       "manualName": false,
-      "passwordEnc": "NRj4dF9ElTFGu62T:FiLS3k0NbnIrBpe5i23OEQ==:SLkdmPXkBazg",
+      "passwordEnc": "Nzs4vFnruwDdSG7V:AAY3fBEm761MsoKpHv9CSw==:eBa7jsO4GjOu",
       "rawMetadata": {
         "id": 12226080,
         "email": null,
@@ -5960,7 +6022,7 @@
         "display_username": "321673764",
         "createdAtExternal": "2026-10-16T20:38:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -5979,10 +6041,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-17T17:47:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12227458",
       "manualName": false,
-      "passwordEnc": "NIBtPYNzITIDFdOk:vVvryt4Yu29MZFzSeAhqXg==:84H4QV+1rDoo",
+      "passwordEnc": "4r7VzeOQj64fvpra:uRuvqSjBtXZ+YpedNiMDMQ==:QIjH8+dSp0Wz",
       "rawMetadata": {
         "id": 12227458,
         "email": null,
@@ -5998,7 +6060,7 @@
         "display_username": "618363716",
         "createdAtExternal": "2026-10-17T11:41:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6017,10 +6079,10 @@
       "deletedAt": null,
       "expiresAt": "2026-11-21T00:16:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12237705",
       "manualName": false,
-      "passwordEnc": "tE//EFctaxtHU0kE:hjoQpbZD6sW5kKla7ZZM+g==:BJJvmgco1jSP",
+      "passwordEnc": "ZiJNfqYIWQuu1WAJ:YnmnshEsNuO4/YarS0G02A==:uxXzkPlcrB77",
       "rawMetadata": {
         "id": 12237705,
         "email": null,
@@ -6036,7 +6098,7 @@
         "display_username": "572424628",
         "createdAtExternal": "2026-10-20T21:16:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6055,10 +6117,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-21T17:13:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12238001",
       "manualName": false,
-      "passwordEnc": "CERBF0/x9Q0wF/se:7eaz0bjzbQSe37G+du6qVw==:UBZY44dv649y",
+      "passwordEnc": "YYZN50WmYOvLGLm/:SZbzYaXUBcL+VkNYuU1QFA==:qCTBijUqfHy5",
       "rawMetadata": {
         "id": 12238001,
         "email": null,
@@ -6074,7 +6136,7 @@
         "display_username": "542699376",
         "createdAtExternal": "2026-10-20T22:22:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6093,10 +6155,10 @@
       "deletedAt": null,
       "expiresAt": "2026-10-21T18:03:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12239496",
       "manualName": false,
-      "passwordEnc": "1yIeeu3hSUdTNBKC:1IKinDqvsPbMw+5g4CakDA==:q2DpEcSsYQeP",
+      "passwordEnc": "tPXSbiudOi1HYEBN:R+x0OqZLjxaKYmKtasZYzg==:d09Yo1Gl1534",
       "rawMetadata": {
         "id": 12239496,
         "email": null,
@@ -6112,7 +6174,7 @@
         "display_username": "<i class=\"fad fa-clock  text-warning \" data-toggle=\"tooltip\" data-original-title=\"Sou um Teste\"></i> 933344293",
         "createdAtExternal": "2026-10-21T15:03:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": true,
       "planPriceCents": null
     },
@@ -6131,10 +6193,10 @@
       "deletedAt": null,
       "expiresAt": "2026-10-22T17:03:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12242654",
       "manualName": false,
-      "passwordEnc": "Uh2g6YmDDNXAdG0Y:DgHfl63tmpVpgrrXxTQShg==:9hT+4kuaA4eT",
+      "passwordEnc": "GnlAim6xzB4h26yz:vaX0dxrI7YMAUaCq2HoeUA==:zbS3Uy/F41Bw",
       "rawMetadata": {
         "id": 12242654,
         "email": null,
@@ -6150,7 +6212,7 @@
         "display_username": "<i class=\"fad fa-clock  text-warning \" data-toggle=\"tooltip\" data-original-title=\"Sou um Teste\"></i> 147682212",
         "createdAtExternal": "2026-10-22T14:03:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": true,
       "planPriceCents": null
     },
@@ -6169,10 +6231,10 @@
       "deletedAt": null,
       "expiresAt": "2026-10-22T21:09:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12243409",
       "manualName": false,
-      "passwordEnc": "JHKJrGij5eH17UD2:dpF7g0YhzE+gum/n32K/HQ==:+inQWAgmOwIu",
+      "passwordEnc": "iF0nXu124027XBhv:/2n2O8LNJrh+G17u0tP3AQ==:r0TtcKk7ouHL",
       "rawMetadata": {
         "id": 12243409,
         "email": null,
@@ -6188,7 +6250,7 @@
         "display_username": "<i class=\"fad fa-clock  text-warning \" data-toggle=\"tooltip\" data-original-title=\"Sou um Teste\"></i> 965619594",
         "createdAtExternal": "2026-10-22T18:09:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": true,
       "planPriceCents": null
     },
@@ -6207,10 +6269,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-25T12:57:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12252880",
       "manualName": false,
-      "passwordEnc": "B1UVwPTNNG+Lyffb:vss8lB/F267LP05px5BHcA==:UYf8HhTjqIBv",
+      "passwordEnc": "PICi/WivEc5hwWql:8xsHlTjmCMVMMHt8pesoHg==:fcEG6WKZvKc5",
       "rawMetadata": {
         "id": 12252880,
         "email": null,
@@ -6226,7 +6288,7 @@
         "display_username": "657559192",
         "createdAtExternal": "2026-10-24T21:47:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6245,10 +6307,10 @@
       "deletedAt": null,
       "expiresAt": "2027-01-01T18:29:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12261637",
       "manualName": false,
-      "passwordEnc": "+Fz9QkguhlxtkzBf:q+C0I7sjS43KnHsbUOQnPQ==:NBrPtBycZiVC",
+      "passwordEnc": "vKfP0jN8j6Ojq1B8:MXFwmPfWxCo+NXGSR0Ex7w==:50Jk+vBJnwPh",
       "rawMetadata": {
         "id": 12261637,
         "email": null,
@@ -6264,7 +6326,7 @@
         "display_username": "178582324",
         "createdAtExternal": "2026-10-28T19:58:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6283,10 +6345,10 @@
       "deletedAt": null,
       "expiresAt": "2027-01-01T18:22:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12268102",
       "manualName": false,
-      "passwordEnc": "5ccAXWToQpQ/Okez:THxRtm/DSSCIVjPglbuU0w==:cltKJSYAVCnt",
+      "passwordEnc": "TuyfgvICC3e2r5lP:3dZouXahK3H3vbb13IUlKA==:/i//v0oFJOxN",
       "rawMetadata": {
         "id": 12268102,
         "email": null,
@@ -6302,7 +6364,7 @@
         "display_username": "665415431",
         "createdAtExternal": "2026-10-30T20:22:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6321,10 +6383,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-01T20:25:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12272912",
       "manualName": false,
-      "passwordEnc": "fGN3wG/gRUmeJiXQ:TtwHd5tlpoMXrKPs6dLYHQ==:1MjBACSttZGJ",
+      "passwordEnc": "uBRgZcm/AOau1mDW:gmr9MPtAOElEq83Ph/3eXQ==:5dbLR855r5dP",
       "rawMetadata": {
         "id": 12272912,
         "email": null,
@@ -6340,7 +6402,7 @@
         "display_username": "778359634",
         "createdAtExternal": "2026-11-01T17:25:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6359,10 +6421,10 @@
       "deletedAt": null,
       "expiresAt": "2026-11-06T02:17:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12285701",
       "manualName": false,
-      "passwordEnc": "3GDSQxTFXsDCdbiC:oxIjnV1EVHyRR2X52swhnQ==:wWefhAPxFxj1",
+      "passwordEnc": "xcsfP6nRAs/tBvlL:9emgFDuUh2DrtbCKMrS5Tw==:FYdU00GLK2YM",
       "rawMetadata": {
         "id": 12285701,
         "email": null,
@@ -6378,7 +6440,7 @@
         "display_username": "<i class=\"fad fa-clock  text-warning \" data-toggle=\"tooltip\" data-original-title=\"Sou um Teste\"></i> 526657623",
         "createdAtExternal": "2026-11-05T23:17:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": true,
       "planPriceCents": null
     },
@@ -6396,12 +6458,12 @@
       "whatsapp": "5571994152027",
       "createdAt": "2026-12-03T13:36:49.057Z",
       "deletedAt": null,
-      "expiresAt": "2026-12-07T23:59:59.000Z",
+      "expiresAt": "2026-12-07T00:24:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-04T11:13:21.019Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12288303",
       "manualName": false,
-      "passwordEnc": "/szJ/BmvgG2MbMNW:cDrNpfUlVSzZU0ncHBNxLA==:7Hnlf6a5Txic",
+      "passwordEnc": "zLJZlVLwSsrmjZtG:xX1AZj3TgzprAGQOKcE4kQ==:FF8tokaL8Uip",
       "rawMetadata": {
         "id": 12288303,
         "email": null,
@@ -6417,7 +6479,7 @@
         "display_username": "647385272",
         "createdAtExternal": "2026-11-06T21:24:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": 3000
     },
@@ -6436,10 +6498,10 @@
       "deletedAt": null,
       "expiresAt": "2026-11-07T15:08:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12289714",
       "manualName": false,
-      "passwordEnc": "b/S2ATEOrrRLCC51:ekXmigCpmdWrtuxkEbVK9A==:ipcD4Fm7FvFi",
+      "passwordEnc": "qr5Yob5gCtwLZMCf:lmh6SRdGPpytz6B4jfdWKw==:EpP6sF5q1HeI",
       "rawMetadata": {
         "id": 12289714,
         "email": null,
@@ -6455,7 +6517,7 @@
         "display_username": "<i class=\"fad fa-clock  text-warning \" data-toggle=\"tooltip\" data-original-title=\"Sou um Teste\"></i> 631418172",
         "createdAtExternal": "2026-11-07T12:08:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": true,
       "planPriceCents": null
     },
@@ -6474,10 +6536,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-16T01:34:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12308058",
       "manualName": false,
-      "passwordEnc": "wIfHeV5oTW0rwn/Z:cGmOvv0rgHZtYIRnA8bpew==:1PU3GWWcOyLM",
+      "passwordEnc": "5PAOuoY1v4r8V5d4:wUMsgss2JRJcDVW1RDLmWw==:c8OSFFZD3bOw",
       "rawMetadata": {
         "id": 12308058,
         "email": null,
@@ -6493,7 +6555,7 @@
         "display_username": "561417163",
         "createdAtExternal": "2026-11-15T22:34:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6512,10 +6574,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-19T21:59:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12314006",
       "manualName": false,
-      "passwordEnc": "ja6e0cyNvq3blMx7:GfL5wao1hbOmCAnddbT+Ug==:TlQw5/AlF1FY",
+      "passwordEnc": "yzd2VY3BL+8MmE/Z:WylHPqnKpuSsu6jlGMbkGw==:uNeQ68Cu9Q82",
       "rawMetadata": {
         "id": 12314006,
         "email": null,
@@ -6531,7 +6593,7 @@
         "display_username": "589492464",
         "createdAtExternal": "2026-11-18T23:11:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6550,10 +6612,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-20T01:30:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12317666",
       "manualName": false,
-      "passwordEnc": "QzAACNfoDLgRxnnk:J9ulgXXkMYbbCEW8kI/3nQ==:BMyWW5zBq1jc",
+      "passwordEnc": "CSzh94V9UQlcN2yO:ViZKrKrg6BSomcvhUdcmSQ==:DRW1WAlkbqqM",
       "rawMetadata": {
         "id": 12317666,
         "email": null,
@@ -6569,7 +6631,7 @@
         "display_username": "826846761",
         "createdAtExternal": "2026-11-19T22:30:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6588,10 +6650,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-21T02:06:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12320374",
       "manualName": false,
-      "passwordEnc": "uEAKzRMaL2mC1HFk:fwmsCbRXSyGfp0La3umk7w==:d2gPNZ2iVI5x",
+      "passwordEnc": "LbJVIbpBewJZkUPm:xPzS7IAgnJ+6CpoM4yswiQ==:5lkZIqkXtEvW",
       "rawMetadata": {
         "id": 12320374,
         "email": null,
@@ -6606,7 +6668,7 @@
         "display_username": "292478143",
         "createdAtExternal": "2026-11-21T02:06:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": true,
       "planPriceCents": null
     },
@@ -6625,10 +6687,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-22T13:30:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12320893",
       "manualName": false,
-      "passwordEnc": "WR9LnBH2WxYSH8pD:KxEpi0dVl0R9AygGbUAHnA==:iYBeRL7uh9f5",
+      "passwordEnc": "xJJVfbNcuZpAyO0i:jeeh0baOEnQt46KLL7JaPg==:yAum4dZ1aR3p",
       "rawMetadata": {
         "id": 12320893,
         "email": null,
@@ -6644,7 +6706,7 @@
         "display_username": "244697944",
         "createdAtExternal": "2026-11-21T15:32:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6663,10 +6725,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-21T22:34:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12321374",
       "manualName": false,
-      "passwordEnc": "e9uIKUHclYwe8BkB:/n5lndbSMO0rVLVu39QpkA==:VIzUJL88qtkT",
+      "passwordEnc": "Kv5p8RBTJT3s55ad:VpkayEwH7yEgoeuN9bqDWA==:B29cLeoCkpZz",
       "rawMetadata": {
         "id": 12321374,
         "email": null,
@@ -6682,7 +6744,7 @@
         "display_username": "435487836",
         "createdAtExternal": "2026-11-21T19:01:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6701,10 +6763,10 @@
       "deletedAt": null,
       "expiresAt": "2026-11-25T22:53:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12328858",
       "manualName": false,
-      "passwordEnc": "k2X7XTtcNJmb0ViY:wofOFtiExgxaA7Tj252ifA==:qdbZOWGwRWf3",
+      "passwordEnc": "gW8tdSmxBg/lLdEI:GNwJQ5zX6urYrbP8zzY57A==:XxctEY3ikqV4",
       "rawMetadata": {
         "id": 12328858,
         "email": null,
@@ -6720,7 +6782,7 @@
         "display_username": "<i class=\"fad fa-clock  text-warning \" data-toggle=\"tooltip\" data-original-title=\"Sou um Teste\"></i> 314838759",
         "createdAtExternal": "2026-11-25T19:53:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": true,
       "planPriceCents": null
     },
@@ -6739,10 +6801,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-29T02:57:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12335748",
       "manualName": false,
-      "passwordEnc": "eyEPdPTtJt2c+Sa2:VYCuALncmwrVJO0f08Y0WA==:2jpohqQYnzmz",
+      "passwordEnc": "6GsgnUxs46V8+Pga:xKUrsHt3AUZmsG4PLA0PUg==:YXeR/sX15r2M",
       "rawMetadata": {
         "id": 12335748,
         "email": null,
@@ -6758,7 +6820,7 @@
         "display_username": "533913829",
         "createdAtExternal": "2026-11-28T22:31:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6777,10 +6839,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-30T11:10:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12338395",
       "manualName": false,
-      "passwordEnc": "Rh8gHoIHVZT/fV0k:bD1zsV2KazPahYo8rxqKOA==:S6ey638LB3Ob",
+      "passwordEnc": "QM+usPwxvnMgB2ai:Nou+isjyu/H9FE0Y9WhDwg==:4SYGZva1xabL",
       "rawMetadata": {
         "id": 12338395,
         "email": null,
@@ -6796,7 +6858,7 @@
         "display_username": "844112452",
         "createdAtExternal": "2026-11-29T23:06:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6815,10 +6877,10 @@
       "deletedAt": null,
       "expiresAt": "2027-02-02T16:52:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12342614",
       "manualName": false,
-      "passwordEnc": "0P/KX3t4Z9drNGiL:QR6wrbJQy8t8LMfb96i+Ag==:gjF6Obd/lrb7",
+      "passwordEnc": "vwTUwVrzuujbVUtf:UC9gJ97DrVIoLSK81LwDvw==:GPOKwBFiTJ/4",
       "rawMetadata": {
         "id": 12342614,
         "email": null,
@@ -6834,7 +6896,7 @@
         "display_username": "411951424",
         "createdAtExternal": "2026-12-02T13:52:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": null
     },
@@ -6893,10 +6955,10 @@
       "deletedAt": null,
       "expiresAt": "2026-12-03T16:05:00.000Z",
       "syncError": false,
-      "updatedAt": "2026-12-03T19:27:46.538Z",
+      "updatedAt": "2026-12-04T12:45:40.404Z",
       "externalId": "12345559",
       "manualName": false,
-      "passwordEnc": "AFbp1HaarGk4iO/t:lz8j19GeLV8SXJYRwoIA2Q==:byJyP3mPVWPb",
+      "passwordEnc": "cnIRsEkf6PUhhGmI:khzKZ37R7eYB9uMUbLfCsw==:VtGBYK1Sh3as",
       "rawMetadata": {
         "id": 12345559,
         "email": null,
@@ -6913,7 +6975,7 @@
         "display_username": "<i class=\"fad fa-clock  text-warning \" data-toggle=\"tooltip\" data-original-title=\"Sou um Teste\"></i> 914649863",
         "createdAtExternal": "2026-12-03T13:05:00.000Z"
       },
-      "lastSyncedAt": "2026-12-03T19:27:46.538Z",
+      "lastSyncedAt": "2026-12-04T12:45:40.404Z",
       "pendingReview": false,
       "planPriceCents": 3000
     },
@@ -11687,12 +11749,12 @@
       "id": "gtw_e5bf7fcea877d456",
       "label": "Mercado Pago",
       "active": true,
-      "sandbox": true,
+      "sandbox": false,
       "provider": "MERCADO_PAGO",
       "tenantId": "tnt_20d8dae0c18fbb3b",
       "apiKeyEnc": "SiUzJVG6XtRaXYAl:6Sw/llo0p54TsDAHsttJWQ==:R3y3cEu+D5sPm+NXxcBh5XuJUR/q9Gpj6a8ysVpf0QQB3lQuSxpZIPOgmbMuHPq6/l9umx9CG1fTF0LFDXcoAlmRw+TAnG0DVP3e",
       "createdAt": "2026-12-04T12:16:17.569Z",
-      "updatedAt": "2026-12-04T12:16:17.569Z",
+      "updatedAt": "2026-12-04T12:42:59.128Z",
       "clientIdEnc": "kJahmkF00DD5BAB+:dQQ8SFJG3vO6sA9qNsixpw==:HLPDsSDEhBD3aNkWNn2q06vzdYZEzrg=",
       "clientSecretEnc": "",
       "webhookSecretEnc": ""
@@ -11704,12 +11766,12 @@
       "label": "Gateway Teste",
       "sandbox": false,
       "active": true,
-      "apiKeyEnc": "EmzPxPX+0CbolnAT:nYHR37OW4T92yNoDY27k5A==:UC45FlBiyksEqejbfr8u1Jc9mQ==",
+      "apiKeyEnc": "RUVrIWfXF69p/cm6:9SXVNmMy55J1icKDflRImg==:Z9OzzPtSlRVXWfUqNoApngrtEA==",
       "clientIdEnc": "",
       "clientSecretEnc": "",
       "webhookSecretEnc": "",
-      "createdAt": "2026-12-04T12:37:00.839Z",
-      "updatedAt": "2026-12-04T12:37:00.839Z"
+      "createdAt": "2026-12-04T12:50:46.849Z",
+      "updatedAt": "2026-12-04T12:50:46.849Z"
     },
     {
       "id": "gtw_audit_pbk",
@@ -11718,12 +11780,12 @@
       "label": "Gateway Teste",
       "sandbox": false,
       "active": true,
-      "apiKeyEnc": "SO1av7cDT/Xh284D:R6vHKDUhhkxsajCN7CZRLA==:IIouvD414BpKVpup",
+      "apiKeyEnc": "0HbMHPzADIg6+ehO:Pncg+ZCj8RA1EhWW+5u2lg==:Q7GyqFL3g22EM61d",
       "clientIdEnc": "",
       "clientSecretEnc": "",
       "webhookSecretEnc": "",
-      "createdAt": "2026-12-04T12:37:00.839Z",
-      "updatedAt": "2026-12-04T12:37:00.839Z"
+      "createdAt": "2026-12-04T12:50:46.849Z",
+      "updatedAt": "2026-12-04T12:50:46.849Z"
     }
   ],
   "pixCharges": [
@@ -18957,9 +19019,9 @@
       "qrCodeDataUrl": "data:image/png;base64,abc",
       "status": "PAID",
       "sandbox": false,
-      "expiresAt": "2026-12-04T13:37:00.839Z",
-      "paidAt": "2026-12-04T12:37:00.983Z",
-      "createdAt": "2026-12-04T12:37:00.838Z"
+      "expiresAt": "2026-12-04T13:50:46.849Z",
+      "paidAt": "2026-12-04T12:50:46.985Z",
+      "createdAt": "2026-12-04T12:50:46.848Z"
     },
     {
       "id": "pix_audit_pbk",
@@ -18975,9 +19037,9 @@
       "qrCodeDataUrl": "data:image/png;base64,abc",
       "status": "PAID",
       "sandbox": false,
-      "expiresAt": "2026-12-04T13:37:00.839Z",
-      "paidAt": "2026-12-04T12:37:01.246Z",
-      "createdAt": "2026-12-04T12:37:00.838Z"
+      "expiresAt": "2026-12-04T13:50:46.849Z",
+      "paidAt": "2026-12-04T12:50:47.238Z",
+      "createdAt": "2026-12-04T12:50:46.848Z"
     },
     {
       "id": "pix_audit_sandbox",
@@ -18992,9 +19054,9 @@
       "qrCodeDataUrl": "data:image/png;base64,abc",
       "status": "PENDING",
       "sandbox": true,
-      "expiresAt": "2026-12-04T13:37:00.839Z",
+      "expiresAt": "2026-12-04T13:50:46.849Z",
       "paidAt": null,
-      "createdAt": "2026-12-04T12:37:00.838Z"
+      "createdAt": "2026-12-04T12:50:46.848Z"
     }
   ],
   "invoices": [
@@ -27531,7 +27593,7 @@
       "apiUrl": "https://evolution-demo.exemplo.com",
       "tenantId": "tnt_20d8dae0c18fbb3b",
       "apiKeyEnc": "2NEevEbCY+0BZN5R:DFGQe7vzuo/gQXQtzLSJlw==:Lf1ODXrScf6Ro1lSqUyimdce+UoX",
-      "updatedAt": "2026-12-04T11:47:11.408Z",
+      "updatedAt": "2026-12-04T12:41:50.428Z",
       "botFallback": {
         "text": "",
         "mediaType": "text"
@@ -34043,7 +34105,7 @@
       "aiIsAdminOwner": true,
       "sessionClosedAt": null,
       "aiMatchedTenantId": null,
-      "lastInteractionAt": "2026-12-03T19:19:53.206Z",
+      "lastInteractionAt": "2026-12-04T12:50:26.584Z",
       "lastTestCreatedAt": "2026-12-03T14:20:29.522Z",
       "whatsappNormalized": "557184028710"
     },
@@ -34079,6 +34141,17 @@
       "lastInteractionAt": "2026-12-04T12:18:01.748Z",
       "lastTestCreatedAt": null,
       "whatsappNormalized": "557194152027"
+    },
+    {
+      "id": "bot_34c22684475a1bfb",
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "aiHistory": [],
+      "pausedUntil": null,
+      "aiSupportMode": false,
+      "sessionClosedAt": null,
+      "lastInteractionAt": "2026-12-04T12:39:14.573Z",
+      "lastTestCreatedAt": null,
+      "whatsappNormalized": "557191468204"
     }
   ],
   "aiDailyQuotas": [],
@@ -36058,14 +36131,14 @@
   "quotes": [],
   "logs": [
     {
-      "id": "log_93ef0294f2f611ed",
-      "createdAt": "2026-12-04T12:37:01.323Z",
+      "id": "log_8d0fd664cb97f7c9",
+      "createdAt": "2026-12-04T12:50:47.320Z",
       "tenantId": "tnt_golive_audit",
       "action": "WEBHOOK_RECONCILED",
       "engine": "PIX_WEBHOOK",
       "status": "SUCCESS",
       "summary": "Cobrança Pix CUS_PBK_REAL_01 conciliada via webhook (PAGBANK).",
-      "durationMs": 77,
+      "durationMs": 82,
       "sandbox": false,
       "errorScreenshot": null,
       "metadata": {
@@ -36078,8 +36151,8 @@
       }
     },
     {
-      "id": "log_459c756216a8990d",
-      "createdAt": "2026-12-04T12:37:01.161Z",
+      "id": "log_af496452c16bd332",
+      "createdAt": "2026-12-04T12:50:47.152Z",
       "tenantId": "tnt_golive_audit",
       "action": "WEBHOOK_RECEIVED",
       "engine": "PIX_WEBHOOK",
@@ -36095,14 +36168,14 @@
       }
     },
     {
-      "id": "log_84ab4307bc6f5f45",
-      "createdAt": "2026-12-04T12:37:01.064Z",
+      "id": "log_063d77e8061610af",
+      "createdAt": "2026-12-04T12:50:47.068Z",
       "tenantId": "tnt_golive_audit",
       "action": "WEBHOOK_RECONCILED",
       "engine": "PIX_WEBHOOK",
       "status": "SUCCESS",
       "summary": "Cobrança Pix CUS_MP_REAL_01 conciliada via webhook (MERCADO_PAGO).",
-      "durationMs": 81,
+      "durationMs": 83,
       "sandbox": false,
       "errorScreenshot": null,
       "metadata": {
@@ -36115,8 +36188,8 @@
       }
     },
     {
-      "id": "log_05ed9eb8d222dc28",
-      "createdAt": "2026-12-04T12:37:00.857Z",
+      "id": "log_45895b0b8d7bc2b8",
+      "createdAt": "2026-12-04T12:50:46.895Z",
       "tenantId": "tnt_golive_audit",
       "action": "WEBHOOK_RECEIVED",
       "engine": "PIX_WEBHOOK",
@@ -36130,6 +36203,152 @@
         "txid": "CUS_MP_REAL_01",
         "status": "PENDING"
       }
+    },
+    {
+      "id": "log_a66f94db51a3575b",
+      "action": "WEBHOOK_RECEIVED",
+      "engine": "PIX_WEBHOOK",
+      "status": "SUCCESS",
+      "sandbox": true,
+      "summary": "Webhook recebido de PAGBANK (txid: PBK_NONEXISTENT) sem cobrança pendente correspondente.",
+      "metadata": {
+        "txid": "PBK_NONEXISTENT",
+        "status": "PAID",
+        "gateway": "PAGBANK"
+      },
+      "tenantId": "tnt_oauth_test",
+      "createdAt": "2026-12-04T12:50:35.037Z",
+      "durationMs": 0,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_49131fd573d96a89",
+      "action": "WHATSAPP_BOT_MENU",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [MENU] para 557184028710 (628776218).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "MENU",
+        "whatsappNormalized": "557184028710"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T12:50:12.762Z",
+      "durationMs": 16768,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_c11fbb1fc8d3e68a",
+      "action": "SEND_WHATSAPP",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Credenciais enviadas via WhatsApp (Baileys) para 5571984028710.",
+      "metadata": {
+        "instance": "atendimento-principal",
+        "whatsapp": "5571984028710",
+        "customerId": "cus_40c604775710f83b"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T12:46:34.978Z",
+      "durationMs": 3446,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_5f68b9fba8ced4f7",
+      "action": "UPDATE_CUSTOMER",
+      "engine": "LOCAL_ORCHESTRATOR",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Dados de \"628776218\" atualizados.",
+      "metadata": {
+        "operator": "vonsantos2016@gmail.com",
+        "customerId": "cus_40c604775710f83b",
+        "payloadAfter": "{\"name\":\"628776218\",\"manualName\":false,\"status\":\"EXPIRING\",\"expiresAt\":\"2026-12-04T23:59:59.000Z\",\"planId\":\"pln_31906a6b58d095d8\",\"serverId\":\"srv_3709b077722b7cc6\"}",
+        "payloadBefore": "{\"name\":\"628776218\",\"manualName\":false,\"status\":\"EXPIRING\",\"expiresAt\":\"2026-12-04T15:45:00.000Z\",\"planId\":\"pln_31906a6b58d095d8\",\"serverId\":\"srv_3709b077722b7cc6\"}"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T12:46:14.217Z",
+      "durationMs": 18,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_363b600c871d35ad",
+      "action": "SYNC_SERVER_DATA",
+      "engine": "WEB_SESSION",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Sincronização em 2 página(s): 75 encontrados, 1 novos, 74 atualizados (10 pendentes). Saldo: 9.93 créditos.",
+      "metadata": {
+        "operator": "vonsantos2016@gmail.com",
+        "serverId": "srv_3709b077722b7cc6",
+        "authStatus": "AUTHENTICATED",
+        "httpStatus": 200,
+        "endpointUsed": "https://acessopainel2.com/sys/api.php?action=get_clients&reseller=68177",
+        "failureReason": null,
+        "pagesConsulted": 2,
+        "responseTimeMs": 119,
+        "batchesProcessed": 2,
+        "connectionStatus": "CONNECTED",
+        "updatedCustomers": 74,
+        "importedCustomers": 1,
+        "customersProcessed": 75,
+        "pendingReviewCount": 10
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T12:45:44.055Z",
+      "durationMs": 6127,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_0c9437068a64e62b",
+      "action": "WHATSAPP_CONNECTED",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "WhatsApp conectado via Baileys (557196121806).",
+      "metadata": {
+        "pushName": "Von Santos Digital",
+        "phoneNumber": "557196121806"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T12:41:50.492Z",
+      "durationMs": 50,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_cfd64afa6bbc04a4",
+      "action": "WHATSAPP_BOT_FALLBACK",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "Chatbot respondeu [FALLBACK] para 557191468204 (Maicon eliana).",
+      "metadata": {
+        "delivered": true,
+        "actionTaken": "FALLBACK",
+        "whatsappNormalized": "557191468204"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T12:39:24.006Z",
+      "durationMs": 9433,
+      "errorScreenshot": null
+    },
+    {
+      "id": "log_85065c07acf847d3",
+      "action": "WHATSAPP_CONNECTED",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "WhatsApp conectado via Baileys (557196121806).",
+      "metadata": {
+        "pushName": "Von Santos Digital",
+        "phoneNumber": "557196121806"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T12:37:16.846Z",
+      "durationMs": 50,
+      "errorScreenshot": null
     },
     {
       "id": "log_306fb8936050fa7e",
@@ -45111,159 +45330,6 @@
       "tenantId": "tnt_92a79bebb71edcba",
       "createdAt": "2026-12-02T02:06:59.881Z",
       "durationMs": 0,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_3a6e610d8d4ccd23",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_PLUS_3] Fatura P3BA70CAC884E2C65E96E9 (R$ 35,00) gerada para Cliente D+3 via Mercado Pago.",
-      "metadata": {
-        "txid": "P3BA70CAC884E2C65E96E9",
-        "stage": "D_PLUS_3",
-        "invoiceId": "inv_1f158cb4c148bc7f",
-        "customerId": "cus_783b6fdfa86bb38b",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_92a79bebb71edcba",
-      "createdAt": "2026-12-02T02:06:59.860Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_a93d089868bfc078",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_PLUS_1] Fatura D1D1BA5324B23DA29ED885 (R$ 35,00) gerada para Cliente D1 via Mercado Pago.",
-      "metadata": {
-        "txid": "D1D1BA5324B23DA29ED885",
-        "stage": "D_PLUS_1",
-        "invoiceId": "inv_433fb7946f392974",
-        "customerId": "cus_61b8a7239b4c4dc2",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_92a79bebb71edcba",
-      "createdAt": "2026-12-02T02:06:59.832Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_c394e952d33a1339",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_ZERO] Fatura D0A93CEFE49C20F743E609 (R$ 35,00) gerada para Cliente D0 via Mercado Pago.",
-      "metadata": {
-        "txid": "D0A93CEFE49C20F743E609",
-        "stage": "D_ZERO",
-        "invoiceId": "inv_facb127145a87616",
-        "customerId": "cus_b9d17ce4fdda3225",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_92a79bebb71edcba",
-      "createdAt": "2026-12-02T02:06:59.804Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_5ff01aa9be14745a",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_MINUS_1] Fatura M1FB9356B5D943CF9EEA97 (R$ 35,00) gerada para Cliente D-1 via Mercado Pago.",
-      "metadata": {
-        "txid": "M1FB9356B5D943CF9EEA97",
-        "stage": "D_MINUS_1",
-        "invoiceId": "inv_e0b72ff295168485",
-        "customerId": "cus_6127e11c6c344da4",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_92a79bebb71edcba",
-      "createdAt": "2026-12-02T02:06:59.775Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_ff941c09c897affe",
-      "action": "COLLECTION_SEQUENCE_DISPATCH",
-      "engine": "PIX_MERCADO_PAGO+BAILEYS",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "[D_MINUS_3] Fatura D3B5414DE059AB6BF11FA4 (R$ 35,00) gerada para Cliente D3 via Mercado Pago.",
-      "metadata": {
-        "txid": "D3B5414DE059AB6BF11FA4",
-        "stage": "D_MINUS_3",
-        "invoiceId": "inv_6538a3c980503f8e",
-        "customerId": "cus_cdb84056d684ea22",
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_92a79bebb71edcba",
-      "createdAt": "2026-12-02T02:06:59.730Z",
-      "durationMs": 95,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_ddbf045c513ff399",
-      "action": "WEBHOOK_RECONCILED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pagamento Pix LOJ_1796176227686 confirmado via MERCADO_PAGO. Cliente Lucas Comprador renovado automaticamente.",
-      "metadata": {
-        "txid": "LOJ_1796176227686",
-        "gateway": "MERCADO_PAGO",
-        "customer": "Lucas Comprador",
-        "amountCents": 4500,
-        "remoteRenewed": true,
-        "whatsappReceiptSent": false
-      },
-      "tenantId": "tnt_373891d0f6d66051",
-      "createdAt": "2026-12-02T01:50:27.705Z",
-      "durationMs": 19,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_7d758fe84e9ddab8",
-      "action": "STORE_ORDER_DELIVERED",
-      "engine": "STORE_FULFILLMENT",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pedido da loja \"Voucher App 12 Meses\" pago por Lucas Comprador. 1 código(s) entregue(s).",
-      "metadata": {
-        "txid": "LOJ_1796176227686",
-        "orderId": "ord_a6ad1712fdbcaf63",
-        "deliveredCount": 1,
-        "whatsappDelivered": false
-      },
-      "tenantId": "tnt_373891d0f6d66051",
-      "createdAt": "2026-12-02T01:50:27.693Z",
-      "durationMs": 7,
-      "errorScreenshot": null
-    },
-    {
-      "id": "log_276438088a659e00",
-      "action": "WEBHOOK_RECONCILED",
-      "engine": "PIX_WEBHOOK",
-      "status": "SANDBOX",
-      "sandbox": true,
-      "summary": "Pagamento Pix D333FED2EA03A3AEF3A1BD confirmado via MERCADO_PAGO. Cliente Cliente D3 renovado automaticamente.",
-      "metadata": {
-        "txid": "D333FED2EA03A3AEF3A1BD",
-        "gateway": "MERCADO_PAGO",
-        "customer": "Cliente D3",
-        "amountCents": 3500,
-        "remoteRenewed": true,
-        "whatsappReceiptSent": false
-      },
-      "tenantId": "tnt_861c0bc9b851db86",
-      "createdAt": "2026-12-02T01:50:27.678Z",
-      "durationMs": 6,
       "errorScreenshot": null
     }
   ],

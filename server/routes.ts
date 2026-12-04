@@ -1319,6 +1319,7 @@ export function createApiRouter(): express.Router {
       const mpUserId = String(tokenJson.user_id || '');
 
       let nickname = 'Conta Conectada MP';
+      let mpUserEmail: string | undefined;
       try {
         const userResp = await fetch('https://api.mercadopago.com/users/me', {
           signal: AbortSignal.timeout(5000),
@@ -1327,6 +1328,9 @@ export function createApiRouter(): express.Router {
         const userJson = (await userResp.json().catch(() => null)) as Record<string, unknown> | null;
         if (userJson?.nickname || userJson?.first_name) {
           nickname = String(userJson.nickname || userJson.first_name);
+        }
+        if (userJson?.email) {
+          mpUserEmail = String(userJson.email).trim().toLowerCase() || undefined;
         }
       } catch {
         // ignore optional profile lookup failure
@@ -1346,6 +1350,7 @@ export function createApiRouter(): express.Router {
         gateway.oauthRefreshTokenEnc = refreshToken ? encryptSecret(refreshToken) : '';
         gateway.oauthTokenExpiresAt = expiresAtIso;
         gateway.oauthUserNickname = nickname;
+        gateway.oauthUserEmail = mpUserEmail || gateway.oauthUserEmail;
         gateway.oauthUserId = mpUserId;
         gateway.updatedAt = now;
       } else {
@@ -1365,6 +1370,7 @@ export function createApiRouter(): express.Router {
           oauthRefreshTokenEnc: refreshToken ? encryptSecret(refreshToken) : '',
           oauthTokenExpiresAt: expiresAtIso,
           oauthUserNickname: nickname,
+          oauthUserEmail: mpUserEmail,
           oauthUserId: mpUserId,
           createdAt: now,
           updatedAt: now,
@@ -3229,6 +3235,8 @@ export function createApiRouter(): express.Router {
         description: `${plan?.name || 'Renovação'} - ${customer.name}`,
         customerName: customer.name,
         customerEmail: customer.email || undefined,
+        customerPhone: customer.whatsapp || undefined,
+        customerId: customer.id,
         customerCpfCnpj: customer.cpfCnpj || undefined,
         webhookUrl,
         txidPrefix: 'CUS',
@@ -3339,6 +3347,8 @@ export function createApiRouter(): express.Router {
         description: `${plan?.name || 'Renovação'} - ${customer.name}`,
         customerName: customer.name,
         customerEmail: customer.email || undefined,
+        customerPhone: customer.whatsapp || undefined,
+        customerId: customer.id,
         customerCpfCnpj: customer.cpfCnpj || undefined,
         webhookUrl,
         txidPrefix: 'CHG',
@@ -3968,8 +3978,13 @@ export function createApiRouter(): express.Router {
             String(json?.message || `Mercado Pago recusou a credencial (HTTP ${resp.status}).`),
           );
         }
-        if (gateway.oauthConnected && json.nickname) {
-          gateway.oauthUserNickname = String(json.nickname);
+        if (json.email || (gateway.oauthConnected && json.nickname)) {
+          if (gateway.oauthConnected && json.nickname) {
+            gateway.oauthUserNickname = String(json.nickname);
+          }
+          if (json.email) {
+            gateway.oauthUserEmail = String(json.email).trim().toLowerCase();
+          }
           gateway.updatedAt = new Date().toISOString();
           persistStore();
         }
@@ -4064,6 +4079,7 @@ export function createApiRouter(): express.Router {
         merchantName: tenant.name,
         description: `Validação Pix R$ 1,00 - ${gateway.label}`,
         customerName: tenant.name,
+        customerId: tenant.id,
         webhookUrl,
         txidPrefix: 'TST',
       });
@@ -4767,6 +4783,8 @@ export function createApiRouter(): express.Router {
         merchantName: tenant.name,
         description: `Orçamento - ${description}`,
         customerName: quote.customerName,
+        customerPhone: quote.customerPhone || undefined,
+        customerId: quote.id,
         webhookUrl,
         txidPrefix: 'QTE',
       });
@@ -5100,6 +5118,7 @@ export function createApiRouter(): express.Router {
         merchantName: tenant.name,
         description: `${item.name} x${quantity} - ${buyerName}`,
         customerName: buyerName,
+        customerPhone: buyerWhatsapp || undefined,
         webhookUrl,
         txidPrefix: 'LOJ',
       });

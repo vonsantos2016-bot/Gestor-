@@ -196,6 +196,7 @@ export interface GatewayConfig {
   oauthRefreshTokenEnc?: string;
   oauthTokenExpiresAt?: string;
   oauthUserNickname?: string;
+  oauthUserEmail?: string;
   oauthUserId?: string;
   createdAt: string;
   updatedAt: string;

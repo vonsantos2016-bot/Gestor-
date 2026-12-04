@@ -642,3 +642,111 @@ test('Simulação bloqueada sem auth, bloqueada em produção, e webhooks MP/Pag
   }
 });
 
+test('MercadoPagoStrategy em produção envia Bearer APP_USR sem x-test-scope, bloqueia TEST- e sanitiza payer.email contra auto-pagamento', async () => {
+  const { resolveMercadoPagoPayerEmail } = await import('./PaymentGatewayStrategy.ts');
+  const strategy = getPaymentGatewayStrategy('MERCADO_PAGO');
+
+  // 1. Unit checks for resolveMercadoPagoPayerEmail
+  assert.equal(
+    resolveMercadoPagoPayerEmail({
+      customerEmail: '',
+      customerPhone: '5511999887766',
+      txid: 'MP01',
+      merchantEmail: 'dono@loja.com',
+    }),
+    'cliente_5511999887766@pagamentos.topgestor.app',
+  );
+  assert.equal(
+    resolveMercadoPagoPayerEmail({
+      customerEmail: 'DONO@LOJA.COM',
+      customerPhone: '+55 (71) 98888-1122',
+      txid: 'MP02',
+      merchantEmail: 'dono@loja.com',
+    }),
+    'cliente_5571988881122@pagamentos.topgestor.app',
+  );
+  assert.equal(
+    resolveMercadoPagoPayerEmail({
+      customerEmail: 'comprador@gmail.com',
+      customerPhone: '5511999887766',
+      txid: 'MP03',
+      merchantEmail: 'dono@loja.com',
+    }),
+    'comprador@gmail.com',
+  );
+
+  // 2. Reject TEST- sandbox credentials in production mode
+  const testTokenGw = buildGateway({
+    provider: 'MERCADO_PAGO',
+    sandbox: false,
+    apiKeyEnc: encryptSecret('TEST-1234567890-sandbox'),
+  });
+  await assert.rejects(
+    () =>
+      strategy.gerarCobranca({
+        gateway: testTokenGw,
+        amountCents: 3500,
+        merchantName: 'TopGestor',
+        description: 'Renovação',
+      }),
+    /Credencial de teste/,
+  );
+
+  // 3. Verify live POST /v1/payments has no x-test-scope, uses APP_USR token, and avoids self-payment email
+  const prodGw = buildGateway({
+    provider: 'MERCADO_PAGO',
+    sandbox: false,
+    oauthConnected: true,
+    oauthAccessTokenEnc: encryptSecret('APP_USR-live-prod-token-abc'),
+    oauthTokenExpiresAt: new Date(Date.now() + 86400_000).toISOString(),
+    oauthUserEmail: 'vendedor@topgestor.app',
+  });
+
+  const capturedRequests: Array<{ headers: Record<string, string>; body: Record<string, unknown> }> = [];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === 'https://api.mercadopago.com/v1/payments') {
+      const hdrs = (init?.headers || {}) as Record<string, string>;
+      const parsedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      capturedRequests.push({ headers: hdrs, body: parsedBody });
+      return new Response(
+        JSON.stringify({
+          id: 123456789,
+          point_of_interaction: {
+            transaction_data: {
+              qr_code: '00020126580014br.gov.bcb.pix0136real-mp-qr-code-123456',
+            },
+          },
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await strategy.gerarCobranca({
+      gateway: prodGw,
+      amountCents: 3500,
+      merchantName: 'TopGestor',
+      description: 'Mensalidade',
+      customerName: 'Dono Teste',
+      customerEmail: 'vendedor@topgestor.app',
+      customerPhone: '5571999990000',
+      customerId: 'cus_123',
+    });
+
+    assert.equal(res.liveApiCalled, true);
+    assert.equal(capturedRequests.length, 1);
+    const reqSent = capturedRequests[0];
+    assert.equal(reqSent.headers.Authorization, 'Bearer APP_USR-live-prod-token-abc');
+    assert.equal(reqSent.headers['x-test-scope'], undefined);
+    assert.equal(reqSent.headers['X-Test-Scope'], undefined);
+    const payer = reqSent.body.payer as { email: string; first_name: string };
+    assert.equal(payer.email, 'cliente_5571999990000@pagamentos.topgestor.app');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

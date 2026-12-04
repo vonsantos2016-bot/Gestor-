@@ -78,6 +78,7 @@ import {
 import { CLOUDFLARE_FRIENDLY_MESSAGE } from './panelConnector.ts';
 import {
   DEFAULT_AI_SYSTEM_CONTEXT,
+  DEFAULT_BILLING_MESSAGE_TEMPLATE,
   DEFAULT_BOT_AI_WELCOME_TEMPLATE,
   DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
   DEFAULT_HUMAN_AGENT_TEMPLATE,
@@ -4736,6 +4737,7 @@ export function createApiRouter(): express.Router {
         botTriggerRule: config.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH',
         botExactMatchKeywords: config.botExactMatchKeywords ?? DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
         billingMessageTemplate: config.billingMessageTemplate,
+        defaultBillingMessageTemplate: DEFAULT_BILLING_MESSAGE_TEMPLATE,
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
         invoiceCanceledTemplate: config.invoiceCanceledTemplate ?? DEFAULT_INVOICE_CANCELED_TEMPLATE,
         reminderDaysBefore: config.reminderDaysBefore,
@@ -4957,6 +4959,7 @@ export function createApiRouter(): express.Router {
         botTriggerRule: config.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH',
         botExactMatchKeywords: config.botExactMatchKeywords ?? DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
         billingMessageTemplate: config.billingMessageTemplate,
+        defaultBillingMessageTemplate: DEFAULT_BILLING_MESSAGE_TEMPLATE,
         renewalReceiptTemplate: config.renewalReceiptTemplate || '',
         invoiceCanceledTemplate: config.invoiceCanceledTemplate ?? DEFAULT_INVOICE_CANCELED_TEMPLATE,
         reminderDaysBefore: config.reminderDaysBefore,

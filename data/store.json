@@ -1612,7 +1612,7 @@
       "maxClients": 100,
       "subscriptionStatus": "ACTIVE",
       "expiresAt": "2028-01-01T00:00:00Z",
-      "createdAt": "2026-12-04T14:52:25.970Z"
+      "createdAt": "2026-12-04T15:06:12.466Z"
     }
   ],
   "users": [
@@ -1632,7 +1632,7 @@
       "email": "decouple@example.com",
       "passwordHash": "hash",
       "role": "TENANT_ADMIN",
-      "createdAt": "2026-12-04T14:52:25.970Z"
+      "createdAt": "2026-12-04T15:06:12.466Z"
     }
   ],
   "servers": [
@@ -11747,12 +11747,12 @@
       "label": "MP Manual",
       "sandbox": false,
       "active": true,
-      "apiKeyEnc": "5Bk8KEXaGrJhdpbW:ZRbX0uccZoCgDqSpqZo6Mw==:99NC6S68tBRbpkG5fW+3LaCS1rvYRDf6c/NqqP190sA/syBChao=",
+      "apiKeyEnc": "voeLrNx4c6ENSy2m:7H1tLRfF5m9Iq4vE24a5Bw==:WjqOxnwqoVeXQhZEueEJ60u2EdIKJCKKsINWEqPwCsmKEfvoHIY=",
       "clientIdEnc": "",
       "clientSecretEnc": "",
-      "webhookSecretEnc": "+igbnZ6xwTUsmAQK:Q0Za845jMTIwOr+fiEc7rQ==:HMiV2PM0+33crSCNtGjdi3XD7A==",
-      "createdAt": "2026-12-04T14:52:25.972Z",
-      "updatedAt": "2026-12-04T14:52:26.063Z",
+      "webhookSecretEnc": "FFm0/pPj2qTfF3of:9AEmgG7I7H8n6dIsAFfnJQ==:6+W3prCrzzz/v5AP9FwoJhKhlA==",
+      "createdAt": "2026-12-04T15:06:12.467Z",
+      "updatedAt": "2026-12-04T15:06:12.570Z",
       "modoConexao": "manual",
       "oauthConnected": false,
       "oauthAccessTokenEnc": "",
@@ -11768,26 +11768,26 @@
       "apiKeyEnc": "",
       "clientIdEnc": "",
       "clientSecretEnc": "",
-      "webhookSecretEnc": "8wKputzLcI/Z2qr2:d2M8nsyHmU8TrOaHuOxtGw==:0bTtMMWVKxhUgXcLqMjk3kgE6Q==",
-      "createdAt": "2026-12-04T14:52:25.972Z",
-      "updatedAt": "2026-12-04T14:52:26.126Z",
+      "webhookSecretEnc": "ROStz9n17oujOLk0:ywBVDu6wYRYlsIcYI3zicg==:oEE7Yy5bxxjKF9e8SH5huqP8lQ==",
+      "createdAt": "2026-12-04T15:06:12.467Z",
+      "updatedAt": "2026-12-04T15:06:12.633Z",
       "oauthConnected": false,
       "oauthAccessTokenEnc": "",
       "oauthRefreshTokenEnc": ""
     },
     {
-      "id": "gtw_835b939b69aedd67",
+      "id": "gtw_1bd48b2f3ae64a01",
       "tenantId": "tnt_decouple_e2e",
       "provider": "EFI_GERENCIANET",
       "label": "Efí Principal",
       "sandbox": true,
       "active": true,
       "apiKeyEnc": "",
-      "clientIdEnc": "TKx1Jg4xyFsI6VW/:i+Ve7ar8nca1lBLLEyMRHA==:teJKkurgchz7ieCo0XwDmW5MJQ==",
-      "clientSecretEnc": "xTZ/ZYpMyBSKuhDR:OHtTZ9nA3stArA2vRF0YIA==:iZTzrCy4Kx9ENCnCRq1VnuTasbJ3mFM=",
+      "clientIdEnc": "VYsJQ3l2/kGlOcYG:dr/mHy195/70WxISd7prxA==:J/QvGnwOfUxJYDZVGdDi2lQ6fA==",
+      "clientSecretEnc": "AGOJlUBEA37en61f:5JMu+PHVobOO7IbIbeW0Gw==:khDuxjqL0m1ELCHi4x0mUpwF1NlV4kk=",
       "webhookSecretEnc": "",
-      "createdAt": "2026-12-04T14:52:26.189Z",
-      "updatedAt": "2026-12-04T14:52:26.189Z"
+      "createdAt": "2026-12-04T15:06:12.694Z",
+      "updatedAt": "2026-12-04T15:06:12.694Z"
     }
   ],
   "pixCharges": [
@@ -27665,7 +27665,7 @@
       "apiUrl": "https://evolution-demo.exemplo.com",
       "tenantId": "tnt_20d8dae0c18fbb3b",
       "apiKeyEnc": "2NEevEbCY+0BZN5R:DFGQe7vzuo/gQXQtzLSJlw==:Lf1ODXrScf6Ro1lSqUyimdce+UoX",
-      "updatedAt": "2026-12-04T14:14:14.649Z",
+      "updatedAt": "2026-12-04T15:01:29.690Z",
       "botFallback": {
         "text": "",
         "mediaType": "text"
@@ -27704,6 +27704,11 @@
       },
       "botAiSystemContext": "BASE DE CONHECIMENTO REAL DO PAINELSYNC (ESTRUTURA EXTRAÍDA DO SISTEMA)\n\n1. INTEGRAÇÃO DE PAINÉIS EXTERNOS / SERVIDORES (Menu lateral: GERENCIAMENTO -> Servidores -> botão \"+ Adicionar Servidor\"):\nAo clicar em \"Adicionar Servidor\", abre o modal \"Conectar Painel\" com os campos:\n- \"URL do Painel\": endereço HTTPS público do painel externo (ex: https://painel.exemplo.com ou endpoint /manager-api).\n- \"Usuário\": usuário admin ou revenda do painel externo.\n- \"Senha\": senha de acesso ao painel externo.\n- \"Rota de Clientes (opcional)\": padrão /iptv/clients (aceita caminho relativo ou URL).\n- \"Rota de Planos/Config (opcional)\": padrão /store/config.\n- Checkbox \"Ativar Modo Simulação (Preview)\": manter DESMARCADO para operação real em produção.\n\nModos internos suportados pelo PainelSync ao conectar:\n- REST API / manager-api: suporta endpoint /manager-api com parâmetro \"action\" (info, clients, plans, create_test, renew, block, delete) e autenticação via Chave do Painel / Chave Pessoal (query key/api_key ou headers Bearer / X-API-Key / X-Panel-Key) ou login JWT (/api/auth/login).\n- Automação Web (WEB_SESSION / RPA): login autenticado direto no painel web (XUI.One, Xtream UI, Uniplay, Sigma, Custom) respeitando proteção contra Cloudflare/CSRF.\n- Webhook Customizado (CUSTOM_WEBHOOK).\n\nBotões no card do Servidor após salvar:\n- \"Testar Conexão com Painel Externo\": valida URL, credenciais, latência e campos detectados.\n- \"Sincronizar Dados\": importa planos e clientes em lote (50/página) para dentro do PainelSync.\n- \"Teste Rápido\": cria usuário e senha temporários diretamente no painel conectado.\n\n2. GATEWAYS DE PAGAMENTO PIX SUPORTADOS (Menu lateral: GATEWAYS DE PAGAMENTO -> Gateways PIX):\nProvedores suportados:\n- Mercado Pago (MERCADO_PAGO): API Checkout Transparente Pix com confirmação instantânea.\n- PagBank (OAuth Zero-Config) (PAGBANK): Conexão direta 1-clique via OAuth com renovação automática.\n- Asaas (ASAAS): Cobranças Pix recorrentes e webhooks de liquidação.\n- Efí (Gerencianet) (EFI_GERENCIANET): API Pix Bacen com suporte a certificado mTLS e Pix imediato.\n- PagSeguro / PagBank (PAGSEGURO): Gateway Pix PagBank com QR Code dinâmico.\n- OpenPix / Woovi (OPENPIX): Infraestrutura Pix B2B com conciliação em tempo real.\n- Stripe Pix (STRIPE_PIX): PaymentIntents com método Pix habilitado para BRL.\n- PushinPay (PUSHINPAY): Gateway Pix de alta velocidade com webhook simplificado.\n- API Customizada (Universal) (CUSTOM_API): Conecte qualquer gateway Pix próprio ou de terceiros via URL REST e mapeamento JSON.\n\nOpções de Conexão Zero-Config (1-Clique OAuth no topo da página Gateways PIX):\n- Mercado Pago (OAuth): Card azul \"Conexão Direta Mercado Pago (OAuth)\" -> clique em \"Conectar Mercado Pago\" -> autorize na sua conta Mercado Pago. Não exige Access Token manual nem webhook manual.\n- PagBank (OAuth): Card âmbar \"Conexão Direta PagBank (OAuth)\" -> clique em \"Conectar PagBank\" -> autorize na sua conta PagBank. Não exige chaves manuais nem webhooks.\n\nConfiguração Manual (botão \"+ Adicionar Gateway\" -> Modal \"Adicionar Gateway Pix\"):\nCampos disponíveis conforme o provedor:\n- \"Provedor\" e \"Nome de Identificação\".\n- \"Access Token / API Key (AES-256-GCM)\": obrigatório em produção na maioria dos provedores (Mercado Pago manual, Asaas, PagSeguro, OpenPix AppID, Stripe Secret Key, PushinPay, API Customizada).\n- \"Chave Pix Recebedora (opcional)\": EVP, CNPJ, e-mail ou +55...\n- \"Client ID\" e \"Client Secret\": usados em OAuth2 / Efí (Gerencianet) / PagBank.\n- \"Webhook Secret (validação de assinatura)\": segredo enviado em x-webhook-secret / x-asaas-access-token / x-openpix-signature.\n- Específico ASAAS: campo \"CPF/CNPJ de Contingência (Asaas)\" (11 dígitos CPF ou 14 CNPJ) — usado se o cliente não tiver CPF/CNPJ cadastrado.\n- Específico EFI_GERENCIANET, PAGSEGURO e CUSTOM_API: upload de \"Certificado Digital mTLS (.p12 / .pfx / .pem)\" (obrigatório na Efí em produção) + \"Senha do Certificado\".\n- Específico CUSTOM_API: \"URL HTTPS de Criação de Cobrança Pix\", \"Caminho JSON do Pix Copia e Cola\" (ex: data.pix_copia_cola) e \"Caminho JSON do TXID\" (ex: data.txid).\n- Checkboxes finais: \"Modo Sandbox\" (desmarcar em produção) e \"Gateway Ativo\".\n- Webhook Multi-Tenant exibido no banner e modal: POST <DOMINIO>/api/webhooks/pix/<tenantId>/<PROVEDOR>.\n- Botão de validação no card: \"Testar Pix (R$ 1,00)\" para confirmar geração de QR Code e conciliação.\n\n3. WHATSAPP BAILEYS E RÉGUA DE COBRANÇA (Menu lateral: COMUNICAÇÃO -> Conectar WhatsApp / Mensagens & Canais):\n- Conectar via QR Code (escanear no WhatsApp -> Aparelhos Conectados) ou Código de Pareamento (informando DDI+DDD+Número, ex: 5571999999999).\n- No formulário de configuração: marcar \"Ativar envios e chatbot via WhatsApp Baileys\" e \"Permitir disparos automáticos\" (D-3, D-1, D-0, D+1, D+3) e clicar em \"Salvar Configuração\".\n- Para Opção 3 (Teste Grátis via manager-api) no Chatbot: configurar o parâmetro \"action\" (padrão create_test), ID do pacote/plano (opcional) e dias de bloqueio por número (padrão 30).\n\n4. PASSO A PASSO IDEAL PARA NOVO CLIENTE:\nPasso 1: Ir em GERENCIAMENTO -> Servidores -> Adicionar Servidor -> preencher URL do Painel, Usuário e Senha -> Conectar -> clicar em \"Sincronizar Dados\".\nPasso 2: Ir em GATEWAYS DE PAGAMENTO -> Gateways PIX -> conectar Mercado Pago ou PagBank via OAuth (1 clique) ou clicar em \"Adicionar Gateway\" para configurar manualmente e clicar em \"Testar Pix (R$ 1,00)\".\nPasso 3: Ir em COMUNICAÇÃO -> Conectar WhatsApp -> conectar o aparelho via QR Code ou Código de Pareamento -> revisar mensagens e clicar em \"Salvar Configuração\".",
       "botTrialActionName": "create_test",
+      "humanAgentTemplate": {
+        "text": "👤 *Atendimento Humano*\n\nPara falar diretamente com nossa equipe de suporte, clique no link abaixo:\n👉 {{link_atendente}}\n\n_O atendimento automático foi encerrado por aqui. Se precisar voltar ao menu mais tarde, basta digitar *Oi*._",
+        "mediaType": "text"
+      },
+      "humanAgentWhatsapp": "",
       "reminderDaysBefore": 3,
       "botAiWelcomeMessage": {
         "text": "Em que posso te ajudar hoje?",
@@ -27722,6 +27727,7 @@
         "text": "O *Assistente IA* (Opção 5) é exclusivo para clientes com o recurso habilitado no painel.\n\nDigite *0* para falar com o atendimento e solicitar a liberação do seu acesso.",
         "mediaType": "text"
       },
+      "invoiceCanceledTemplate": "⚠️ Olá *{{nome}}*, informamos que sua fatura no valor de *{{valor}}* (vencimento {{vencimento}}) foi *cancelada*.\n\nPor favor, entre em contato conosco caso tenha alguma dúvida ou precise de uma nova cobrança.",
       "botAiPrimarySessionTenantId": "CURRENT"
     },
     {
@@ -36203,6 +36209,22 @@
   ],
   "quotes": [],
   "logs": [
+    {
+      "id": "log_1211de436e8d539d",
+      "action": "WHATSAPP_CONNECTED",
+      "engine": "WHATSAPP_BAILEYS",
+      "status": "SUCCESS",
+      "sandbox": false,
+      "summary": "WhatsApp conectado via Baileys (557196121806).",
+      "metadata": {
+        "pushName": "Von Santos Digital",
+        "phoneNumber": "557196121806"
+      },
+      "tenantId": "tnt_20d8dae0c18fbb3b",
+      "createdAt": "2026-12-04T15:01:29.745Z",
+      "durationMs": 50,
+      "errorScreenshot": null
+    },
     {
       "id": "log_c2c6f87cba0348ac",
       "action": "SEND_WHATSAPP",
@@ -45351,21 +45373,6 @@
       "createdAt": "2026-12-02T02:21:56.575Z",
       "durationMs": 7,
       "errorScreenshot": null
-    },
-    {
-      "id": "log_9468eaab3e90a094",
-      "action": "WEBHOOK_RECEIVED",
-      "engine": "PIX_WEBHOOK",
-      "status": "ERROR",
-      "sandbox": true,
-      "summary": "Webhook recebido de MERCADO_PAGO sem txid obrigatório.",
-      "metadata": {
-        "gateway": "MERCADO_PAGO"
-      },
-      "tenantId": "tnt_074c7d5348915eb3",
-      "createdAt": "2026-12-02T02:21:56.559Z",
-      "durationMs": 0,
-      "errorScreenshot": null
     }
   ],
   "passwordResets": [],
@@ -45387,10 +45394,10 @@
       "pagbankAccountId": "acc_222",
       "accessTokenEnc": "",
       "refreshTokenEnc": "",
-      "expiresAt": "2026-12-05T14:52:25.978Z",
+      "expiresAt": "2026-12-05T15:06:12.467Z",
       "isConnected": false,
-      "createdAt": "2026-12-04T14:52:25.970Z",
-      "updatedAt": "2026-12-04T14:52:26.126Z"
+      "createdAt": "2026-12-04T15:06:12.466Z",
+      "updatedAt": "2026-12-04T15:06:12.633Z"
     }
   ],
   "platformSupport": {

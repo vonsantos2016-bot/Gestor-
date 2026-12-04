@@ -510,6 +510,19 @@ export function createDiagnosticErrorScreenshotSvg(title: string, detail: string
   return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
 }
 
+export const DEFAULT_BILLING_MESSAGE_TEMPLATE = `🤖 *Sistema Automático de Lembretes*
+
+Olá, *{{nome}}*! Identificamos que sua fatura referente ao plano *{{plano}}* (*{{valor}}*) vence/venceu em *{{vencimento}}*.
+
+Para manter ou renovar seu acesso automaticamente, realize o pagamento pelo link ou PIX abaixo:
+🔗 {{link_pagamento}}
+
+📋 *PIX Copia e Cola:*
+{{pix_copia_cola}}
+
+━━━━━━━━━━━━━━━
+💬 _Mensagem enviada pelo nosso sistema automático de cobrança. Se tiver qualquer dúvida sobre este pagamento, digite *0* (Falar com Atendente)._`;
+
 export const DEFAULT_RENEWAL_RECEIPT_TEMPLATE =
   'Pagamento confirmado! Olá {{nome}}, seu acesso ({{usuario}}) no plano {{plano}} foi renovado até {{vencimento}} (+{{dias}} dias).';
 
@@ -679,8 +692,7 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
       autoCollectionEnabled: true,
       botTriggerRule: 'AFTER_COLLECTION_OR_EXACT_MATCH',
       botExactMatchKeywords: DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
-      billingMessageTemplate:
-        'Olá {{nome}}, seu acesso no plano {{plano}} vence em {{vencimento}}. Utilize o código Pix abaixo para renovar automaticamente por +{{dias}} dias.',
+      billingMessageTemplate: DEFAULT_BILLING_MESSAGE_TEMPLATE,
       renewalReceiptTemplate: DEFAULT_RENEWAL_RECEIPT_TEMPLATE,
       invoiceCanceledTemplate: DEFAULT_INVOICE_CANCELED_TEMPLATE,
       reminderDaysBefore: 3,
@@ -750,6 +762,16 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
     }
     if (existing.botExactMatchKeywords === undefined) {
       existing.botExactMatchKeywords = DEFAULT_BOT_EXACT_MATCH_KEYWORDS;
+    }
+    const legacyBillingDefaults = [
+      'Olá {{nome}}, seu acesso no plano {{plano}} vence em {{vencimento}}. Utilize o código Pix abaixo para renovar automaticamente por +{{dias}} dias.',
+      'Olá {{nome}}, seu acesso ({{usuario}}) no plano {{plano}} vence em {{vencimento}}. Pague via Pix para renovar automaticamente por +{{dias}} dias.',
+    ];
+    if (
+      !existing.billingMessageTemplate?.trim() ||
+      legacyBillingDefaults.includes(existing.billingMessageTemplate.trim())
+    ) {
+      existing.billingMessageTemplate = DEFAULT_BILLING_MESSAGE_TEMPLATE;
     }
     if (existing.renewalReceiptTemplate === undefined) {
       existing.renewalReceiptTemplate = DEFAULT_RENEWAL_RECEIPT_TEMPLATE;
@@ -1072,8 +1094,7 @@ export function seedWorkspaceForSuperAdmin(tenant: Tenant, owner: User): void {
     instanceName: 'atendimento-principal',
     active: false,
     autoCollectionEnabled: true,
-    billingMessageTemplate:
-      'Olá {{nome}}, seu acesso ({{usuario}}) no plano {{plano}} vence em {{vencimento}}. Pague via Pix para renovar automaticamente por +{{dias}} dias.',
+    billingMessageTemplate: DEFAULT_BILLING_MESSAGE_TEMPLATE,
     renewalReceiptTemplate: DEFAULT_RENEWAL_RECEIPT_TEMPLATE,
     reminderDaysBefore: 3,
     updatedAt: isoOffsetDays(-1),

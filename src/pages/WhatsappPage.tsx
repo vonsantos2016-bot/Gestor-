@@ -93,6 +93,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     'menu, oi, olá, ola, bom dia, boa tarde, boa noite, start, ajuda, help, inicio, início, voltar, teste, teste grátis',
   );
   const [billingMessageTemplate, setBillingMessageTemplate] = useState('');
+  const [defaultBillingMessageTemplate, setDefaultBillingMessageTemplate] = useState('');
   const [renewalReceiptTemplate, setRenewalReceiptTemplate] = useState('');
   const [invoiceCanceledTemplate, setInvoiceCanceledTemplate] = useState('');
   const [reminderDaysBefore, setReminderDaysBefore] = useState(3);
@@ -226,6 +227,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
           setBotExactMatchKeywords(c.botExactMatchKeywords);
         }
         setBillingMessageTemplate(c.billingMessageTemplate);
+        setDefaultBillingMessageTemplate(c.defaultBillingMessageTemplate || '');
         setRenewalReceiptTemplate(c.renewalReceiptTemplate || '');
         setInvoiceCanceledTemplate(c.invoiceCanceledTemplate || '');
         setReminderDaysBefore(c.reminderDaysBefore);
@@ -431,6 +433,9 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       });
       if (res.config.baileys) {
         setBaileysSession(res.config.baileys);
+      }
+      if (res.config.defaultBillingMessageTemplate) {
+        setDefaultBillingMessageTemplate(res.config.defaultBillingMessageTemplate);
       }
       if (res.config.botAiSystemContext) {
         setBotAiSystemContext(res.config.botAiSystemContext);
@@ -1290,11 +1295,26 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-2">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Template da Mensagem de Cobrança Automática
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Template da Mensagem de Cobrança Automática
+                  </label>
+                  {defaultBillingMessageTemplate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBillingMessageTemplate(defaultBillingMessageTemplate);
+                        onNotify('success', 'Template padrão de cobrança restaurado no editor.');
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Restaurar Padrão
+                    </button>
+                  )}
+                </div>
                 <textarea
-                  rows={4}
+                  rows={7}
                   value={billingMessageTemplate}
                   onChange={(e) => setBillingMessageTemplate(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
@@ -1311,7 +1331,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                   Template do Comprovante de Renovação (Webhook Pix Pago)
                 </label>
                 <textarea
-                  rows={4}
+                  rows={7}
                   value={renewalReceiptTemplate}
                   onChange={(e) => setRenewalReceiptTemplate(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
@@ -1327,7 +1347,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                   Mensagem de Fatura Cancelada
                 </label>
                 <textarea
-                  rows={4}
+                  rows={7}
                   value={invoiceCanceledTemplate}
                   onChange={(e) => setInvoiceCanceledTemplate(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"

@@ -1,21 +1,40 @@
 import { sendBaileysText } from './baileysManager.ts';
 import {
+  DEFAULT_BILLING_MESSAGE_TEMPLATE,
   DEFAULT_INVOICE_CANCELED_TEMPLATE,
   DEFAULT_RENEWAL_RECEIPT_TEMPLATE,
 } from './store.ts';
 import type { InvoiceStage, WhatsappConfig } from './types.ts';
 
+export const DEFAULT_PUBLIC_APP_URL = 'https://topgestor.shardweb.app';
+
 export function formatBrl(amountCents: number): string {
   return `R$ ${(amountCents / 100).toFixed(2).replace('.', ',')}`;
+}
+
+function isLocalOrPreviewOrigin(origin: string): boolean {
+  const clean = origin.trim().toLowerCase();
+  if (!clean) return true;
+  return (
+    clean.includes('localhost') ||
+    clean.includes('127.0.0.1') ||
+    clean.includes('ais-dev-') ||
+    clean.includes('ais-pre-') ||
+    clean.startsWith('http://')
+  );
 }
 
 export function buildPublicPayUrl(chargeToken?: string, baseHostUrl?: string): string {
   if (!chargeToken) return '';
   const path = `/pagar/${encodeURIComponent(chargeToken)}`;
-  if (baseHostUrl) {
-    return `${baseHostUrl.replace(/\/$/, '')}${path}`;
+  const cleanBase = (baseHostUrl || '').trim().replace(/\/+$/, '');
+  if (cleanBase && !isLocalOrPreviewOrigin(cleanBase)) {
+    return `${cleanBase}${path}`;
   }
-  return path;
+  const envUrl = (process.env.APP_URL || process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  const resolvedOrigin =
+    envUrl && !isLocalOrPreviewOrigin(envUrl) ? envUrl : DEFAULT_PUBLIC_APP_URL;
+  return `${resolvedOrigin}${path}`;
 }
 
 export function formatBillingMessage(params: {
@@ -39,9 +58,7 @@ export function formatBillingMessage(params: {
   const valorBrl = formatBrl(params.amountCents);
   const days = String(params.durationDays || 30);
 
-  const rawTemplate =
-    params.template?.trim() ||
-    'Olá {{nome}}, seu acesso ({{usuario}} / senha {{senha}}) no servidor {{servidor}} vence em {{vencimento}}. Valor: {{valor}}.\n\nLink de pagamento:\n{{link_pagamento}}\n\nPix Copia e Cola:\n{{pix_copia_cola}}';
+  const rawTemplate = params.template?.trim() || DEFAULT_BILLING_MESSAGE_TEMPLATE;
 
   let stageBanner = '';
   if (params.stage === 'D_ZERO') {
@@ -51,17 +68,17 @@ export function formatBillingMessage(params: {
   }
 
   let messageText = rawTemplate
-    .replace(/\{\{nome\}\}/gi, params.customerName)
-    .replace(/\{\{usuario\}\}/gi, params.username)
-    .replace(/\{\{senha\}\}/gi, params.password || '******')
-    .replace(/\{\{servidor\}\}/gi, params.serverName || 'Painel')
-    .replace(/\{\{whatsapp\}\}/gi, params.whatsapp)
-    .replace(/\{\{plano\}\}/gi, params.planName || 'Mensal')
-    .replace(/\{\{valor\}\}/gi, valorBrl)
-    .replace(/\{\{vencimento\}\}/gi, expiryPt)
-    .replace(/\{\{dias\}\}/gi, days)
-    .replace(/\{\{link_pagamento\}\}/gi, params.paymentUrl || '')
-    .replace(/\{\{pix_copia_cola\}\}/gi, params.brCode);
+    .replace(/\{\{\s*nome\s*\}\}/gi, () => params.customerName || 'Cliente')
+    .replace(/\{\{\s*usuario\s*\}\}/gi, () => params.username || '')
+    .replace(/\{\{\s*senha\s*\}\}/gi, () => params.password || '******')
+    .replace(/\{\{\s*servidor\s*\}\}/gi, () => params.serverName || 'Painel')
+    .replace(/\{\{\s*whatsapp\s*\}\}/gi, () => params.whatsapp || '')
+    .replace(/\{\{\s*plano\s*\}\}/gi, () => params.planName || 'Mensal')
+    .replace(/\{\{\s*valor\s*\}\}/gi, () => valorBrl)
+    .replace(/\{\{\s*vencimento\s*\}\}/gi, () => expiryPt)
+    .replace(/\{\{\s*dias\s*\}\}/gi, () => days)
+    .replace(/\{\{\s*link_pagamento\s*\}\}/gi, () => params.paymentUrl || '')
+    .replace(/\{\{\s*pix_copia_cola\s*\}\}/gi, () => params.brCode || '');
 
   if (!rawTemplate.toLowerCase().includes('{{pix_copia_cola}}')) {
     const linkPart = params.paymentUrl ? `\nPague online: ${params.paymentUrl}` : '';
@@ -89,13 +106,13 @@ export function formatRenewalReceiptMessage(params: {
   const rawTemplate = params.template?.trim() || DEFAULT_RENEWAL_RECEIPT_TEMPLATE;
 
   return rawTemplate
-    .replace(/\{\{nome\}\}/gi, params.customerName)
-    .replace(/\{\{usuario\}\}/gi, params.username)
-    .replace(/\{\{plano\}\}/gi, params.planName || 'Mensal')
-    .replace(/\{\{valor\}\}/gi, valorBrl)
-    .replace(/\{\{vencimento\}\}/gi, expiryPt)
-    .replace(/\{\{dias\}\}/gi, days)
-    .replace(/\{\{txid\}\}/gi, params.txid);
+    .replace(/\{\{\s*nome\s*\}\}/gi, () => params.customerName || 'Cliente')
+    .replace(/\{\{\s*usuario\s*\}\}/gi, () => params.username || '')
+    .replace(/\{\{\s*plano\s*\}\}/gi, () => params.planName || 'Mensal')
+    .replace(/\{\{\s*valor\s*\}\}/gi, () => valorBrl)
+    .replace(/\{\{\s*vencimento\s*\}\}/gi, () => expiryPt)
+    .replace(/\{\{\s*dias\s*\}\}/gi, () => days)
+    .replace(/\{\{\s*txid\s*\}\}/gi, () => params.txid || '');
 }
 
 export function formatInvoiceCanceledMessage(params: {

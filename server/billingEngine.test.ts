@@ -13,13 +13,24 @@ import {
 } from './campaignWorker.ts';
 import { injectAiMenuOptionIfEnabled, processWhatsappChatbotMessage } from './chatbot.ts';
 import { encryptSecret } from './crypto.ts';
-import { ensureTenantWhatsappConfig, getDb, newId } from './store.ts';
+import {
+  DEFAULT_BILLING_MESSAGE_TEMPLATE,
+  ensureTenantWhatsappConfig,
+  getDb,
+  newId,
+} from './store.ts';
 import {
   normalizeSupportWhatsapp,
   resolvePlatformSupportPublicInfo,
   sanitizeTutorialUrl,
 } from './supportBanner.ts';
-import { formatBillingMessage, formatRenewalReceiptMessage, sendWhatsappText } from './whatsapp.ts';
+import {
+  buildPublicPayUrl,
+  DEFAULT_PUBLIC_APP_URL,
+  formatBillingMessage,
+  formatRenewalReceiptMessage,
+  sendWhatsappText,
+} from './whatsapp.ts';
 
 test('determineCollectionStage classifies D-3, D-1, D-0, D+1, and D+3 accurately in BRT', () => {
   const ref = new Date('2026-11-29T15:00:00Z'); // 12:00 BRT on 2026-11-29
@@ -2047,6 +2058,184 @@ test('Invoice cancellation prevents webhook renewal and bulk/individual deletion
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('DEFAULT_BILLING_MESSAGE_TEMPLATE replaces all variables globally and includes automated reminder notice', () => {
+  const rendered = formatBillingMessage({
+    template: `${DEFAULT_BILLING_MESSAGE_TEMPLATE}\nConfirme: {{nome}} - {{link_pagamento}}`,
+    customerName: 'Mariana Silva',
+    username: 'mariana_tv',
+    planName: 'Plano Família',
+    whatsapp: '5571999990000',
+    amountCents: 4990,
+    expiresAtIso: '2026-12-20T15:00:00Z',
+    durationDays: 30,
+    brCode: '000201010212PIXCODE',
+    paymentUrl: 'https://topgestor.shardweb.app/pagar/tok_abc',
+  });
+
+  assert.ok(rendered.includes('🤖 *Sistema Automático de Lembretes*'));
+  assert.ok(rendered.includes('Olá, *Mariana Silva*!'));
+  assert.ok(rendered.includes('plano *Plano Família* (*R$ 49,90*)'));
+  assert.ok(rendered.includes('🔗 https://topgestor.shardweb.app/pagar/tok_abc'));
+  assert.ok(rendered.includes('Confirme: Mariana Silva - https://topgestor.shardweb.app/pagar/tok_abc'));
+  assert.ok(rendered.includes('digite *0* (Falar com Atendente)'));
+  assert.ok(!rendered.includes('{{nome}}'));
+  assert.ok(!rendered.includes('{{link_pagamento}}'));
+  assert.ok(!rendered.includes('{{pix_copia_cola}}'));
+});
+
+test('buildPublicPayUrl returns full topgestor URL when baseHostUrl is omitted or local/preview, and preserves explicit HTTPS host', (t) => {
+  const prevAppUrl = process.env.APP_URL;
+  const prevPublicUrl = process.env.PUBLIC_URL;
+  delete process.env.APP_URL;
+  delete process.env.PUBLIC_URL;
+
+  t.after(() => {
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+    if (prevPublicUrl === undefined) delete process.env.PUBLIC_URL;
+    else process.env.PUBLIC_URL = prevPublicUrl;
+  });
+
+  assert.equal(DEFAULT_PUBLIC_APP_URL, 'https://topgestor.shardweb.app');
+  assert.equal(buildPublicPayUrl('tok123'), 'https://topgestor.shardweb.app/pagar/tok123');
+  assert.equal(
+    buildPublicPayUrl('tok123', 'http://localhost:3000'),
+    'https://topgestor.shardweb.app/pagar/tok123',
+  );
+  assert.equal(
+    buildPublicPayUrl('tok123', 'https://ais-dev-preview.run.app'),
+    'https://topgestor.shardweb.app/pagar/tok123',
+  );
+  assert.equal(
+    buildPublicPayUrl('tok123', 'https://custom.example.com/'),
+    'https://custom.example.com/pagar/tok123',
+  );
+});
+
+test('Background billing sequence and chatbot Option 1 resolve full public pay URL even without baseHostUrl', async (t) => {
+  const db = getDb();
+  const tenantId = newId('tnt');
+  const serverId = newId('srv');
+  const planId = newId('pln');
+  const gatewayId = newId('gtw');
+  const customerId = newId('cus');
+  const ref = new Date('2026-11-29T15:00:00Z');
+  const prevAppUrl = process.env.APP_URL;
+  const prevPublicUrl = process.env.PUBLIC_URL;
+  delete process.env.APP_URL;
+  delete process.env.PUBLIC_URL;
+
+  t.after(() => {
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+    if (prevPublicUrl === undefined) delete process.env.PUBLIC_URL;
+    else process.env.PUBLIC_URL = prevPublicUrl;
+    db.tenants = db.tenants.filter((i) => i.id !== tenantId);
+    db.servers = db.servers.filter((i) => i.id !== serverId);
+    db.plans = db.plans.filter((i) => i.id !== planId);
+    db.gateways = db.gateways.filter((i) => i.id !== gatewayId);
+    db.customers = db.customers.filter((i) => i.id !== customerId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((i) => i.tenantId !== tenantId);
+    db.invoices = db.invoices.filter((i) => i.tenantId !== tenantId);
+    db.pixCharges = db.pixCharges.filter((i) => i.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((i) => i.tenantId !== tenantId);
+    db.logs = db.logs.filter((i) => i.tenantId !== tenantId);
+  });
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant URL Completa',
+    slug: `url-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2027-01-01T00:00:00Z',
+    createdAt: ref.toISOString(),
+  });
+
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Servidor URL Teste',
+    type: 'XUI_ONE',
+    url: 'https://sandbox.exemplo.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 50,
+    creditsRemaining: 50,
+    status: 'ONLINE',
+    lastSyncAt: ref.toISOString(),
+    credentials: {
+      usernameEnc: encryptSecret('admin'),
+      passwordEnc: encryptSecret('pass'),
+      apiKeyEnc: encryptSecret('key'),
+      proxyEnc: '',
+    },
+    createdAt: ref.toISOString(),
+    updatedAt: ref.toISOString(),
+  });
+
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Mensal URL',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: '30D',
+    createdAt: ref.toISOString(),
+    updatedAt: ref.toISOString(),
+  });
+
+  db.gateways.push({
+    id: gatewayId,
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    label: 'MP Sandbox URL',
+    sandbox: true,
+    active: true,
+    apiKeyEnc: encryptSecret('mp_key'),
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: '',
+    createdAt: ref.toISOString(),
+    updatedAt: ref.toISOString(),
+  });
+
+  db.customers.push({
+    id: customerId,
+    tenantId,
+    serverId,
+    planId,
+    name: 'Joana Link',
+    whatsapp: '5571987654321',
+    email: 'joana@exemplo.com',
+    username: 'joana_tv',
+    passwordEnc: encryptSecret('1234'),
+    status: 'EXPIRING',
+    expiresAt: '2026-11-29T18:00:00Z',
+    notes: '',
+    createdAt: ref.toISOString(),
+    updatedAt: ref.toISOString(),
+  });
+
+  const cfg = ensureTenantWhatsappConfig(tenantId);
+  assert.ok(cfg.billingMessageTemplate.includes('🤖 *Sistema Automático de Lembretes*'));
+
+  const seqResult = await runBillingCollectionSequence({ tenantId, referenceDate: ref });
+  assert.equal(seqResult.sentCount, 1);
+
+  const botPixRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5571987654321@s.whatsapp.net',
+    incomingText: '1',
+  });
+  assert.equal(botPixRes.action, 'RENEW_PIX');
+  assert.ok(botPixRes.replyText?.includes('https://topgestor.shardweb.app/pagar/'));
+});
+
 
 
 

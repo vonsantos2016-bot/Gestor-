@@ -375,6 +375,7 @@ export interface WhatsappConfig {
   botTriggerRule?: BotTriggerRule;
   botExactMatchKeywords?: string;
   billingMessageTemplate: string;
+  defaultBillingMessageTemplate?: string;
   renewalReceiptTemplate: string;
   invoiceCanceledTemplate?: string;
   reminderDaysBefore: number;

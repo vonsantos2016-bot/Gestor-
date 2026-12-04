@@ -9,6 +9,7 @@ import {
   isCustomerNotDeleted,
   newId,
   persistStore,
+  resetBotSessionForNewCharge,
 } from './store.ts';
 import { getPaymentGatewayStrategy } from './strategies/PaymentGatewayStrategy.ts';
 import type {
@@ -775,6 +776,8 @@ export async function runBillingCollectionSequence(options?: {
           paymentUrl,
           stage,
         });
+
+        resetBotSessionForNewCharge(tenant.id, customer.whatsapp);
 
         const delivery = await sendWhatsappText({
           config: wpp,

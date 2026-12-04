@@ -58,13 +58,13 @@ interface TenantSessionRuntime {
 const BAILEYS_AUTH_ROOT = path.resolve(process.cwd(), 'data', 'baileys');
 const silentLogger = pino({ level: 'silent' });
 const runtimes = new Map<string, TenantSessionRuntime>();
-const sentBotMessageIds = new Set<string>();
+export const sentBotMessageIds = new Set<string>();
 const MAX_BOT_IMAGE_BYTES = 8 * 1024 * 1024;
 
 function generateBotMessageId(): string {
   const id = `BOT_${Date.now()}_${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
   sentBotMessageIds.add(id);
-  if (sentBotMessageIds.size > 2000) {
+  if (sentBotMessageIds.size > 5000) {
     const oldest = sentBotMessageIds.values().next().value;
     if (oldest) sentBotMessageIds.delete(oldest);
   }
@@ -75,7 +75,7 @@ function trackSentMessage(sent: unknown): void {
   const id = (sent as { key?: { id?: string } } | undefined)?.key?.id;
   if (!id) return;
   sentBotMessageIds.add(id);
-  if (sentBotMessageIds.size > 2000) {
+  if (sentBotMessageIds.size > 5000) {
     const oldest = sentBotMessageIds.values().next().value;
     if (oldest) sentBotMessageIds.delete(oldest);
   }
@@ -630,253 +630,266 @@ export async function connectBaileysSession(
   });
 
   sock.ev.on('messages.upsert', (upsert) => {
-    void (async () => {
-      if (upsert.type !== 'notify') return;
-      const wpp = ensureTenantWhatsappConfig(tenantId);
-      if (!wpp.active) return;
-
-      for (const msg of upsert.messages) {
-        if (!msg.key) continue;
-        const msgId = String(msg.key.id || '');
-        if (msgId && (sentBotMessageIds.has(msgId) || msgId.startsWith('BOT_'))) continue;
-
-        const replyJid = msg.key.remoteJid || '';
-        const phoneSourceJid =
-          (msg.key as { remoteJidAlt?: string }).remoteJidAlt || replyJid;
-
-        if (
-          !replyJid ||
-          replyJid.includes('@g.us') ||
-          replyJid === 'status@broadcast' ||
-          replyJid.includes('@newsletter')
-        ) {
-          continue;
-        }
-
-        const ownLidBase = String(sock.user?.lid || '').split('@')[0].split(':')[0];
-        const sockUserDigits = extractJidPhoneDigits(sock.user?.id);
-        const connectedOwnerPhone = rt.phoneNumber || sockUserDigits || null;
-        const replyJidBase = replyJid.split('@')[0].split(':')[0];
-        const phoneSourceDigits = extractJidPhoneDigits(phoneSourceJid);
-        const participantJid =
-          msg.key.participant ||
-          (msg.key as { participantAlt?: string }).participantAlt ||
-          null;
-        const participantDigits = extractJidPhoneDigits(participantJid);
-        const isFromMeSelfChat = Boolean(
-          msg.key.fromMe &&
-            ((connectedOwnerPhone &&
-              phoneSourceDigits &&
-              whatsappNumbersMatch(phoneSourceDigits, connectedOwnerPhone)) ||
-              (connectedOwnerPhone &&
-                participantDigits &&
-                whatsappNumbersMatch(participantDigits, connectedOwnerPhone)) ||
-              (ownLidBase && replyJid.endsWith('@lid') && replyJidBase === ownLidBase)),
-        );
-
-        if (msg.key.fromMe && !isFromMeSelfChat) {
-          continue;
-        }
-
-        const effectiveRemoteJid =
-          isFromMeSelfChat && !phoneSourceJid.includes('@s.whatsapp.net') && connectedOwnerPhone
-            ? `${connectedOwnerPhone}@s.whatsapp.net`
-            : phoneSourceJid;
-
-        const m = msg.message;
-        const incomingText =
-          m?.conversation ||
-          m?.extendedTextMessage?.text ||
-          m?.imageMessage?.caption ||
-          m?.videoMessage?.caption ||
-          m?.buttonsResponseMessage?.selectedDisplayText ||
-          m?.listResponseMessage?.title ||
-          '';
-
-        const aiActiveOnSession = Boolean(
-          resolveEffectiveAiConfig(tenantId, connectedOwnerPhone, sock.user?.id),
-        );
-        const chatInAiMode = aiActiveOnSession && isChatInAiSupportMode(tenantId, effectiveRemoteJid);
-        const hasImage = Boolean(m?.imageMessage);
-
-        if (isFromMeSelfChat) {
-          const trimmed = incomingText.trim();
-          const isExplicitSelfTrigger =
-            /^(menu|oi|olá|ola|start|ajuda|help|teste|1|2|3|0|9|sair|voltar|5(\s*✨.*)?|ia|ajuda\s+painel|integrar\s+painel|suporte\s*ia|assistente\s*ia|ajuda\s+gateway|integrar\s+gateway)$/i.test(
-              trimmed,
-            );
-          if (!chatInAiMode && !isExplicitSelfTrigger) {
-            continue;
-          }
-        }
-
-        const trimmedIncoming = incomingText.trim().toLowerCase();
-        if (!chatInAiMode && !isFromMeSelfChat && trimmedIncoming) {
-          const db = getDb();
-          const cleanPhone = extractJidPhoneDigits(effectiveRemoteJid) || effectiveRemoteJid.replace(/\D/g, '');
-
-          if (trimmedIncoming === 'sair' || trimmedIncoming === 'parar') {
-            if (!db.contactOptOuts) db.contactOptOuts = [];
-            if (!db.contactOptOuts.some((o) => o.tenantId === tenantId && whatsappNumbersMatch(o.telefone, cleanPhone))) {
-              db.contactOptOuts.push({
-                tenantId,
-                telefone: cleanPhone,
-                createdAt: new Date().toISOString(),
-              });
-            }
-            if (db.campaignRecipients) {
-              for (const r of db.campaignRecipients) {
-                if (r.tenantId === tenantId && whatsappNumbersMatch(r.telefone, cleanPhone)) {
-                  r.status = 'opt_out';
-                }
-              }
-            }
-            persistStore();
-            const botMsgId = generateBotMessageId();
-            const sent = await sock
-              .sendMessage(
-                replyJid,
-                {
-                  text: 'Tudo certo! Você foi removido da nossa lista de promoções e não receberá mais campanhas.',
-                },
-                { messageId: botMsgId },
-              )
-              .catch(() => undefined);
-            trackSentMessage(sent);
-            continue;
-          }
-
-          if (
-            db.campaigns &&
-            db.campaignRecipients &&
-            !/^(?:(?:op[çc][aã]o|opc|n[uú]mero|num)\s*)?(1|2|3|5|0|9)[\s\p{P}\p{S}\p{M}]*$/iu.test(
-              trimmedIncoming,
-            )
-          ) {
-            const recentThresholdMs = Date.now() - 14 * 24 * 60 * 60 * 1000;
-            const eligibleCampaigns = db.campaigns.filter(
-              (c) =>
-                c.tenantId === tenantId &&
-                (c.status === 'rodando' || c.status === 'concluida') &&
-                Boolean(c.palavraChaveResposta?.trim()),
-            );
-            let handledCampaignReply = false;
-            for (const camp of eligibleCampaigns) {
-              if (trimmedIncoming === camp.palavraChaveResposta.trim().toLowerCase()) {
-                const recipient = db.campaignRecipients.find(
-                  (r) =>
-                    r.campanhaId === camp.id &&
-                    whatsappNumbersMatch(r.telefone, cleanPhone) &&
-                    r.status === 'enviado' &&
-                    (!r.enviadoEm || new Date(r.enviadoEm).getTime() >= recentThresholdMs),
-                );
-                if (recipient) {
-                  recipient.status = 'respondeu';
-                  recipient.respondeuEm = new Date().toISOString();
-                  persistStore();
-
-                  const autoReply =
-                    camp.mensagemRespostaAutomatica?.trim() ||
-                    'Obrigado por responder! Recebemos sua mensagem com sucesso.';
-                  const botMsgId = generateBotMessageId();
-                  const sent = await sock
-                    .sendMessage(replyJid, { text: autoReply }, { messageId: botMsgId })
-                    .catch(() => undefined);
-                  trackSentMessage(sent);
-                  handledCampaignReply = true;
-                  break;
-                }
-              }
-            }
-            if (handledCampaignReply) {
-              continue;
-            }
-          }
-        }
-
-        if (!incomingText.trim() && !(hasImage && chatInAiMode)) continue;
-
-        const startedAt = Date.now();
-        const imageMimeType = m?.imageMessage?.mimetype || 'image/jpeg';
-
-        void enqueueBotTask(tenantId, async () => {
-          let imageBuffer: Buffer | undefined;
-          try {
-            if (hasImage && chatInAiMode) {
-              try {
-                const downloaded = await downloadMediaMessage(
-                  msg,
-                  'buffer',
-                  {},
-                  {
-                    logger: silentLogger as any,
-                    reuploadRequest: sock.updateMediaMessage,
-                  },
-                );
-                if (Buffer.isBuffer(downloaded) && downloaded.length > 0 && downloaded.length <= MAX_BOT_IMAGE_BYTES) {
-                  imageBuffer = downloaded;
-                }
-              } catch (dlErr) {
-                console.error('Failed to download image into RAM for AI support:', dlErr);
-              }
-            }
-
-            const result = await processWhatsappChatbotMessage({
-              tenantId,
-              remoteJid: effectiveRemoteJid,
-              pushName: msg.pushName || undefined,
-              incomingText,
-              connectedPhoneNumber: connectedOwnerPhone,
-              sockUserId: sock.user?.id || null,
-              participant: participantJid,
-              fromMe: Boolean(msg.key.fromMe),
-              isFromMeSelfChat,
-              imageBuffer,
-              imageMimeType,
-            });
-            imageBuffer = undefined;
-
-            if (result.ignored || !result.replyText) return;
-
-            await enviarRespostaHumanizada({
-              sock,
-              remoteJid: replyJid,
-              msgKey: msg.key,
-              text: result.replyText,
-              mediaType: result.mediaType || 'text',
-              mediaUrl: result.mediaUrl || undefined,
-              antiBanLevel: wpp.antiBanLevel || 'REINFORCED',
-            });
-
-            logChatbotInteraction({
-              tenantId,
-              engine: 'WHATSAPP_BAILEYS',
-              action: result.action || 'MENU',
-              whatsappNormalized: result.whatsappNormalized || effectiveRemoteJid,
-              customerName: result.customerName ?? null,
-              delivered: true,
-              durationMs: Date.now() - startedAt,
-            });
-          } catch (err) {
-            imageBuffer = undefined;
-            addIntegrationLog({
-              tenantId,
-              action: 'WHATSAPP_BOT_ERROR',
-              engine: 'WHATSAPP_BAILEYS',
-              status: 'ERROR',
-              summary: `Erro ao processar mensagem no chatbot Baileys: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
-              durationMs: Date.now() - startedAt,
-              sandbox: false,
-              errorScreenshot: null,
-              metadata: { replyJid },
-            });
-          }
-        });
-      }
-    })();
+    void handleBaileysMessagesUpsert({
+      tenantId,
+      rt,
+      sock,
+      upsert,
+    });
   });
 
   return toSnapshot(rt);
+}
+
+export async function handleBaileysMessagesUpsert(params: {
+  tenantId: string;
+  rt?: TenantSessionRuntime;
+  sock: WASocket;
+  upsert: { type?: string; messages: any[] };
+}): Promise<void> {
+  const { tenantId, sock, upsert } = params;
+  const rt = params.rt || getOrInitRuntime(tenantId);
+  if (upsert.type !== 'notify') return;
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  if (!wpp.active) return;
+
+  const queuedTasks: Promise<void>[] = [];
+
+  for (const msg of upsert.messages || []) {
+    if (!msg?.key) continue;
+    const msgId = String(msg.key.id || '');
+    if (msg.key.fromMe) {
+      if (msgId && (sentBotMessageIds.has(msgId) || msgId.startsWith('BOT_'))) {
+        continue;
+      }
+    } else if (msgId && sentBotMessageIds.has(msgId)) {
+      continue;
+    }
+
+    const replyJid = msg.key.remoteJid || '';
+    const phoneSourceJid =
+      (msg.key as { remoteJidAlt?: string }).remoteJidAlt || replyJid;
+
+    if (
+      !replyJid ||
+      replyJid.includes('@g.us') ||
+      replyJid === 'status@broadcast' ||
+      replyJid.includes('@newsletter')
+    ) {
+      continue;
+    }
+
+    const ownLidBase = String(sock.user?.lid || '').split('@')[0].split(':')[0];
+    const sockUserDigits = extractJidPhoneDigits(sock.user?.id);
+    const connectedOwnerPhone = rt.phoneNumber || sockUserDigits || null;
+    const replyJidBase = replyJid.split('@')[0].split(':')[0];
+    const phoneSourceDigits = extractJidPhoneDigits(phoneSourceJid);
+    const participantJid =
+      msg.key.participant ||
+      (msg.key as { participantAlt?: string }).participantAlt ||
+      null;
+    const participantDigits = extractJidPhoneDigits(participantJid);
+    const isFromMeSelfChat = Boolean(
+      msg.key.fromMe &&
+        ((connectedOwnerPhone &&
+          phoneSourceDigits &&
+          whatsappNumbersMatch(phoneSourceDigits, connectedOwnerPhone)) ||
+          (connectedOwnerPhone &&
+            participantDigits &&
+            whatsappNumbersMatch(participantDigits, connectedOwnerPhone)) ||
+          (ownLidBase && replyJid.endsWith('@lid') && replyJidBase === ownLidBase)),
+    );
+
+    const effectiveRemoteJid =
+      isFromMeSelfChat && !phoneSourceJid.includes('@s.whatsapp.net') && connectedOwnerPhone
+        ? `${connectedOwnerPhone}@s.whatsapp.net`
+        : phoneSourceJid;
+
+    const m = msg.message;
+    const incomingText =
+      m?.conversation ||
+      m?.extendedTextMessage?.text ||
+      m?.imageMessage?.caption ||
+      m?.videoMessage?.caption ||
+      m?.buttonsResponseMessage?.selectedDisplayText ||
+      m?.listResponseMessage?.title ||
+      '';
+
+    const aiActiveOnSession = Boolean(
+      resolveEffectiveAiConfig(tenantId, connectedOwnerPhone, sock.user?.id),
+    );
+    const chatInAiMode = aiActiveOnSession && isChatInAiSupportMode(tenantId, effectiveRemoteJid);
+    const hasImage = Boolean(m?.imageMessage);
+
+    const trimmedIncoming = incomingText.trim().toLowerCase();
+    if (!chatInAiMode && !msg.key.fromMe && trimmedIncoming) {
+      const db = getDb();
+      const cleanPhone = extractJidPhoneDigits(effectiveRemoteJid) || effectiveRemoteJid.replace(/\D/g, '');
+
+      if (trimmedIncoming === 'sair' || trimmedIncoming === 'parar') {
+        if (!db.contactOptOuts) db.contactOptOuts = [];
+        if (!db.contactOptOuts.some((o) => o.tenantId === tenantId && whatsappNumbersMatch(o.telefone, cleanPhone))) {
+          db.contactOptOuts.push({
+            tenantId,
+            telefone: cleanPhone,
+            createdAt: new Date().toISOString(),
+          });
+        }
+        if (db.campaignRecipients) {
+          for (const r of db.campaignRecipients) {
+            if (r.tenantId === tenantId && whatsappNumbersMatch(r.telefone, cleanPhone)) {
+              r.status = 'opt_out';
+            }
+          }
+        }
+        persistStore();
+        const botMsgId = generateBotMessageId();
+        const sent = await sock
+          .sendMessage(
+            replyJid,
+            {
+              text: 'Tudo certo! Você foi removido da nossa lista de promoções e não receberá mais campanhas.',
+            },
+            { messageId: botMsgId },
+          )
+          .catch(() => undefined);
+        trackSentMessage(sent);
+        continue;
+      }
+
+      if (
+        db.campaigns &&
+        db.campaignRecipients &&
+        !/^(?:(?:op[çc][aã]o|opc|n[uú]mero|num)\s*)?(1|2|3|5|0|9)[\s\p{P}\p{S}\p{M}]*$/iu.test(
+          trimmedIncoming,
+        )
+      ) {
+        const recentThresholdMs = Date.now() - 14 * 24 * 60 * 60 * 1000;
+        const eligibleCampaigns = db.campaigns.filter(
+          (c) =>
+            c.tenantId === tenantId &&
+            (c.status === 'rodando' || c.status === 'concluida') &&
+            Boolean(c.palavraChaveResposta?.trim()),
+        );
+        let handledCampaignReply = false;
+        for (const camp of eligibleCampaigns) {
+          if (trimmedIncoming === camp.palavraChaveResposta.trim().toLowerCase()) {
+            const recipient = db.campaignRecipients.find(
+              (r) =>
+                r.campanhaId === camp.id &&
+                whatsappNumbersMatch(r.telefone, cleanPhone) &&
+                r.status === 'enviado' &&
+                (!r.enviadoEm || new Date(r.enviadoEm).getTime() >= recentThresholdMs),
+            );
+            if (recipient) {
+              recipient.status = 'respondeu';
+              recipient.respondeuEm = new Date().toISOString();
+              persistStore();
+
+              const autoReply =
+                camp.mensagemRespostaAutomatica?.trim() ||
+                'Obrigado por responder! Recebemos sua mensagem com sucesso.';
+              const botMsgId = generateBotMessageId();
+              const sent = await sock
+                .sendMessage(replyJid, { text: autoReply }, { messageId: botMsgId })
+                .catch(() => undefined);
+              trackSentMessage(sent);
+              handledCampaignReply = true;
+              break;
+            }
+          }
+        }
+        if (handledCampaignReply) {
+          continue;
+        }
+      }
+    }
+
+    if (!incomingText.trim() && !(hasImage && chatInAiMode)) continue;
+
+    const startedAt = Date.now();
+    const imageMimeType = m?.imageMessage?.mimetype || 'image/jpeg';
+
+    const taskPromise = enqueueBotTaskWithResult(tenantId, async () => {
+      let imageBuffer: Buffer | undefined;
+      try {
+        if (hasImage && chatInAiMode) {
+          try {
+            const downloaded = await downloadMediaMessage(
+              msg,
+              'buffer',
+              {},
+              {
+                logger: silentLogger as any,
+                reuploadRequest: sock.updateMediaMessage,
+              },
+            );
+            if (Buffer.isBuffer(downloaded) && downloaded.length > 0 && downloaded.length <= MAX_BOT_IMAGE_BYTES) {
+              imageBuffer = downloaded;
+            }
+          } catch (dlErr) {
+            console.error('Failed to download image into RAM for AI support:', dlErr);
+          }
+        }
+
+        const result = await processWhatsappChatbotMessage({
+          tenantId,
+          remoteJid: effectiveRemoteJid,
+          pushName: msg.pushName || undefined,
+          incomingText,
+          connectedPhoneNumber: connectedOwnerPhone,
+          sockUserId: sock.user?.id || null,
+          participant: participantJid,
+          fromMe: Boolean(msg.key.fromMe),
+          isFromMeSelfChat,
+          imageBuffer,
+          imageMimeType,
+        });
+        imageBuffer = undefined;
+
+        if (result.ignored || !result.replyText) return;
+
+        await enviarRespostaHumanizada({
+          sock,
+          remoteJid: replyJid,
+          msgKey: msg.key,
+          text: result.replyText,
+          mediaType: result.mediaType || 'text',
+          mediaUrl: result.mediaUrl || undefined,
+          antiBanLevel: wpp.antiBanLevel || 'REINFORCED',
+        });
+
+        logChatbotInteraction({
+          tenantId,
+          engine: 'WHATSAPP_BAILEYS',
+          action: result.action || 'MENU',
+          whatsappNormalized: result.whatsappNormalized || effectiveRemoteJid,
+          customerName: result.customerName ?? null,
+          delivered: true,
+          durationMs: Date.now() - startedAt,
+        });
+      } catch (err) {
+        imageBuffer = undefined;
+        addIntegrationLog({
+          tenantId,
+          action: 'WHATSAPP_BOT_ERROR',
+          engine: 'WHATSAPP_BAILEYS',
+          status: 'ERROR',
+          summary: `Erro ao processar mensagem no chatbot Baileys: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
+          durationMs: Date.now() - startedAt,
+          sandbox: false,
+          errorScreenshot: null,
+          metadata: { replyJid },
+        });
+      }
+    }).catch(() => undefined);
+
+    queuedTasks.push(taskPromise);
+  }
+
+  if (queuedTasks.length > 0) {
+    await Promise.all(queuedTasks);
+  }
 }
 
 export async function disconnectBaileysSession(

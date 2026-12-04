@@ -3,7 +3,7 @@ import { getPanelAdapter, type PanelCallResult } from './adapters/PanelAdapter.t
 import { generatePainelSyncAiReply } from './aiSupport.ts';
 import { upsertInvoiceForCharge } from './billingEngine.ts';
 import { decryptSecret } from './crypto.ts';
-import { normalizeBrWhatsapp } from './nameExtractor.ts';
+import { normalizeBrWhatsapp, whatsappNumbersMatch } from './nameExtractor.ts';
 import {
   DEFAULT_ACCESS_DELIVERY_TEMPLATE,
   DEFAULT_BOT_AI_WELCOME_TEMPLATE,
@@ -199,18 +199,7 @@ function extractTrialDetailsFromApiResult(
   return { usuario, senha, plano, vencimento, servidor };
 }
 
-export function whatsappNumbersMatch(rawA: string, rawB: string): boolean {
-  const a = normalizeBrWhatsapp(rawA);
-  const b = normalizeBrWhatsapp(rawB);
-  if (!a || !b) return false;
-  if (a === b) return true;
-  if (a.startsWith('55') && b.startsWith('55')) {
-    const stripNinth = (n: string) =>
-      n.length === 13 && n[4] === '9' ? `${n.slice(0, 4)}${n.slice(5)}` : n;
-    return stripNinth(a) === stripNinth(b);
-  }
-  return false;
-}
+export { whatsappNumbersMatch };
 
 function getBrtDateKey(nowMs = Date.now()): string {
   return new Intl.DateTimeFormat('en-CA', {

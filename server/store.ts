@@ -5,6 +5,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
 import { buildDefaultPainelSyncKnowledgeBase } from './aiSupport.ts';
 import { decryptSecret, encryptSecret } from './crypto.ts';
+import { normalizeBrWhatsapp, whatsappNumbersMatch } from './nameExtractor.ts';
 import { normalizeOptionalRoutePath } from './panelAuthHelpers.ts';
 import type {
   Customer,
@@ -1262,6 +1263,30 @@ export function seedWorkspaceForSuperAdmin(tenant: Tenant, owner: User): void {
 
 export function exportStateJson(): string {
   return JSON.stringify(state, null, 2);
+}
+
+export function resetBotSessionForNewCharge(tenantId: string, rawWhatsapp: string): boolean {
+  const normalized = normalizeBrWhatsapp(String(rawWhatsapp || '').replace(/\D/g, ''));
+  if (!normalized) return false;
+
+  let changed = false;
+  const nowIso = new Date().toISOString();
+  for (const session of state.whatsappBotSessions) {
+    if (session.tenantId !== tenantId) continue;
+    if (!whatsappNumbersMatch(session.whatsappNormalized, normalized)) continue;
+    session.pausedUntil = null;
+    session.sessionClosedAt = null;
+    session.mainMenuShown = false;
+    session.aiSupportMode = false;
+    session.aiHistory = [];
+    session.lastInteractionAt = nowIso;
+    changed = true;
+  }
+
+  if (changed) {
+    persistStore();
+  }
+  return changed;
 }
 
 export function importStateJson(jsonStr: string): boolean {

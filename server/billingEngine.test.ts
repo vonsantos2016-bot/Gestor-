@@ -2871,6 +2871,376 @@ test('Invoice Canceled message includes clickable WhatsApp support link without 
   assert.ok(msgCustom.includes('https://wa.me/5511988887777?text=Ol%C3%A1!'));
 });
 
+test('Baileys messages.upsert anti-loop ignores only tracked sentBotMessageIds and processes manual fromMe messages via anti-ban queue', async (t) => {
+  const { handleBaileysMessagesUpsert, sentBotMessageIds } = await import('./baileysManager.ts');
+  const db = getDb();
+  const tenantId = newId('tnt_loop');
+  const now = new Date().toISOString();
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((item) => item.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((item) => item.tenantId !== tenantId);
+    db.logs = db.logs.filter((item) => item.tenantId !== tenantId);
+    sentBotMessageIds.delete('BOT_TRACKED_ECHO_1');
+  });
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'AntiLoop Tenant',
+    slug: `antiloop-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 100,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: now,
+  });
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.active = true;
+  wpp.antiBanLevel = 'MODERATE';
+
+  const events: string[] = [];
+  const sentMessages: Array<{ jid: string; text?: string; messageId?: string }> = [];
+  const fakeSock = {
+    user: { id: '5571999999999:1@s.whatsapp.net', lid: '999999999@lid' },
+    readMessages: async () => {
+      events.push('read');
+    },
+    sendPresenceUpdate: async (state: string) => {
+      events.push(`presence:${state}`);
+    },
+    sendMessage: async (
+      jid: string,
+      payload: { text?: string },
+      opts?: { messageId?: string },
+    ) => {
+      const id = opts?.messageId || `FAKE_BOT_${sentMessages.length + 1}`;
+      sentMessages.push({ jid, text: payload.text, messageId: id });
+      events.push(`send:${id}`);
+      return { key: { id, remoteJid: jid, fromMe: true } };
+    },
+  };
+
+  // 1. Tracked bot message echoed back with fromMe=true MUST be ignored (no loop)
+  sentBotMessageIds.add('BOT_TRACKED_ECHO_1');
+  await handleBaileysMessagesUpsert({
+    tenantId,
+    sock: fakeSock as any,
+    upsert: {
+      type: 'notify',
+      messages: [
+        {
+          key: {
+            id: 'BOT_TRACKED_ECHO_1',
+            fromMe: true,
+            remoteJid: '5511988887777@s.whatsapp.net',
+          },
+          message: { conversation: 'Oi' },
+        },
+      ],
+    },
+  });
+  assert.equal(sentMessages.length, 0);
+
+  // 2. Manual owner message in Anotações (@lid without matching ownLidBase) with fromMe=true and untracked ID MUST be processed via anti-ban queue
+  await handleBaileysMessagesUpsert({
+    tenantId,
+    sock: fakeSock as any,
+    upsert: {
+      type: 'notify',
+      messages: [
+        {
+          key: {
+            id: '3EB0_MANUAL_ANOTACOES_01',
+            fromMe: true,
+            remoteJid: '12345678901234@lid',
+          },
+          message: { conversation: 'Oi' },
+        },
+      ],
+    },
+  });
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].jid, '12345678901234@lid');
+  assert.ok(sentMessages[0].text?.includes('1 — Renovar Assinatura'));
+  assert.ok(events.includes('read'));
+  assert.ok(events.includes('presence:composing'));
+  assert.ok(events.includes('presence:paused'));
+
+  // 3. The bot's own reply ID was automatically registered in sentBotMessageIds -> echoing it does NOT loop
+  const botReplyId = sentMessages[0].messageId!;
+  assert.ok(sentBotMessageIds.has(botReplyId));
+  await handleBaileysMessagesUpsert({
+    tenantId,
+    sock: fakeSock as any,
+    upsert: {
+      type: 'notify',
+      messages: [
+        {
+          key: {
+            id: botReplyId,
+            fromMe: true,
+            remoteJid: '12345678901234@lid',
+          },
+          message: { conversation: sentMessages[0].text },
+        },
+      ],
+    },
+  });
+  assert.equal(sentMessages.length, 1);
+
+  // 4. Manual owner message in another chat (fromMe=true, untracked ID, command "1") MUST also process
+  await handleBaileysMessagesUpsert({
+    tenantId,
+    sock: fakeSock as any,
+    upsert: {
+      type: 'notify',
+      messages: [
+        {
+          key: {
+            id: '3EB0_MANUAL_CHAT_02',
+            fromMe: true,
+            remoteJid: '5511977776666@s.whatsapp.net',
+          },
+          message: { conversation: '1' },
+        },
+      ],
+    },
+  });
+  assert.equal(sentMessages.length, 2);
+  assert.equal(sentMessages[1].jid, '5511977776666@s.whatsapp.net');
+});
+
+test('Option 0 activates human-agent pause and sending a new invoice (Cobrar no WhatsApp or Billing Rule) clears pause and resets session immediately', async (t) => {
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const { createApiRouter } = await import('./routes.ts');
+  const { signAccessToken } = await import('./crypto.ts');
+
+  const db = getDb();
+  const tenantId = newId('tnt_react');
+  const userId = newId('usr_react');
+  const serverId = newId('srv_react');
+  const planId = newId('pln_react');
+  const gatewayId = newId('gtw_react');
+  const customerId = newId('cus_react');
+  const now = new Date().toISOString();
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId);
+    db.users = db.users.filter((item) => item.id !== userId);
+    db.servers = db.servers.filter((item) => item.id !== serverId);
+    db.plans = db.plans.filter((item) => item.id !== planId);
+    db.gateways = db.gateways.filter((item) => item.id !== gatewayId);
+    db.customers = db.customers.filter((item) => item.id !== customerId);
+    db.invoices = db.invoices.filter((item) => item.tenantId !== tenantId);
+    db.pixCharges = db.pixCharges.filter((item) => item.tenantId !== tenantId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((item) => item.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((item) => item.tenantId !== tenantId);
+    db.supportAlerts = db.supportAlerts.filter((item) => item.tenantId !== tenantId);
+    db.logs = db.logs.filter((item) => item.tenantId !== tenantId);
+  });
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Reactivation Tenant',
+    slug: `react-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 100,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: now,
+  });
+
+  db.users.push({
+    id: userId,
+    tenantId,
+    name: 'Tenant Admin',
+    email: `react-${Date.now()}@example.com`,
+    passwordHash: 'hash',
+    role: 'TENANT_ADMIN',
+    createdAt: now,
+  });
+
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Servidor Teste',
+    type: 'XUI_ONE',
+    url: 'https://sandbox.example.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 100,
+    status: 'ONLINE',
+    lastSyncAt: null,
+    credentials: {
+      usernameEnc: encryptSecret('admin'),
+      passwordEnc: encryptSecret('123'),
+      apiKeyEnc: '',
+      proxyEnc: '',
+    },
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Mensal',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: '30D',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  db.gateways.push({
+    id: gatewayId,
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    label: 'MP Sandbox',
+    sandbox: true,
+    active: true,
+    apiKeyEnc: encryptSecret('mp_key'),
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Due today so runBillingCollectionSequence matches D_ZERO
+  const dueTodayIso = new Date().toISOString();
+  db.customers.push({
+    id: customerId,
+    tenantId,
+    serverId,
+    planId,
+    externalId: 'ext_react',
+    name: 'Carlos Henrique',
+    username: 'carlos_h',
+    passwordEnc: encryptSecret('pass123'),
+    whatsapp: '5511988884444',
+    email: 'carlos@example.com',
+    notes: '',
+    planPriceCents: 3500,
+    expiresAt: dueTodayIso,
+    status: 'ACTIVE',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.active = true;
+  wpp.humanAgentWhatsapp = '5571999998888';
+
+  const remoteJid = '5511988884444@s.whatsapp.net';
+
+  // 1. Client types '0' -> receives human agent link and activates human-agent pause
+  const handoff1 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '0',
+  });
+  assert.equal(handoff1.action, 'HANDOFF_OPERATOR');
+  assert.ok(handoff1.replyText?.includes('https://wa.me/5571999998888'));
+
+  const pausedSession = db.whatsappBotSessions.find(
+    (s) => s.tenantId === tenantId && s.whatsappNormalized === '5511988884444',
+  );
+  assert.ok(pausedSession?.pausedUntil);
+
+  const blockedDuringPause = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '1',
+  });
+  assert.equal(blockedDuringPause.ignored, true);
+  assert.equal(blockedDuringPause.reason, 'BOT_PAUSED');
+
+  // 2. Manual charge ("Cobrar no WhatsApp" -> POST /api/customers/:id/charge-whatsapp) clears pause immediately
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createApiRouter());
+  const httpServer = http.createServer(app);
+  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = httpServer.address() as { port: number };
+    const token = signAccessToken({ id: userId, tenantId, role: 'TENANT_ADMIN', email: 'test@example.com' });
+    const chargeRes = await fetch(
+      `http://127.0.0.1:${addr.port}/api/customers/${customerId}/charge-whatsapp`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      },
+    );
+    assert.equal(chargeRes.status, 200);
+  } finally {
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+  }
+
+  assert.equal(pausedSession?.pausedUntil, null);
+  assert.equal(pausedSession?.sessionClosedAt, null);
+  assert.equal(pausedSession?.mainMenuShown, false);
+
+  // Client can immediately reply 'Oi' -> gets full Main Menu
+  const replyOi = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: 'Oi',
+  });
+  assert.equal(replyOi.ignored, false);
+  assert.equal(replyOi.action, 'MENU');
+  assert.ok(replyOi.replyText?.includes('1 — Renovar Assinatura'));
+
+  // 3. Client types '0' again -> paused again
+  const handoff2 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '0',
+  });
+  assert.equal(handoff2.action, 'HANDOFF_OPERATOR');
+  assert.ok(pausedSession?.pausedUntil);
+
+  const blockedAgain = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '2',
+  });
+  assert.equal(blockedAgain.ignored, true);
+  assert.equal(blockedAgain.reason, 'BOT_PAUSED');
+
+  // 4. Automatic billing rule (runBillingCollectionSequence) clears pause immediately too
+  const seqSummary = await runBillingCollectionSequence({
+    tenantId,
+    referenceDate: new Date(),
+    dispatchDelayRangeMs: [0, 0],
+  });
+  assert.equal(seqSummary.sentCount, 1);
+  assert.equal(pausedSession?.pausedUntil, null);
+  assert.equal(pausedSession?.sessionClosedAt, null);
+  assert.equal(pausedSession?.mainMenuShown, false);
+
+  // Client can immediately reply '2' -> receives access data right away
+  const immediateOption2 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid,
+    incomingText: '2',
+  });
+  assert.equal(immediateOption2.ignored, false);
+  assert.equal(immediateOption2.action, 'ACCESS_DATA');
+});
+
+
 
 
 

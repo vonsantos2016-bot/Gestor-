@@ -274,3 +274,17 @@ export function extractPhoneFromText(rawText: string): string {
   const normalized = normalizeBrWhatsapp(match[0]);
   return isValidBrWhatsapp(normalized) ? normalized : '';
 }
+
+export function whatsappNumbersMatch(rawA: string, rawB: string): boolean {
+  const a = normalizeBrWhatsapp(rawA);
+  const b = normalizeBrWhatsapp(rawB);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.startsWith('55') && b.startsWith('55')) {
+    const stripNinth = (n: string) =>
+      n.length === 13 && n[4] === '9' ? `${n.slice(0, 4)}${n.slice(5)}` : n;
+    return stripNinth(a) === stripNinth(b);
+  }
+  return false;
+}
+

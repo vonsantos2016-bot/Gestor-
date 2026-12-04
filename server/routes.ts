@@ -95,6 +95,7 @@ import {
   isCustomerNotDeleted,
   newId,
   persistStore,
+  resetBotSessionForNewCharge,
   seedWorkspaceForSuperAdmin,
 } from './store.ts';
 import {
@@ -3585,6 +3586,8 @@ export function createApiRouter(): express.Router {
       paymentUrl,
       stage: 'MANUAL',
     });
+
+    resetBotSessionForNewCharge(tenantId, customer.whatsapp);
 
     const delivery = await sendWhatsappText({
       config: wpp,

@@ -38,6 +38,7 @@ import {
   getPanelAdapter,
   resolveServerIntegrationMode,
 } from './adapters/PanelAdapter.ts';
+import { startAdvancedConnectionJob } from './advancedPanelEngine.ts';
 import {
   reconcilePaidPixAndRenew,
   runBillingCollectionSequence,
@@ -1838,6 +1839,18 @@ export function createApiRouter(): express.Router {
     res.json({ items });
   });
 
+  // GET /api/servers/:id
+  router.get('/servers/:id', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const server = db.servers.find((s) => s.id === req.params.id && s.tenantId === tenantId);
+    if (!server) {
+      res.status(404).json({ error: 'Servidor não encontrado.' });
+      return;
+    }
+    res.json({ item: sanitizeServer(server) });
+  });
+
   // POST /api/servers
   router.post('/servers', async (req: AuthenticatedRequest, res) => {
     const tenantId = req.auth!.tenantId;
@@ -1930,6 +1943,7 @@ export function createApiRouter(): express.Router {
             ? 'REST_API'
             : 'WEB_SESSION';
 
+    const isAsyncAdvancedCreate = connectionMode === 'ADVANCED_AI' && !sandbox;
     const server: ServerRecord = {
       id: newId('srv'),
       tenantId,
@@ -1943,8 +1957,9 @@ export function createApiRouter(): express.Router {
       sandbox,
       creditsTotal,
       creditsRemaining,
-      status: sandbox ? 'ONLINE' : 'UNVERIFIED',
+      status: sandbox ? 'ONLINE' : isAsyncAdvancedCreate ? 'CONNECTING' : 'UNVERIFIED',
       lastSyncAt: sandbox ? now : null,
+      lastStageSummary: isAsyncAdvancedCreate ? 'Conectando via IA (Estágios 1/2)...' : undefined,
       credentials: {
         usernameEnc: encryptSecret(String(creds.username || '').trim()),
         passwordEnc: encryptSecret(String(creds.password || '').trim()),
@@ -1977,7 +1992,11 @@ export function createApiRouter(): express.Router {
       metadata: { serverId: server.id, type: server.type, connectionMode },
     });
 
-    res.status(201).json({ item: sanitizeServer(server) });
+    if (isAsyncAdvancedCreate) {
+      startAdvancedConnectionJob(server, { forceRefresh: true });
+    }
+
+    res.status(201).json({ item: sanitizeServer(server), connectingAsync: isAsyncAdvancedCreate });
   });
 
   // PUT /api/servers/:id
@@ -2115,9 +2134,16 @@ export function createApiRouter(): express.Router {
 
     server.updatedAt = new Date().toISOString();
     clearStealthRpaCache(server.id);
-    persistStore();
 
-    res.json({ item: sanitizeServer(server) });
+    const shouldAsyncConnect =
+      server.connectionMode === 'ADVANCED_AI' && !server.sandbox && Boolean(req.body?.autoConnect);
+    if (shouldAsyncConnect) {
+      startAdvancedConnectionJob(server, { forceRefresh: true });
+    } else {
+      persistStore();
+    }
+
+    res.json({ item: sanitizeServer(server), connectingAsync: shouldAsyncConnect });
   });
 
   // DELETE /api/servers/:id
@@ -2151,63 +2177,81 @@ export function createApiRouter(): express.Router {
 
   // POST /api/servers/:id/test-connection
   router.post('/servers/:id/test-connection', async (req: AuthenticatedRequest, res) => {
+    const start = Date.now();
     const tenantId = req.auth!.tenantId;
     const db = getDb();
     const server = db.servers.find((s) => s.id === req.params.id && s.tenantId === tenantId);
 
     if (!server) {
-      res.status(404).json({ error: 'Servidor não encontrado.' });
+      res.status(404).json({ ok: false, success: false, error: 'Servidor não encontrado.' });
       return;
     }
 
-    const start = Date.now();
     const isAdvancedAi = server.connectionMode === 'ADVANCED_AI';
 
-    if (server.sandbox) {
-      const localCount = db.customers.filter(
-        (c) => c.tenantId === tenantId && c.serverId === server.id && isCustomerNotDeleted(c),
-      ).length;
-      server.status = 'ONLINE';
-      server.lastSyncAt = new Date().toISOString();
-      server.updatedAt = server.lastSyncAt;
-      if (isAdvancedAi) {
-        server.lastConnectionStage = 'SANDBOX';
-        server.lastStageSummary = 'Conectado via Modo Simulação (Preview)';
-      }
-      persistStore();
-
-      const log = addIntegrationLog({
-        tenantId,
-        action: 'TEST_CONNECTION',
-        engine: isAdvancedAi ? 'ADVANCED_AI' : server.integrationMode,
-        status: 'SANDBOX',
-        summary: `Teste em Sandbox concluído para "${server.name}" · ${localCount} registro(s) encontrado(s). Saldo: ${server.creditsRemaining} créditos.`,
-        durationMs: Math.max(45, Date.now() - start),
-        sandbox: true,
-        errorScreenshot: null,
-        metadata: {
-          serverId: server.id,
-          creditsRemaining: server.creditsRemaining,
-          recordsFound: localCount,
-          connectionMode: server.connectionMode || 'STANDARD',
-        },
-      });
-
-      res.json({
-        ok: true,
-        server: sanitizeServer(server),
-        recordsFound: localCount,
-        detectedFields: ['id', 'username', 'name', 'whatsapp', 'expires_at', 'status'],
-        stage: isAdvancedAi ? 'SANDBOX' : undefined,
-        stageLabel: isAdvancedAi ? 'Conectado via Modo Simulação (Preview)' : undefined,
-        log,
-      });
-      return;
-    }
-
     try {
+      if (server.sandbox) {
+        const localCount = db.customers.filter(
+          (c) => c.tenantId === tenantId && c.serverId === server.id && isCustomerNotDeleted(c),
+        ).length;
+        server.status = 'ONLINE';
+        server.lastSyncAt = new Date().toISOString();
+        server.updatedAt = server.lastSyncAt;
+        if (isAdvancedAi) {
+          server.lastConnectionStage = 'SANDBOX';
+          server.lastStageSummary = 'Conectado via Modo Simulação (Preview)';
+        }
+        persistStore();
+
+        const log = addIntegrationLog({
+          tenantId,
+          action: 'TEST_CONNECTION',
+          engine: isAdvancedAi ? 'ADVANCED_AI' : server.integrationMode,
+          status: 'SANDBOX',
+          summary: `Teste em Sandbox concluído para "${server.name}" · ${localCount} registro(s) encontrado(s). Saldo: ${server.creditsRemaining} créditos.`,
+          durationMs: Math.max(45, Date.now() - start),
+          sandbox: true,
+          errorScreenshot: null,
+          metadata: {
+            serverId: server.id,
+            creditsRemaining: server.creditsRemaining,
+            recordsFound: localCount,
+            connectionMode: server.connectionMode || 'STANDARD',
+          },
+        });
+
+        res.json({
+          ok: true,
+          success: true,
+          server: sanitizeServer(server),
+          recordsFound: localCount,
+          detectedFields: ['id', 'username', 'name', 'whatsapp', 'expires_at', 'status'],
+          stage: isAdvancedAi ? 'SANDBOX' : undefined,
+          stageLabel: isAdvancedAi ? 'Conectado via Modo Simulação (Preview)' : undefined,
+          log,
+        });
+        return;
+      }
+
+      // Modo Avançado: executa sempre em segundo plano para nunca estourar timeout (502) do proxy
+      if (isAdvancedAi) {
+        clearStealthRpaCache(server.id);
+        startAdvancedConnectionJob(server, { forceRefresh: true });
+        res.status(200).json({
+          ok: true,
+          success: true,
+          async: true,
+          server: sanitizeServer(server),
+          recordsFound: null,
+          detectedFields: [],
+          stage: server.lastConnectionStage,
+          stageLabel: 'Conectando via IA (Estágios 1/2)...',
+        });
+        return;
+      }
+
       clearStealthRpaCache(server.id);
-      if (!isAdvancedAi && !decryptSecret(server.credentials.apiKeyEnc)) {
+      if (!decryptSecret(server.credentials.apiKeyEnc)) {
         await resolveServerIntegrationMode(server);
       }
       const adapter = getPanelAdapter(server);
@@ -2244,11 +2288,9 @@ export function createApiRouter(): express.Router {
         const log = addIntegrationLog({
           tenantId,
           action: 'TEST_CONNECTION',
-          engine: isAdvancedAi ? (advancedMeta.stage || 'ADVANCED_AI') : server.integrationMode,
+          engine: server.integrationMode,
           status: 'SUCCESS',
-          summary: isAdvancedAi && advancedMeta.stageLabel
-            ? `${advancedMeta.stageLabel} — "${server.name}" · ${recordsLabel}.`
-            : `Conexão OK com "${server.name}" (HTTP ${result.httpStatus ?? 200}) · ${recordsLabel}. Saldo: ${server.creditsRemaining} créditos.`,
+          summary: `Conexão OK com "${server.name}" (HTTP ${result.httpStatus ?? 200}) · ${recordsLabel}. Saldo: ${server.creditsRemaining} créditos.`,
           durationMs: Date.now() - start,
           sandbox: false,
           errorScreenshot: null,
@@ -2257,12 +2299,11 @@ export function createApiRouter(): express.Router {
             httpStatus: result.httpStatus ?? null,
             creditsRemaining: server.creditsRemaining,
             recordsFound: result.recordsFound ?? null,
-            stage: advancedMeta.stage ?? null,
-            usedGemini: Boolean(advancedMeta.usedGemini),
           },
         });
         res.json({
           ok: true,
+          success: true,
           server: sanitizeServer(server),
           recordsFound: result.recordsFound,
           detectedFields: result.detectedFields,
@@ -2279,16 +2320,15 @@ export function createApiRouter(): express.Router {
       server.updatedAt = new Date().toISOString();
       persistStore();
 
-      // Never save screenshots/images in ADVANCED_AI mode (RAM + DB lean policy)
       const screenshot =
-        !isAdvancedAi && server.integrationMode === 'WEB_SESSION'
+        server.integrationMode === 'WEB_SESSION'
           ? createDiagnosticErrorScreenshotSvg(`Falha de Sessão — ${server.name}`, result.message)
           : null;
 
       const log = addIntegrationLog({
         tenantId,
         action: 'TEST_CONNECTION',
-        engine: isAdvancedAi ? (advancedMeta.stage || 'ADVANCED_AI') : server.integrationMode,
+        engine: server.integrationMode,
         status: 'ERROR',
         summary: result.message,
         durationMs: Date.now() - start,
@@ -2302,7 +2342,9 @@ export function createApiRouter(): express.Router {
           stage: advancedMeta.stage ?? null,
         },
       });
-      res.status(502).json({
+      res.status(400).json({
+        ok: false,
+        success: false,
         error: result.message,
         server: sanitizeServer(server),
         recordsFound: result.recordsFound,
@@ -2314,7 +2356,12 @@ export function createApiRouter(): express.Router {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao conectar no servidor.';
-      server.status = 'OFFLINE';
+      server.status = isAdvancedAi ? 'ERROR' : 'OFFLINE';
+      if (isAdvancedAi) {
+        server.lastConnectionStage = 'FAILED';
+        server.lastStageSummary = msg;
+      }
+      server.updatedAt = new Date().toISOString();
       persistStore();
 
       const log = addIntegrationLog({
@@ -2328,7 +2375,13 @@ export function createApiRouter(): express.Router {
         errorScreenshot: null,
         metadata: { serverId: server.id },
       });
-      res.status(400).json({ error: msg, server: sanitizeServer(server), log });
+      res.status(400).json({
+        ok: false,
+        success: false,
+        error: msg,
+        server: sanitizeServer(server),
+        log,
+      });
     }
   });
 

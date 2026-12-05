@@ -10,6 +10,7 @@ export type ServerConnectionMode = 'STANDARD' | 'ADVANCED_AI';
 
 export type ServerConnectionStage =
   | 'STAGE_1_HTTP'
+  | 'STAGE_1_5_FETCH_AI'
   | 'STAGE_2_BROWSER_AI'
   | 'STAGE_3_CACHED'
   | 'RAM_GUARD'
@@ -112,7 +113,7 @@ export interface ServerRecord {
   sandbox: boolean;
   creditsTotal: number;
   creditsRemaining: number;
-  status: 'ONLINE' | 'OFFLINE' | 'UNVERIFIED';
+  status: 'ONLINE' | 'OFFLINE' | 'UNVERIFIED' | 'CONNECTING' | 'CONNECTED' | 'ERROR';
   lastSyncAt: string | null;
   credentials: ServerCredentialsEncrypted;
   sessionCookie?: string;

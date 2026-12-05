@@ -161,6 +161,7 @@ export const api = {
 
   // Servers
   getServers: () => request<{ items: ServerItem[] }>('/api/servers'),
+  getServer: (id: string) => request<{ item: ServerItem }>(`/api/servers/${id}`),
   discoverServer: (url: string) =>
     request<DiscoveryResponse>('/api/servers/discover', {
       method: 'POST',
@@ -182,7 +183,7 @@ export const api = {
     fieldMapping?: import('../types').ServerJsonFieldMapping;
     rpaConfig?: import('../types').ServerRpaConfig;
   }) =>
-    request<{ item: ServerItem }>('/api/servers', {
+    request<{ item: ServerItem; connectingAsync?: boolean }>('/api/servers', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -197,6 +198,7 @@ export const api = {
       integrationMode?: IntegrationMode;
       connectionMode?: ServerConnectionMode;
       sandbox?: boolean;
+      autoConnect?: boolean;
       creditsTotal?: number;
       creditsRemaining?: number;
       credentials?: { username?: string; password?: string; apiKey?: string; proxy?: string };
@@ -205,7 +207,7 @@ export const api = {
       rpaConfig?: import('../types').ServerRpaConfig;
     },
   ) =>
-    request<{ item: ServerItem }>(`/api/servers/${id}`, {
+    request<{ item: ServerItem; connectingAsync?: boolean }>(`/api/servers/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
@@ -214,6 +216,9 @@ export const api = {
   testServerConnection: (id: string) =>
     request<{
       ok: boolean;
+      success?: boolean;
+      async?: boolean;
+      error?: string;
       server: ServerItem;
       recordsFound?: number | null;
       detectedFields?: string[];
@@ -221,7 +226,7 @@ export const api = {
       stageLabel?: string;
       usedGemini?: boolean;
       ramStatus?: { totalGb: number; freeMb: number; allowed: boolean };
-      log: IntegrationLog;
+      log?: IntegrationLog;
     }>(`/api/servers/${id}/test-connection`, { method: 'POST' }),
   syncServer: (id: string) =>
     request<import('../types').ServerSyncResult>(`/api/servers/${id}/sync`, { method: 'POST' }),

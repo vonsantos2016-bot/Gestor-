@@ -50,6 +50,29 @@ function ConnectionStatusBadge({
     );
   }
 
+  if (state === 'CONNECTING') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-indigo-200 bg-indigo-50 text-xs font-medium text-indigo-800 whitespace-nowrap shrink-0 animate-pulse">
+        <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 shrink-0" />
+        Conectando via IA (Estágios 1/2)...
+      </span>
+    );
+  }
+
+  if (state === 'CONNECTED') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-emerald-200 bg-emerald-50 text-xs font-medium text-emerald-800 whitespace-nowrap shrink-0">
+        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+        <span>Conectado</span>
+        {latencyMs !== null && (
+          <span className="font-mono tabular-nums text-[11px] text-emerald-700">
+            · {latencyMs}ms
+          </span>
+        )}
+      </span>
+    );
+  }
+
   if (state === 'ONLINE') {
     return (
       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-emerald-200 bg-emerald-50 text-xs font-medium text-emerald-800 whitespace-nowrap shrink-0">
@@ -60,6 +83,15 @@ function ConnectionStatusBadge({
             · {latencyMs}ms
           </span>
         )}
+      </span>
+    );
+  }
+
+  if (state === 'ERROR') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-red-200 bg-red-50 text-xs font-medium text-red-800 whitespace-nowrap shrink-0">
+        <XCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+        Erro
       </span>
     );
   }
@@ -150,6 +182,7 @@ export function ServersPage({ onNotify }: ServersPageProps) {
   }, [onNotify]);
 
   const mountedRef = useRef(true);
+  const prevServerStatusRef = useRef<Record<string, ServerItem['status']>>({});
 
   useEffect(() => {
     mountedRef.current = true;
@@ -159,11 +192,71 @@ export function ServersPage({ onNotify }: ServersPageProps) {
     };
   }, [loadServers]);
 
+  // Keep snapshot of previous statuses to emit feedback when async jobs finish
+  useEffect(() => {
+    const map: Record<string, ServerItem['status']> = {};
+    for (const s of servers) {
+      if (s?.id) map[s.id] = s.status;
+    }
+    prevServerStatusRef.current = map;
+  }, [servers]);
+
+  // Automatic 3-second polling while any server is in CONNECTING state
+  const hasConnectingServer = servers.some((s) => s?.status === 'CONNECTING');
+  useEffect(() => {
+    if (!hasConnectingServer) return;
+
+    const timer = window.setInterval(async () => {
+      if (!mountedRef.current) return;
+      try {
+        const res = await api.getServers();
+        if (!mountedRef.current) return;
+        const nextItems = Array.isArray(res?.items)
+          ? res.items.filter((s): s is ServerItem => Boolean(s?.id))
+          : [];
+
+        const prevMap = prevServerStatusRef.current;
+        for (const item of nextItems) {
+          const prevStatus = prevMap[item.id];
+          if (prevStatus === 'CONNECTING' && (item.status === 'CONNECTED' || item.status === 'ERROR')) {
+            const ok = item.status === 'CONNECTED';
+            const msg =
+              item.lastStageSummary ||
+              (ok ? 'Conectado via Modo Avançado!' : 'Falha ao conectar via Modo Avançado.');
+            onNotify(ok ? 'success' : 'error', `${item.name}: ${msg}`);
+            setConnectionFeedback({
+              serverName: item.name,
+              ok,
+              message: msg,
+              stage: item.lastConnectionStage,
+              stageLabel: ok ? item.lastStageSummary : 'Falha na conexão',
+              recordsFound: null,
+              detectedFields: [],
+              latencyMs: 0,
+            });
+          }
+        }
+
+        setServers(nextItems);
+      } catch {
+        // Ignore transient poll errors and retry on next 3s tick
+      }
+    }, 3000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [hasConnectingServer, onNotify]);
+
   const handleTestConnection = async (server: ServerItem) => {
     if (!server?.id) return;
     setBusyId(server.id);
     try {
       const result = await checkServer(server.id);
+      if (result.async) {
+        onNotify('success', `${server.name}: Conectando via IA (Estágios 1/2) em segundo plano...`);
+        return;
+      }
       setConnectionFeedback({
         serverName: server.name || 'Servidor',
         ok: result.ok,
@@ -658,7 +751,9 @@ export function ServersPage({ onNotify }: ServersPageProps) {
               message: null,
               error: null,
             };
+            const isConnecting = conn.status === 'CONNECTING' || srv.status === 'CONNECTING';
             const isBusy = busyId === srv.id || conn.status === 'CHECKING';
+            const isActionDisabled = isBusy || isConnecting;
             const hasFieldMapping = Boolean(
               srv.fieldMapping && Object.values(srv.fieldMapping).some(Boolean),
             );
@@ -672,6 +767,7 @@ export function ServersPage({ onNotify }: ServersPageProps) {
                     : hasFieldMapping
                       ? 'API REST + Mapeamento JSON'
                       : 'API REST';
+            const errorReason = conn.error || (srv.status === 'ERROR' ? srv.lastStageSummary : null);
 
             return (
               <article
@@ -700,22 +796,27 @@ export function ServersPage({ onNotify }: ServersPageProps) {
 
                   <div className="space-y-1">
                     <p className="text-xs font-mono text-slate-600 truncate">{srv.url}</p>
-                    {srv.connectionMode === 'ADVANCED_AI' && srv.lastStageSummary && (
-                      <p className="text-[11px] text-indigo-700 font-medium truncate">
-                        {srv.lastStageSummary}
-                      </p>
-                    )}
+                    {srv.connectionMode === 'ADVANCED_AI' &&
+                      srv.lastStageSummary &&
+                      srv.status !== 'ERROR' && (
+                        <p className="text-[11px] text-indigo-700 font-medium truncate">
+                          {isConnecting
+                            ? 'Conectando via IA (Estágios 1/2)...'
+                            : srv.lastStageSummary}
+                        </p>
+                      )}
                     {srv.connectionMode !== 'ADVANCED_AI' && (srv.clientsPath || srv.configPath) && (
                       <p className="text-[11px] font-mono text-slate-500 truncate">
                         Clientes: {srv.clientsPath || '/iptv/clients'} · Planos/Config:{' '}
                         {srv.configPath || '/store/config'}
                       </p>
                     )}
-                    {conn.status === 'OFFLINE' && conn.error && (
-                      <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5">
-                        {conn.error}
-                      </p>
-                    )}
+                    {(conn.status === 'OFFLINE' || conn.status === 'ERROR' || srv.status === 'ERROR') &&
+                      errorReason && (
+                        <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5">
+                          {errorReason}
+                        </p>
+                      )}
                   </div>
 
                   {/* Credits bar */}
@@ -758,7 +859,7 @@ export function ServersPage({ onNotify }: ServersPageProps) {
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={isBusy}
+                      disabled={isActionDisabled}
                       onClick={() => handleSyncServer(srv)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
@@ -767,20 +868,20 @@ export function ServersPage({ onNotify }: ServersPageProps) {
                     </button>
                     <button
                       type="button"
-                      disabled={isBusy}
+                      disabled={isActionDisabled}
                       onClick={() => handleTestConnection(srv)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
-                      {isBusy ? (
+                      {isActionDisabled ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                       ) : (
                         <Plug className="w-3.5 h-3.5 shrink-0" />
                       )}
-                      Testar Conexão com Painel Externo
+                      {isConnecting ? 'Conectando...' : 'Testar Conexão com Painel Externo'}
                     </button>
                     <button
                       type="button"
-                      disabled={isBusy}
+                      disabled={isActionDisabled}
                       onClick={() => handleQuickTest(srv)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                     >

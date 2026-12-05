@@ -139,6 +139,7 @@ export function ServerModal({
           clientsPath: normalizedClientsPath,
           configPath: normalizedConfigPath,
           sandbox,
+          autoConnect: isAdvanced && !sandbox,
           credentials: {
             username: cleanUser,
           },
@@ -170,23 +171,31 @@ export function ServerModal({
         targetServerId = created.item.id;
       }
 
+      // Modo Avançado (produção): fecha imediatamente e acompanha via badge + polling no card
+      if (isAdvanced && !sandbox) {
+        onSaved();
+        onClose();
+        return;
+      }
+
       const testRes = await api.testServerConnection(targetServerId);
       if (testRes.ok) {
         if (isAdvanced) {
-          setSuccessStage(testRes.stage || 'STAGE_1_HTTP');
-          setSuccessMessage(testRes.stageLabel || 'Conectado via Modo Avançado!');
+          setSuccessStage(testRes.stage || 'SANDBOX');
+          setSuccessMessage(testRes.stageLabel || 'Conectado via Modo Simulação (Preview)!');
         } else {
           setSuccessMessage('Conexão realizada com sucesso!');
         }
         setTimeout(() => {
           onSaved();
           onClose();
-        }, isAdvanced ? 1300 : 800);
+        }, isAdvanced ? 900 : 800);
       } else {
         setError(
-          testRes.server?.status === 'OFFLINE'
-            ? 'Usuário ou senha incorretos.'
-            : 'Painel fora do ar no momento.',
+          testRes.error ||
+            (testRes.server?.status === 'OFFLINE' || testRes.server?.status === 'ERROR'
+              ? 'Usuário ou senha incorretos.'
+              : 'Painel fora do ar no momento.'),
         );
       }
     } catch (err) {

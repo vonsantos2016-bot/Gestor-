@@ -13,7 +13,7 @@ import {
   resolveCandidateEndpoint,
 } from './panelAuthHelpers.ts';
 import { validatePublicHttpsUrl } from './ssrf.ts';
-import { persistStore } from './store.ts';
+import { addIntegrationLog, getDb, persistStore } from './store.ts';
 import type { ServerConnectionStage, ServerRecord } from './types.ts';
 import {
   extractArrayFromJson,
@@ -40,8 +40,9 @@ const GEMINI_SELECTOR_MODEL = 'gemini-3.1-flash-lite';
 const MIN_TOTAL_RAM_BYTES = 1.5 * 1024 * 1024 * 1024; // 1.5 GB
 const MIN_FREE_RAM_BYTES = 160 * 1024 * 1024; // 160 MB safety floor
 const MAX_ATTEMPTS_PER_TEST = 2;
-const HTTP_TIMEOUT_MS = 12_000;
-const BROWSER_NAV_TIMEOUT_MS = 25_000;
+const HTTP_TIMEOUT_MS = 15_000;
+const STAGE_TIMEOUT_MS = 15_000;
+const BROWSER_NAV_TIMEOUT_MS = 15_000;
 
 const CHROME_STEALTH_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -83,7 +84,7 @@ export interface LoginFormSelectors {
 }
 
 export interface LearnedRecipeData {
-  stageSource: 'STAGE_1_HTTP' | 'STAGE_2_BROWSER_AI';
+  stageSource: 'STAGE_1_HTTP' | 'STAGE_1_5_FETCH_AI' | 'STAGE_2_BROWSER_AI';
   authMethod: 'JWT_BEARER' | 'COOKIE_SESSION' | 'MANAGER_API' | 'HTML_FORM';
   loginUrl?: string;
   loginMethod?: 'POST' | 'GET';
@@ -139,6 +140,24 @@ async function runWithBrowserMutex<T>(task: () => Promise<T>): Promise<T> {
 function humanPause(minMs = 1000, maxMs = 2000): Promise<void> {
   const jitter = minMs + Math.floor(Math.random() * Math.max(1, maxMs - minMs));
   return new Promise((resolve) => setTimeout(resolve, jitter));
+}
+
+async function withStageTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function checkRamForHeadlessBrowser(): RamGuardStatus {
@@ -367,8 +386,9 @@ async function fetchWithJarAndSsrf(params: {
   headers?: Record<string, string>;
   body?: string;
   maxRedirects?: number;
+  timeoutMs?: number;
 }): Promise<HttpProbeResponse> {
-  const { jar, origin, maxRedirects = 4 } = params;
+  const { jar, origin, maxRedirects = 4, timeoutMs = HTTP_TIMEOUT_MS } = params;
   let currentUrl = params.url;
   let currentMethod: 'GET' | 'POST' = params.method || 'GET';
   let currentBody = params.body;
@@ -392,7 +412,7 @@ async function fetchWithJarAndSsrf(params: {
     const res = await fetch(currentUrl, {
       method: currentMethod,
       redirect: 'manual',
-      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: reqHeaders,
       body: currentMethod === 'POST' ? currentBody : undefined,
     });
@@ -610,6 +630,99 @@ async function askGeminiForLoginSelectors(
         usernameInput: parsed.usernameInput.trim(),
         passwordInput: parsed.passwordInput.trim(),
         submitButton: parsed.submitButton.trim(),
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+interface AiFormSubmissionPlan {
+  actionPathOrUrl: string;
+  method: 'POST' | 'GET';
+  contentType: 'form' | 'json';
+  usernameField: string;
+  passwordField: string;
+  extraFieldsJson?: string;
+}
+
+async function askGeminiForFormSubmission(
+  tenantId: string,
+  simplifiedHtml: string,
+  currentUrl: string,
+): Promise<AiFormSubmissionPlan | null> {
+  const apiKey = resolveGeminiApiKey(tenantId);
+  if (!apiKey || !simplifiedHtml.trim()) {
+    return null;
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const prompt = [
+    `URL atual da página de login: ${currentUrl}`,
+    'Analise o HTML simplificado do formulário abaixo e identifique exatamente como fazer o envio HTTP direto do login (POST/GET):',
+    '- actionPathOrUrl: atributo action do <form> ou URL/rota de login mais provável se action estiver vazio',
+    '- method: POST ou GET',
+    '- contentType: "form" (application/x-www-form-urlencoded) ou "json"',
+    '- usernameField: atributo name exato do campo de usuário/e-mail',
+    '- passwordField: atributo name exato do campo de senha',
+    '- extraFieldsJson: JSON string de pares chave/valor de inputs ocultos/CSRF encontrados (ex: {"_token":"abc"}) ou "{}"',
+    '',
+    'HTML:',
+    simplifiedHtml,
+  ].join('\n');
+
+  try {
+    const response = await withStageTimeout(
+      ai.models.generateContent({
+        model: GEMINI_SELECTOR_MODEL,
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'Você é um especialista em scraping HTTP e formulários HTML. Responda apenas JSON válido seguindo o schema.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              actionPathOrUrl: { type: Type.STRING },
+              method: { type: Type.STRING },
+              contentType: { type: Type.STRING },
+              usernameField: { type: Type.STRING },
+              passwordField: { type: Type.STRING },
+              extraFieldsJson: { type: Type.STRING },
+            },
+            required: ['actionPathOrUrl', 'method', 'contentType', 'usernameField', 'passwordField'],
+          },
+        },
+      }),
+      8_000,
+      'Timeout ao consultar Gemini 3.1 para análise do formulário.',
+    );
+
+    const text = (response.text || '').trim();
+    if (!text) return null;
+    const parsed = JSON.parse(text) as Partial<AiFormSubmissionPlan>;
+    if (
+      typeof parsed.usernameField === 'string' &&
+      parsed.usernameField.trim() &&
+      typeof parsed.passwordField === 'string' &&
+      parsed.passwordField.trim()
+    ) {
+      return {
+        actionPathOrUrl: String(parsed.actionPathOrUrl || currentUrl).trim() || currentUrl,
+        method: String(parsed.method || 'POST').toUpperCase() === 'GET' ? 'GET' : 'POST',
+        contentType: String(parsed.contentType || 'form').toLowerCase() === 'json' ? 'json' : 'form',
+        usernameField: parsed.usernameField.trim(),
+        passwordField: parsed.passwordField.trim(),
+        extraFieldsJson: typeof parsed.extraFieldsJson === 'string' ? parsed.extraFieldsJson : '{}',
       };
     }
   } catch {
@@ -1106,6 +1219,7 @@ async function loadOptionalBrowserRuntime(): Promise<{
         launch: () =>
           pw.chromium!.launch({
             headless: true,
+            timeout: BROWSER_NAV_TIMEOUT_MS,
             args: [
               '--no-sandbox',
               '--disable-setuid-sandbox',
@@ -1134,6 +1248,7 @@ async function loadOptionalBrowserRuntime(): Promise<{
         launch: () =>
           launcher({
             headless: true,
+            timeout: BROWSER_NAV_TIMEOUT_MS,
             args: [
               '--no-sandbox',
               '--disable-setuid-sandbox',
@@ -1151,6 +1266,323 @@ async function loadOptionalBrowserRuntime(): Promise<{
   return null;
 }
 
+function isMissingChromiumError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes("executable doesn't exist") ||
+    msg.includes('executable does not exist') ||
+    msg.includes('failed to launch') ||
+    msg.includes('browsertype.launch') ||
+    msg.includes('could not find chrome') ||
+    msg.includes('cannot open shared object file') ||
+    msg.includes('no usable sandbox') ||
+    msg.includes('enoent')
+  );
+}
+
+/**
+ * Stage 1.5: Advanced Fetch + HTML Form Scraping + CSRF + Gemini 3.1 Flash Lite
+ * Executes without Chromium/Playwright when container has no browser binary or hits RAM guard.
+ */
+async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
+  ok: boolean;
+  stage: ServerConnectionStage;
+  stageLabel: string;
+  usedGemini: boolean;
+  httpStatus: number | null;
+  message: string;
+  creditsRemaining?: number;
+  recordsFound?: number | null;
+  detectedFields?: string[];
+  session?: AdvancedSessionData;
+  recipe?: LearnedRecipeData;
+}> {
+  const baseUrl = server.url.trim().replace(/\/+$/, '');
+  const ssrf = await validatePublicHttpsUrl(baseUrl);
+  if (!ssrf.valid || !ssrf.normalizedUrl) {
+    return {
+      ok: false,
+      stage: 'FAILED',
+      stageLabel: 'Falha no Estágio 1.5 (SSRF)',
+      usedGemini: false,
+      httpStatus: null,
+      message: ssrf.error || 'URL bloqueada pela proteção SSRF.',
+    };
+  }
+
+  const origin = new URL(ssrf.normalizedUrl).origin;
+  const username = decryptSecret(server.credentials.usernameEnc).trim();
+  const password = decryptSecret(server.credentials.passwordEnc).trim();
+  const jar = new CookieJar();
+
+  const candidatePages = [ssrf.normalizedUrl];
+  if (!/\/login/i.test(ssrf.normalizedUrl)) {
+    candidatePages.push(`${baseUrl}/login`);
+  }
+
+  let landingRes: HttpProbeResponse | null = null;
+  let lastError = 'Não foi possível baixar o formulário HTML de login no Estágio 1.5.';
+  let lastStatus: number | null = null;
+
+  for (const pageUrl of candidatePages.slice(0, MAX_ATTEMPTS_PER_TEST)) {
+    try {
+      const res = await fetchWithJarAndSsrf({
+        url: pageUrl,
+        method: 'GET',
+        jar,
+        origin,
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Sec-Fetch-Dest': 'document',
+          'Sec-Fetch-Mode': 'navigate',
+          'Upgrade-Insecure-Requests': '1',
+        },
+      });
+      lastStatus = res.status;
+      if (isCloudflareOrWafChallenge(res.status, res.text, res.headers)) {
+        lastError = `Painel protegido por Cloudflare/WAF (HTTP ${res.status}) impediu coleta do HTML no Estágio 1.5.`;
+        continue;
+      }
+      if (res.text && (res.text.includes('<form') || res.text.includes('type="password"'))) {
+        landingRes = res;
+        break;
+      }
+      if (!landingRes && res.ok && res.text) {
+        landingRes = res;
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Erro HTTP ao baixar página de login.';
+    }
+  }
+
+  if (!landingRes || !landingRes.text) {
+    return {
+      ok: false,
+      stage: 'FAILED',
+      stageLabel: 'Falha no Estágio 1.5 (Fetch Avançado)',
+      usedGemini: false,
+      httpStatus: lastStatus,
+      message: lastError,
+    };
+  }
+
+  if (isCloudflareOrWafChallenge(landingRes.status, landingRes.text, landingRes.headers)) {
+    return {
+      ok: false,
+      stage: 'FAILED',
+      stageLabel: 'Bloqueio Cloudflare/WAF no Estágio 1.5',
+      usedGemini: false,
+      httpStatus: landingRes.status,
+      message: `Bloqueio Cloudflare/WAF detectado (HTTP ${landingRes.status}) ao tentar baixar o HTML de login.`,
+    };
+  }
+
+  const deterministicHints = extractFormHintsFromHtml(landingRes.text, landingRes.url);
+  const simplifiedHtml = buildSimplifiedFormHtml(landingRes.text);
+  const aiPlan = simplifiedHtml
+    ? await askGeminiForFormSubmission(server.tenantId, simplifiedHtml, landingRes.url)
+    : null;
+  const usedGemini = Boolean(aiPlan);
+
+  if (!deterministicHints && !aiPlan) {
+    return {
+      ok: false,
+      stage: 'FAILED',
+      stageLabel: 'Falha no Estágio 1.5 (Formulário não detectado)',
+      usedGemini: false,
+      httpStatus: landingRes.status,
+      message:
+        'A página respondeu sem formulário HTML identificável (nem via DOM nem via Gemini 3.1).',
+    };
+  }
+
+  const rawAction = aiPlan?.actionPathOrUrl || deterministicHints?.actionUrl || landingRes.url;
+  let resolvedActionUrl = landingRes.url;
+  try {
+    resolvedActionUrl = new URL(rawAction, landingRes.url).toString();
+  } catch {
+    resolvedActionUrl = deterministicHints?.actionUrl || landingRes.url;
+  }
+
+  const actionSsrf = await validatePublicHttpsUrl(resolvedActionUrl);
+  if (!actionSsrf.valid || !actionSsrf.normalizedUrl) {
+    return {
+      ok: false,
+      stage: 'FAILED',
+      stageLabel: 'Bloqueio SSRF no Estágio 1.5',
+      usedGemini,
+      httpStatus: 400,
+      message: actionSsrf.error || 'URL de envio do formulário bloqueada pela proteção SSRF.',
+    };
+  }
+  resolvedActionUrl = actionSsrf.normalizedUrl;
+
+  const hiddenFields: Record<string, string> = { ...(deterministicHints?.hiddenFields || {}) };
+  if (aiPlan?.extraFieldsJson) {
+    try {
+      const parsedExtra = JSON.parse(aiPlan.extraFieldsJson) as Record<string, unknown>;
+      if (parsedExtra && typeof parsedExtra === 'object') {
+        for (const [k, v] of Object.entries(parsedExtra)) {
+          if (k && !(k in hiddenFields) && (typeof v === 'string' || typeof v === 'number')) {
+            hiddenFields[k] = String(v);
+          }
+        }
+      }
+    } catch {
+      // ignore invalid extraFieldsJson
+    }
+  }
+
+  const usernameField = aiPlan?.usernameField || deterministicHints?.usernameField || 'username';
+  const passwordField = aiPlan?.passwordField || deterministicHints?.passwordField || 'password';
+  const method = aiPlan?.method || deterministicHints?.method || 'POST';
+  const useJson = aiPlan?.contentType === 'json' || /\/api\//i.test(resolvedActionUrl);
+
+  const mergedPayload: Record<string, string> = {
+    ...hiddenFields,
+    [usernameField]: username,
+    [passwordField]: password,
+  };
+
+  let submitUrl = resolvedActionUrl;
+  let body: string | undefined;
+  const submitHeaders: Record<string, string> = {
+    Referer: landingRes.url,
+    Origin: origin,
+  };
+  if (deterministicHints?.csrfToken) {
+    submitHeaders['X-CSRF-TOKEN'] = deterministicHints.csrfToken;
+  }
+
+  if (method === 'GET') {
+    const u = new URL(resolvedActionUrl);
+    for (const [k, v] of Object.entries(mergedPayload)) {
+      u.searchParams.set(k, v);
+    }
+    submitUrl = u.toString();
+  } else if (useJson) {
+    submitHeaders['Content-Type'] = 'application/json';
+    body = JSON.stringify(mergedPayload);
+  } else {
+    submitHeaders['Content-Type'] = 'application/x-www-form-urlencoded';
+    body = new URLSearchParams(mergedPayload).toString();
+  }
+
+  try {
+    const submitRes = await fetchWithJarAndSsrf({
+      url: submitUrl,
+      method,
+      jar,
+      origin,
+      headers: submitHeaders,
+      body,
+    });
+
+    if (isCloudflareOrWafChallenge(submitRes.status, submitRes.text, submitRes.headers)) {
+      return {
+        ok: false,
+        stage: 'FAILED',
+        stageLabel: 'Bloqueio Cloudflare/WAF no Estágio 1.5',
+        usedGemini,
+        httpStatus: submitRes.status,
+        message: `Bloqueio/WAF (HTTP ${submitRes.status}) ao enviar formulário direto via Estágio 1.5.`,
+      };
+    }
+
+    if (isInvalidCredentialsMessage(submitRes.status, submitRes.text, submitRes.json)) {
+      return {
+        ok: false,
+        stage: 'FAILED',
+        stageLabel: 'Credenciais rejeitadas (Estágio 1.5)',
+        usedGemini,
+        httpStatus: submitRes.status,
+        message: 'Usuário ou senha rejeitados pelo painel externo.',
+      };
+    }
+
+    const token = normalizeTokenValue(
+      extractTokenFromLoginResponse(submitRes.json, submitRes.headers) || '',
+    );
+    const { cookieHeader, cookies } = await serializeJarForUrl(jar, baseUrl);
+    const hasPasswordInput = submitRes.text.toLowerCase().includes('type="password"');
+    const gotCookieAuth = cookies.length > 0 && submitRes.ok && !hasPasswordInput;
+    const jsonOk = submitRes.ok && submitRes.json !== null && isLikelyJsonSuccess(submitRes.json);
+
+    if (token || gotCookieAuth || jsonOk) {
+      const discovered = await discoverClientEndpointWithSession({
+        baseUrl,
+        origin,
+        jar,
+        bearerToken: token || undefined,
+        username,
+        password,
+      });
+
+      const credits =
+        discovered.creditsRemaining ??
+        (submitRes.json !== null ? extractCreditsFromJson(submitRes.json) : null) ??
+        undefined;
+
+      const session: AdvancedSessionData = {
+        cookies,
+        cookieHeader,
+        bearerToken: token || undefined,
+        userAgent: CHROME_STEALTH_UA,
+        origin,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const recipe: LearnedRecipeData = {
+        stageSource: 'STAGE_1_5_FETCH_AI',
+        authMethod: token ? 'JWT_BEARER' : 'HTML_FORM',
+        loginUrl: resolvedActionUrl,
+        loginMethod: method,
+        listClientsEndpoint: discovered.endpoint,
+        listClientsMethod: discovered.method,
+        usedGemini,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const stageLabel = usedGemini
+        ? 'Conectado via Estágio 1.5: Fetch Avançado + Gemini 3.1'
+        : 'Conectado via Estágio 1.5: Fetch Avançado + CSRF';
+
+      return {
+        ok: true,
+        stage: 'STAGE_1_5_FETCH_AI',
+        stageLabel,
+        usedGemini,
+        httpStatus: submitRes.status,
+        message: `${stageLabel} (${maskUrlForDiagnostic(resolvedActionUrl)}).`,
+        creditsRemaining: credits,
+        recordsFound: discovered.endpoint ? discovered.customers.length : null,
+        detectedFields:
+          discovered.detectedFields.length > 0 ? discovered.detectedFields : ['cookies', 'csrf'],
+        session,
+        recipe,
+      };
+    }
+
+    return {
+      ok: false,
+      stage: 'FAILED',
+      stageLabel: 'Falha no Estágio 1.5 (Login não confirmado)',
+      usedGemini,
+      httpStatus: submitRes.status,
+      message: `Formulário submetido para ${maskUrlForDiagnostic(resolvedActionUrl)} (HTTP ${submitRes.status}), mas o painel não retornou sessão autenticada.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      stage: 'FAILED',
+      stageLabel: 'Erro no Estágio 1.5',
+      usedGemini,
+      httpStatus: null,
+      message: err instanceof Error ? err.message : 'Erro ao submeter formulário no Estágio 1.5.',
+    };
+  }
+}
+
 /**
  * Stage 2: Headless Stealth + Gemini 3.1 Flash Lite
  * Guarded by RAM lock + global browser mutex + heavy resource blocking + SSRF checks.
@@ -1164,6 +1596,7 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
   ramStatus: RamGuardStatus;
   httpStatus: number | null;
   message: string;
+  missingBrowserBinary?: boolean;
   creditsRemaining?: number;
   recordsFound?: number | null;
   detectedFields?: string[];
@@ -1179,6 +1612,7 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
       usedGemini: false,
       ramStatus,
       httpStatus: 503,
+      missingBrowserBinary: false,
       message:
         ramStatus.reason ||
         'Memória RAM insuficiente para abrir o navegador invisível com segurança.',
@@ -1190,12 +1624,13 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
     return {
       ok: false,
       stage: 'FAILED',
-      stageLabel: 'Estágio 2 indisponível (Playwright não instalado)',
+      stageLabel: 'Estágio 2 indisponível (Chromium/Playwright ausente)',
       usedGemini: false,
       ramStatus,
       httpStatus: 501,
+      missingBrowserBinary: true,
       message:
-        'O Estágio 1 (HTTP Stealth) recebeu bloqueio/WAF do painel externo, mas o pacote "playwright" (ou "puppeteer") não está instalado neste container para executar o Estágio 2 (Navegador + Gemini 3.1). Adicione "playwright" ao package.json e instale o Chromium no servidor (2 GB+ RAM).',
+        'Binário Chromium/Playwright não encontrado neste container; acionando fallback HTTP/IA sem navegador.',
     };
   }
 
@@ -1504,14 +1939,22 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
         recipe,
       };
     } catch (err) {
+      const missingBinary = isMissingChromiumError(err);
       return {
         ok: false,
         stage: 'FAILED',
-        stageLabel: 'Erro no Estágio 2 (Navegador + IA)',
+        stageLabel: missingBinary
+          ? 'Estágio 2 indisponível (Chromium ausente no container)'
+          : 'Erro no Estágio 2 (Navegador + IA)',
         usedGemini: false,
         ramStatus,
         httpStatus: 500,
-        message: err instanceof Error ? err.message : 'Falha inesperada no navegador invisível.',
+        missingBrowserBinary: missingBinary,
+        message: missingBinary
+          ? 'Binário do Chromium não está instalado no container (Executable doesn\'t exist).'
+          : err instanceof Error
+            ? err.message
+            : 'Falha inesperada no navegador invisível.',
       };
     } finally {
       if (page?.close) await page.close().catch(() => undefined);
@@ -1574,114 +2017,337 @@ export async function runAdvancedCascadeConnection(
   server: ServerRecord,
   options?: { forceRefresh?: boolean },
 ): Promise<AdvancedConnectionTestResult> {
-  if (server.sandbox) {
-    server.lastConnectionStage = 'SANDBOX';
-    server.lastStageSummary = 'Conectado via Modo Simulação (Preview)';
-    persistStore();
-    return {
-      ok: true,
-      stage: 'SANDBOX',
-      stageLabel: 'Conectado via Modo Simulação (Preview)',
-      httpStatus: 200,
-      creditsRemaining: server.creditsRemaining,
-      recordsFound: null,
-      detectedFields: ['id', 'username', 'name', 'whatsapp', 'expires_at', 'status'],
-      message: `Modo Avançado em Simulação (Preview) validado para "${server.name}".`,
-    };
-  }
-
-  // Stage 3: Reuse cached encrypted session & learned recipe whenever available
-  if (!options?.forceRefresh) {
-    const cachedOk = await tryStage3CachedSession(server);
-    if (cachedOk) {
-      server.lastConnectionStage = 'STAGE_3_CACHED';
-      server.lastStageSummary = 'Conectado via Estágio 3: Sessão & Receita em Cache';
+  try {
+    if (server.sandbox) {
+      server.lastConnectionStage = 'SANDBOX';
+      server.lastStageSummary = 'Conectado via Modo Simulação (Preview)';
       persistStore();
       return {
         ok: true,
-        stage: 'STAGE_3_CACHED',
-        stageLabel: 'Conectado via Estágio 3: Sessão & Receita em Cache',
-        httpStatus: cachedOk.httpStatus,
-        creditsRemaining: cachedOk.creditsRemaining,
-        recordsFound: cachedOk.recordsFound,
-        detectedFields: cachedOk.detectedFields,
-        message: cachedOk.message,
+        stage: 'SANDBOX',
+        stageLabel: 'Conectado via Modo Simulação (Preview)',
+        httpStatus: 200,
+        creditsRemaining: server.creditsRemaining,
+        recordsFound: null,
+        detectedFields: ['id', 'username', 'name', 'whatsapp', 'expires_at', 'status'],
+        message: `Modo Avançado em Simulação (Preview) validado para "${server.name}".`,
       };
     }
-  }
 
-  // Stage 1: Smart HTTP Probe (Zero RAM)
-  const stage1 = await runStage1HttpProbe(server);
-  if (stage1.ok && stage1.session && stage1.recipe) {
-    encryptAdvancedSession(server, stage1.session);
-    encryptLearnedRecipe(server, stage1.recipe);
-    server.lastConnectionStage = 'STAGE_1_HTTP';
-    server.lastStageSummary = 'Conectado via Estágio 1: HTTP Stealth';
+    // Stage 3: Reuse cached encrypted session & learned recipe whenever available
+    if (!options?.forceRefresh) {
+      const cachedOk = await withStageTimeout(
+        tryStage3CachedSession(server),
+        STAGE_TIMEOUT_MS,
+        'Timeout no Estágio 3 (15s).',
+      ).catch(() => null);
+      if (cachedOk) {
+        server.lastConnectionStage = 'STAGE_3_CACHED';
+        server.lastStageSummary = 'Conectado via Estágio 3: Sessão & Receita em Cache';
+        persistStore();
+        return {
+          ok: true,
+          stage: 'STAGE_3_CACHED',
+          stageLabel: 'Conectado via Estágio 3: Sessão & Receita em Cache',
+          httpStatus: cachedOk.httpStatus,
+          creditsRemaining: cachedOk.creditsRemaining,
+          recordsFound: cachedOk.recordsFound,
+          detectedFields: cachedOk.detectedFields,
+          message: cachedOk.message,
+        };
+      }
+    }
+
+    // Stage 1: Smart HTTP Probe (Zero RAM, max 15s)
+    const stage1 = await withStageTimeout(
+      runStage1HttpProbe(server),
+      STAGE_TIMEOUT_MS,
+      'Timeout no Estágio 1: HTTP Stealth (15s).',
+    ).catch((err) => ({
+      ok: false as const,
+      escalateToStage2: true,
+      httpStatus: null,
+      message: err instanceof Error ? err.message : 'Timeout no Estágio 1.',
+    }));
+
+    if (stage1.ok && 'session' in stage1 && stage1.session && stage1.recipe) {
+      encryptAdvancedSession(server, stage1.session);
+      encryptLearnedRecipe(server, stage1.recipe);
+      server.lastConnectionStage = 'STAGE_1_HTTP';
+      server.lastStageSummary = 'Conectado via Estágio 1: HTTP Stealth';
+      persistStore();
+      return {
+        ok: true,
+        stage: 'STAGE_1_HTTP',
+        stageLabel: 'Conectado via Estágio 1: HTTP Stealth',
+        httpStatus: stage1.httpStatus,
+        creditsRemaining: stage1.creditsRemaining,
+        recordsFound: stage1.recordsFound ?? null,
+        detectedFields: stage1.detectedFields || ['session'],
+        message: `Conectado via Estágio 1: HTTP Stealth (${maskUrlForDiagnostic(server.url)}).`,
+      };
+    }
+
+    if (!stage1.escalateToStage2) {
+      server.lastConnectionStage = 'FAILED';
+      server.lastStageSummary = stage1.message;
+      persistStore();
+      return {
+        ok: false,
+        stage: 'FAILED',
+        stageLabel: 'Falha no Estágio 1 (HTTP Stealth)',
+        httpStatus: stage1.httpStatus,
+        recordsFound: null,
+        detectedFields: [],
+        message: stage1.message,
+      };
+    }
+
+    // Stage 2: Headless Stealth + Gemini 3.1 Flash Lite (with RAM Lock, max 15s)
+    const ramCheck = checkRamForHeadlessBrowser();
+    const stage2 = await withStageTimeout(
+      runStage2BrowserWithAi(server),
+      STAGE_TIMEOUT_MS,
+      'Timeout no Estágio 2: Navegador + IA (15s).',
+    ).catch((err) => ({
+      ok: false as const,
+      stage: 'FAILED' as ServerConnectionStage,
+      stageLabel: 'Erro/Timeout no Estágio 2',
+      usedGemini: false,
+      ramStatus: ramCheck,
+      httpStatus: 500,
+      missingBrowserBinary: isMissingChromiumError(err),
+      message: err instanceof Error ? err.message : 'Timeout no Estágio 2 (15s).',
+    }));
+
+    if (stage2.ok && 'session' in stage2 && stage2.session && stage2.recipe) {
+      encryptAdvancedSession(server, stage2.session);
+      encryptLearnedRecipe(server, stage2.recipe);
+      server.lastConnectionStage = 'STAGE_2_BROWSER_AI';
+      server.lastStageSummary = stage2.stageLabel;
+      persistStore();
+      return {
+        ok: true,
+        stage: 'STAGE_2_BROWSER_AI',
+        stageLabel: stage2.stageLabel,
+        usedGemini: stage2.usedGemini,
+        ramStatus: stage2.ramStatus,
+        httpStatus: stage2.httpStatus,
+        creditsRemaining: stage2.creditsRemaining,
+        recordsFound: stage2.recordsFound ?? null,
+        detectedFields: stage2.detectedFields || ['cookies'],
+        message: stage2.message,
+      };
+    }
+
+    // Stage 1.5 Fallback (No Chromium required): Fetch + Hidden CSRF Scraping + Gemini 3.1 (max 15s)
+    const stage15 = await withStageTimeout(
+      runStage15FetchAiProbe(server),
+      STAGE_TIMEOUT_MS,
+      'Timeout no Estágio 1.5: Fetch Avançado + Gemini 3.1 (15s).',
+    ).catch((err) => ({
+      ok: false as const,
+      stage: 'FAILED' as ServerConnectionStage,
+      stageLabel: 'Timeout no Estágio 1.5',
+      usedGemini: false,
+      httpStatus: null,
+      message: err instanceof Error ? err.message : 'Timeout no Estágio 1.5 (15s).',
+    }));
+
+    if (stage15.ok && 'session' in stage15 && stage15.session && stage15.recipe) {
+      encryptAdvancedSession(server, stage15.session);
+      encryptLearnedRecipe(server, stage15.recipe);
+      server.lastConnectionStage = 'STAGE_1_5_FETCH_AI';
+      server.lastStageSummary = stage15.stageLabel;
+      persistStore();
+      return {
+        ok: true,
+        stage: 'STAGE_1_5_FETCH_AI',
+        stageLabel: stage15.stageLabel,
+        usedGemini: stage15.usedGemini,
+        ramStatus: stage2.ramStatus,
+        httpStatus: stage15.httpStatus,
+        creditsRemaining: stage15.creditsRemaining,
+        recordsFound: stage15.recordsFound ?? null,
+        detectedFields: stage15.detectedFields || ['cookies', 'csrf'],
+        message: stage15.message,
+      };
+    }
+
+    const combinedFailureMsg =
+      stage2.stage === 'RAM_GUARD'
+        ? `${stage2.message} Fallback Estágio 1.5: ${stage15.message}`
+        : stage2.missingBrowserBinary
+          ? `Navegador Chromium indisponível neste container. Fallback Estágio 1.5 (Fetch + IA): ${stage15.message}`
+          : `${stage2.message} · Estágio 1.5: ${stage15.message}`;
+
+    const finalStage: ServerConnectionStage =
+      stage2.stage === 'RAM_GUARD' ? 'RAM_GUARD' : 'FAILED';
+    server.lastConnectionStage = finalStage;
+    server.lastStageSummary = combinedFailureMsg;
     persistStore();
-    return {
-      ok: true,
-      stage: 'STAGE_1_HTTP',
-      stageLabel: 'Conectado via Estágio 1: HTTP Stealth',
-      httpStatus: stage1.httpStatus,
-      creditsRemaining: stage1.creditsRemaining,
-      recordsFound: stage1.recordsFound ?? null,
-      detectedFields: stage1.detectedFields || ['session'],
-      message: `Conectado via Estágio 1: HTTP Stealth (${maskUrlForDiagnostic(server.url)}).`,
-    };
-  }
 
-  if (!stage1.escalateToStage2) {
+    return {
+      ok: false,
+      stage: finalStage,
+      stageLabel: stage15.stageLabel || stage2.stageLabel,
+      usedGemini: stage2.usedGemini || stage15.usedGemini,
+      ramStatus: stage2.ramStatus,
+      httpStatus: stage15.httpStatus ?? stage2.httpStatus,
+      recordsFound: null,
+      detectedFields: [],
+      message: combinedFailureMsg,
+    };
+  } catch (err) {
+    const safeMsg =
+      err instanceof Error ? err.message : 'Erro interno ao executar cascata do Modo Avançado.';
     server.lastConnectionStage = 'FAILED';
-    server.lastStageSummary = stage1.message;
+    server.lastStageSummary = safeMsg;
     persistStore();
     return {
       ok: false,
       stage: 'FAILED',
-      stageLabel: 'Falha no Estágio 1 (HTTP Stealth)',
-      httpStatus: stage1.httpStatus,
+      stageLabel: 'Erro interno na cascata IA',
+      ramStatus: checkRamForHeadlessBrowser(),
+      httpStatus: 500,
       recordsFound: null,
       detectedFields: [],
-      message: stage1.message,
+      message: safeMsg,
     };
   }
+}
 
-  // Stage 2: Headless Stealth + Gemini 3.1 Flash Lite (with RAM Lock)
-  const stage2 = await runStage2BrowserWithAi(server);
-  if (stage2.ok && stage2.session && stage2.recipe) {
-    encryptAdvancedSession(server, stage2.session);
-    encryptLearnedRecipe(server, stage2.recipe);
-    server.lastConnectionStage = 'STAGE_2_BROWSER_AI';
-    server.lastStageSummary = stage2.stageLabel;
-    persistStore();
-    return {
-      ok: true,
-      stage: 'STAGE_2_BROWSER_AI',
-      stageLabel: stage2.stageLabel,
-      usedGemini: stage2.usedGemini,
-      ramStatus: stage2.ramStatus,
-      httpStatus: stage2.httpStatus,
-      creditsRemaining: stage2.creditsRemaining,
-      recordsFound: stage2.recordsFound ?? null,
-      detectedFields: stage2.detectedFields || ['cookies'],
-      message: stage2.message,
-    };
+const activeAdvancedConnectionJobs = new Map<string, Promise<AdvancedConnectionTestResult>>();
+
+export function isAdvancedConnectionJobRunning(serverId: string): boolean {
+  return activeAdvancedConnectionJobs.has(serverId);
+}
+
+export function startAdvancedConnectionJob(
+  server: ServerRecord,
+  options?: { forceRefresh?: boolean },
+): { started: boolean; alreadyRunning: boolean } {
+  if (activeAdvancedConnectionJobs.has(server.id)) {
+    return { started: false, alreadyRunning: true };
   }
 
-  server.lastConnectionStage = stage2.stage;
-  server.lastStageSummary = stage2.message;
+  server.status = 'CONNECTING';
+  server.lastStageSummary = 'Conectando via IA (Estágios 1/2)...';
+  server.updatedAt = new Date().toISOString();
   persistStore();
 
-  return {
-    ok: false,
-    stage: stage2.stage,
-    stageLabel: stage2.stageLabel,
-    usedGemini: stage2.usedGemini,
-    ramStatus: stage2.ramStatus,
-    httpStatus: stage2.httpStatus,
-    recordsFound: null,
-    detectedFields: [],
-    message: stage2.message,
-  };
+  const startedAt = Date.now();
+  const jobPromise = (async (): Promise<AdvancedConnectionTestResult> => {
+    try {
+      const result = await runAdvancedCascadeConnection(server, options);
+      const db = getDb();
+      const target = db.servers.find((s) => s.id === server.id && s.tenantId === server.tenantId);
+      if (!target) {
+        return result;
+      }
+
+      if (result.ok) {
+        target.status = 'CONNECTED';
+        if (result.creditsRemaining !== undefined) {
+          const keepExistingFraction =
+            result.creditsRemaining % 1 === 0 &&
+            target.creditsRemaining % 1 !== 0 &&
+            Math.floor(target.creditsRemaining) === result.creditsRemaining;
+          if (!keepExistingFraction) {
+            target.creditsRemaining = result.creditsRemaining;
+          }
+          if (target.creditsRemaining > target.creditsTotal) {
+            target.creditsTotal = target.creditsRemaining;
+          }
+        }
+        target.lastSyncAt = new Date().toISOString();
+        target.updatedAt = target.lastSyncAt;
+        target.lastConnectionStage = result.stage;
+        target.lastStageSummary = result.stageLabel;
+        persistStore();
+
+        addIntegrationLog({
+          tenantId: target.tenantId,
+          action: 'TEST_CONNECTION',
+          engine: result.stage || 'ADVANCED_AI',
+          status: target.sandbox ? 'SANDBOX' : 'SUCCESS',
+          summary: `${result.stageLabel} — "${target.name}"`,
+          durationMs: Date.now() - startedAt,
+          sandbox: target.sandbox,
+          errorScreenshot: null,
+          metadata: {
+            serverId: target.id,
+            httpStatus: result.httpStatus ?? null,
+            creditsRemaining: target.creditsRemaining,
+            recordsFound: result.recordsFound ?? null,
+            stage: result.stage,
+            usedGemini: Boolean(result.usedGemini),
+          },
+        });
+      } else {
+        target.status = 'ERROR';
+        target.updatedAt = new Date().toISOString();
+        target.lastConnectionStage = result.stage || 'FAILED';
+        target.lastStageSummary = result.message || 'Falha ao conectar via Modo Avançado.';
+        persistStore();
+
+        addIntegrationLog({
+          tenantId: target.tenantId,
+          action: 'TEST_CONNECTION',
+          engine: result.stage || 'ADVANCED_AI',
+          status: 'ERROR',
+          summary: target.lastStageSummary,
+          durationMs: Date.now() - startedAt,
+          sandbox: false,
+          errorScreenshot: null,
+          metadata: {
+            serverId: target.id,
+            httpStatus: result.httpStatus ?? null,
+            stage: result.stage,
+          },
+        });
+      }
+
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro inesperado na conexão em segundo plano.';
+      const db = getDb();
+      const target = db.servers.find((s) => s.id === server.id && s.tenantId === server.tenantId);
+      if (target) {
+        target.status = 'ERROR';
+        target.updatedAt = new Date().toISOString();
+        target.lastConnectionStage = 'FAILED';
+        target.lastStageSummary = msg;
+        persistStore();
+
+        addIntegrationLog({
+          tenantId: target.tenantId,
+          action: 'TEST_CONNECTION',
+          engine: 'ADVANCED_AI',
+          status: 'ERROR',
+          summary: msg,
+          durationMs: Date.now() - startedAt,
+          sandbox: false,
+          errorScreenshot: null,
+          metadata: { serverId: target.id },
+        });
+      }
+      return {
+        ok: false,
+        stage: 'FAILED',
+        stageLabel: 'Erro na cascata IA',
+        httpStatus: 500,
+        recordsFound: null,
+        detectedFields: [],
+        message: msg,
+      };
+    } finally {
+      activeAdvancedConnectionJobs.delete(server.id);
+    }
+  })();
+
+  activeAdvancedConnectionJobs.set(server.id, jobPromise);
+  return { started: true, alreadyRunning: false };
 }
 
 async function ensureValidAdvancedContext(server: ServerRecord): Promise<{

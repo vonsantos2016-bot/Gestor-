@@ -43,7 +43,11 @@ import {
   getPanelAdapter,
   resolveServerIntegrationMode,
 } from './adapters/PanelAdapter.ts';
-import { parseManualSessionInput, startAdvancedConnectionJob } from './advancedPanelEngine.ts';
+import {
+  parseManualSessionInput,
+  startAdvancedConnectionJob,
+  testRemoteBrowserWsConnection,
+} from './advancedPanelEngine.ts';
 import {
   reconcilePaidPixAndRenew,
   runBillingCollectionSequence,
@@ -6255,6 +6259,10 @@ export function createApiRouter(): express.Router {
       panelTutorialUrl: cfg?.panelTutorialUrl || '',
       geminiApiKeyMasked: cfg?.geminiApiKey ? '••••••••' : '',
       hasGeminiApiKey: Boolean(cfg?.geminiApiKey),
+      remoteBrowserWsMasked: cfg?.remoteBrowserWsEnc ? '••••••••' : '',
+      hasRemoteBrowserWs: Boolean(cfg?.remoteBrowserWsEnc),
+      globalProxyMasked: cfg?.globalProxyEnc ? '••••••••' : '',
+      hasGlobalProxy: Boolean(cfg?.globalProxyEnc),
       mpClientId: cfg?.mpClientId || '',
       mpClientSecretMasked: cfg?.mpClientSecretEnc ? '••••••••' : '',
       hasMpClientSecret: Boolean(cfg?.mpClientSecretEnc),
@@ -6267,75 +6275,160 @@ export function createApiRouter(): express.Router {
   });
 
   // PUT /api/admin/support-settings
-  router.put('/admin/support-settings', requireSuperAdmin, (req: AuthenticatedRequest, res) => {
-    const rawWhatsapp = String(req.body?.supportWhatsapp ?? '').trim();
-    const phoneCheck = normalizeSupportWhatsapp(rawWhatsapp);
-    if (!phoneCheck.valid) {
-      res.status(400).json({
-        error: 'Número de WhatsApp de suporte inválido. Informe DDD + número (ex: 71999999999).',
+  router.put('/admin/support-settings', requireSuperAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const rawWhatsapp = String(req.body?.supportWhatsapp ?? '').trim();
+      const phoneCheck = normalizeSupportWhatsapp(rawWhatsapp);
+      if (!phoneCheck.valid) {
+        res.status(400).json({
+          error: 'Número de WhatsApp de suporte inválido. Informe DDD + número (ex: 71999999999).',
+        });
+        return;
+      }
+
+      const gatewayCheck = sanitizeTutorialUrl(req.body?.gatewayTutorialUrl);
+      if (!gatewayCheck.ok) {
+        res.status(400).json({ error: gatewayCheck.error });
+        return;
+      }
+
+      const panelCheck = sanitizeTutorialUrl(req.body?.panelTutorialUrl);
+      if (!panelCheck.ok) {
+        res.status(400).json({ error: panelCheck.error });
+        return;
+      }
+
+      const db = getDb();
+      const updatedAt = new Date().toISOString();
+
+      let geminiApiKey = db.platformSupport?.geminiApiKey || '';
+      if (req.body?.geminiApiKey !== undefined) {
+        const incomingGemini = String(req.body.geminiApiKey).trim();
+        if (incomingGemini === '') {
+          geminiApiKey = '';
+        } else if (incomingGemini !== '••••••••') {
+          geminiApiKey = encryptSecret(incomingGemini);
+        }
+      }
+
+      let remoteBrowserWsEnc = db.platformSupport?.remoteBrowserWsEnc || '';
+      if (req.body?.remoteBrowserWsUrl !== undefined) {
+        const incomingWs = String(req.body.remoteBrowserWsUrl).trim();
+        if (incomingWs === '') {
+          remoteBrowserWsEnc = '';
+        } else if (incomingWs !== '••••••••') {
+          const wsCheck = await validateRemoteBrowserWsUrl(incomingWs);
+          if (!wsCheck.valid || !wsCheck.normalizedUrl) {
+            res.status(400).json({ error: wsCheck.error || 'URL WebSocket Browser inválida.' });
+            return;
+          }
+          remoteBrowserWsEnc = encryptSecret(wsCheck.normalizedUrl);
+        }
+      }
+
+      let globalProxyEnc = db.platformSupport?.globalProxyEnc || '';
+      if (req.body?.globalProxyUrl !== undefined) {
+        const incomingProxy = String(req.body.globalProxyUrl).trim();
+        if (incomingProxy === '') {
+          globalProxyEnc = '';
+        } else if (incomingProxy !== '••••••••') {
+          const proxyCheck = await validateProxyUrl(incomingProxy);
+          if (!proxyCheck.valid || !proxyCheck.normalizedUrl) {
+            res.status(400).json({ error: proxyCheck.error || 'URL de Proxy Residencial inválida.' });
+            return;
+          }
+          globalProxyEnc = encryptSecret(proxyCheck.normalizedUrl);
+        }
+      }
+
+      const incomingMpSecret = String(req.body?.mpClientSecret ?? '').trim();
+      const mpClientSecretEnc = incomingMpSecret && incomingMpSecret !== '••••••••'
+        ? encryptSecret(incomingMpSecret)
+        : (db.platformSupport?.mpClientSecretEnc || '');
+
+      const incomingPagbankSecret = String(req.body?.pagbankClientSecret ?? '').trim();
+      const pagbankClientSecretEnc = incomingPagbankSecret && incomingPagbankSecret !== '••••••••'
+        ? encryptSecret(incomingPagbankSecret)
+        : (db.platformSupport?.pagbankClientSecretEnc || '');
+
+      db.platformSupport = {
+        supportWhatsapp: phoneCheck.waDigits,
+        gatewayTutorialUrl: gatewayCheck.url,
+        panelTutorialUrl: panelCheck.url,
+        geminiApiKey,
+        remoteBrowserWsEnc,
+        globalProxyEnc,
+        mpClientId: String(req.body?.mpClientId ?? db.platformSupport?.mpClientId ?? '').trim(),
+        mpClientSecretEnc,
+        pagbankClientId: String(req.body?.pagbankClientId ?? db.platformSupport?.pagbankClientId ?? '').trim(),
+        pagbankClientSecretEnc,
+        updatedAt,
+      };
+      persistStore();
+
+      const fallback = detectSuperAdminFallbackWhatsapp(db);
+      res.json({
+        supportWhatsapp: db.platformSupport.supportWhatsapp,
+        gatewayTutorialUrl: db.platformSupport.gatewayTutorialUrl,
+        panelTutorialUrl: db.platformSupport.panelTutorialUrl,
+        geminiApiKeyMasked: db.platformSupport.geminiApiKey ? '••••••••' : '',
+        hasGeminiApiKey: Boolean(db.platformSupport.geminiApiKey),
+        remoteBrowserWsMasked: db.platformSupport.remoteBrowserWsEnc ? '••••••••' : '',
+        hasRemoteBrowserWs: Boolean(db.platformSupport.remoteBrowserWsEnc),
+        globalProxyMasked: db.platformSupport.globalProxyEnc ? '••••••••' : '',
+        hasGlobalProxy: Boolean(db.platformSupport.globalProxyEnc),
+        mpClientId: db.platformSupport.mpClientId || '',
+        mpClientSecretMasked: db.platformSupport.mpClientSecretEnc ? '••••••••' : '',
+        hasMpClientSecret: Boolean(db.platformSupport.mpClientSecretEnc),
+        pagbankClientId: db.platformSupport.pagbankClientId || '',
+        pagbankClientSecretMasked: db.platformSupport.pagbankClientSecretEnc ? '••••••••' : '',
+        hasPagbankSecret: Boolean(db.platformSupport.pagbankClientSecretEnc),
+        detectedWhatsappFormatted: fallback.formatted,
+        updatedAt,
       });
-      return;
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Erro ao atualizar configurações globais.',
+      });
     }
+  });
 
-    const gatewayCheck = sanitizeTutorialUrl(req.body?.gatewayTutorialUrl);
-    if (!gatewayCheck.ok) {
-      res.status(400).json({ error: gatewayCheck.error });
-      return;
+  // POST /api/admin/test-remote-browser
+  router.post('/admin/test-remote-browser', requireSuperAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const incomingWs =
+        req.body?.remoteBrowserWsUrl !== undefined
+          ? String(req.body.remoteBrowserWsUrl)
+          : undefined;
+      const result = await testRemoteBrowserWsConnection(incomingWs);
+      if (!result.ok) {
+        res.status(400).json({
+          success: false,
+          ok: false,
+          engine: result.engine,
+          latencyMs: result.latencyMs,
+          error: result.message,
+          message: result.message,
+        });
+        return;
+      }
+      res.json({
+        success: true,
+        ok: true,
+        engine: result.engine,
+        latencyMs: result.latencyMs,
+        userAgent: result.userAgent,
+        message: result.message,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha inesperada ao testar navegador remoto.';
+      res.status(400).json({
+        success: false,
+        ok: false,
+        error: msg,
+        message: msg,
+      });
     }
-
-    const panelCheck = sanitizeTutorialUrl(req.body?.panelTutorialUrl);
-    if (!panelCheck.ok) {
-      res.status(400).json({ error: panelCheck.error });
-      return;
-    }
-
-    const db = getDb();
-    const updatedAt = new Date().toISOString();
-
-    const incomingGemini = String(req.body?.geminiApiKey ?? '').trim();
-    const geminiApiKey = incomingGemini && incomingGemini !== '••••••••'
-      ? encryptSecret(incomingGemini)
-      : (db.platformSupport?.geminiApiKey || '');
-
-    const incomingMpSecret = String(req.body?.mpClientSecret ?? '').trim();
-    const mpClientSecretEnc = incomingMpSecret && incomingMpSecret !== '••••••••'
-      ? encryptSecret(incomingMpSecret)
-      : (db.platformSupport?.mpClientSecretEnc || '');
-
-    const incomingPagbankSecret = String(req.body?.pagbankClientSecret ?? '').trim();
-    const pagbankClientSecretEnc = incomingPagbankSecret && incomingPagbankSecret !== '••••••••'
-      ? encryptSecret(incomingPagbankSecret)
-      : (db.platformSupport?.pagbankClientSecretEnc || '');
-
-    db.platformSupport = {
-      supportWhatsapp: phoneCheck.waDigits,
-      gatewayTutorialUrl: gatewayCheck.url,
-      panelTutorialUrl: panelCheck.url,
-      geminiApiKey,
-      mpClientId: String(req.body?.mpClientId ?? db.platformSupport?.mpClientId ?? '').trim(),
-      mpClientSecretEnc,
-      pagbankClientId: String(req.body?.pagbankClientId ?? db.platformSupport?.pagbankClientId ?? '').trim(),
-      pagbankClientSecretEnc,
-      updatedAt,
-    };
-    persistStore();
-
-    const fallback = detectSuperAdminFallbackWhatsapp(db);
-    res.json({
-      supportWhatsapp: db.platformSupport.supportWhatsapp,
-      gatewayTutorialUrl: db.platformSupport.gatewayTutorialUrl,
-      panelTutorialUrl: db.platformSupport.panelTutorialUrl,
-      geminiApiKeyMasked: db.platformSupport.geminiApiKey ? '••••••••' : '',
-      hasGeminiApiKey: Boolean(db.platformSupport.geminiApiKey),
-      mpClientId: db.platformSupport.mpClientId || '',
-      mpClientSecretMasked: db.platformSupport.mpClientSecretEnc ? '••••••••' : '',
-      hasMpClientSecret: Boolean(db.platformSupport.mpClientSecretEnc),
-      pagbankClientId: db.platformSupport.pagbankClientId || '',
-      pagbankClientSecretMasked: db.platformSupport.pagbankClientSecretEnc ? '••••••••' : '',
-      hasPagbankSecret: Boolean(db.platformSupport.pagbankClientSecretEnc),
-      detectedWhatsappFormatted: fallback.formatted,
-      updatedAt,
-    });
   });
 
   // GET /api/admin/system/export-backup

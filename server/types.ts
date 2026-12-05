@@ -476,6 +476,8 @@ export interface PlatformSupportConfig {
   gatewayTutorialUrl: string;
   panelTutorialUrl: string;
   geminiApiKey?: string;
+  remoteBrowserWsEnc?: string;
+  globalProxyEnc?: string;
   mpClientId?: string;
   mpClientSecretEnc?: string;
   pagbankClientId?: string;

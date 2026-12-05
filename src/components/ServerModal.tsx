@@ -43,6 +43,7 @@ export function ServerModal({
   const [sandbox, setSandbox] = useState(false);
 
   const [connecting, setConnecting] = useState(false);
+  const [globalAntiBlockActive, setGlobalAntiBlockActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorStageLabel, setErrorStageLabel] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -54,6 +55,16 @@ export function ServerModal({
     setErrorStageLabel(null);
     setSuccessMessage(null);
     setSuccessStage(null);
+
+    let active = true;
+    api
+      .getSupportInfo()
+      .then((info) => {
+        if (active) setGlobalAntiBlockActive(Boolean(info.globalAntiBlockActive));
+      })
+      .catch(() => {
+        if (active) setGlobalAntiBlockActive(false);
+      });
 
     if (server) {
       setConnectionMode(server.connectionMode === 'ADVANCED_AI' ? 'ADVANCED_AI' : 'STANDARD');
@@ -85,6 +96,10 @@ export function ServerModal({
       setAntiBlockOpen(false);
       setSandbox(false);
     }
+
+    return () => {
+      active = false;
+    };
   }, [open, server, initialConnectionMode]);
 
   if (!open) return null;
@@ -343,13 +358,21 @@ export function ServerModal({
 
           {isAdvanced && (
             <>
-              <div className="p-3 rounded-lg bg-indigo-50/70 border border-indigo-200 text-[11px] text-indigo-900 flex items-start gap-2">
-                <Cpu className="w-4 h-4 shrink-0 text-indigo-700 mt-0.5" />
-                <span>
-                  Informe apenas Nome, URL HTTPS, Usuário e Senha. O motor executa Estágio 1 (HTTP
-                  Stealth), Estágio 2 (Navegador + Gemini 3.1 com trava de RAM) e Estágio 3
-                  (Receita em Cache criptografada).
-                </span>
+              <div className="p-3 rounded-lg bg-indigo-50/70 border border-indigo-200 text-[11px] text-indigo-900 space-y-2">
+                <div className="flex items-start gap-2">
+                  <Cpu className="w-4 h-4 shrink-0 text-indigo-700 mt-0.5" />
+                  <span>
+                    Informe apenas Nome, URL HTTPS, Usuário e Senha. O motor executa Estágio 1 (HTTP
+                    Stealth), Estágio 2 (Navegador + Gemini 3.1 com trava de RAM) e Estágio 3
+                    (Receita em Cache criptografada).
+                  </span>
+                </div>
+                {globalAntiBlockActive && (
+                  <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                    <Shield className="w-3 h-3 shrink-0" />
+                    Infraestrutura Anti-Cloudflare Ativa Globalmente
+                  </div>
+                )}
               </div>
 
               <div>
@@ -421,7 +444,7 @@ export function ServerModal({
               >
                 <span className="inline-flex items-center gap-1.5">
                   <Shield className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                  <span>Contorno Anti-Cloudflare / WAF (Opcional)</span>
+                  <span>Contorno Manual (Proxy/cURL específico deste servidor)</span>
                   {(server?.credentials.hasProxy ||
                     server?.credentials.hasRemoteBrowserWs ||
                     server?.credentials.hasManualSessionCookie) && (

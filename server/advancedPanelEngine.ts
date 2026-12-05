@@ -17,7 +17,7 @@ import {
   resolveCandidateEndpoint,
 } from './panelAuthHelpers.ts';
 import { validateProxyUrl, validatePublicHttpsUrl, validateRemoteBrowserWsUrl } from './ssrf.ts';
-import { addIntegrationLog, getDb, persistStore } from './store.ts';
+import { addIntegrationLog, getDb, persistStore, resolvePlatformCredentials } from './store.ts';
 import type { ServerConnectionStage, ServerRecord } from './types.ts';
 import {
   extractArrayFromJson,
@@ -41,11 +41,14 @@ import type {
 } from './adapters/PanelAdapter.ts';
 
 const GEMINI_SELECTOR_MODEL = 'gemini-3.1-flash-lite';
+const IPTV_SPECIALIST_SYSTEM_INSTRUCTION =
+  'Você é um engenheiro especialista em engenharia reversa de painéis de gerenciamento IPTV/Streaming (XUI.One, Xtream UI, Uniplay, Sigma, Office, Krator, painéis React/Laravel Sanctum). Analise o HTML fornecido, identifique a tecnologia/arquitetura do painel, forneça os seletores CSS exatos do formulário de login (input de usuário, input de senha e botão de envio) e sugira os possíveis endpoints de API para listar clientes, criar testes e renovar acessos.';
 const MIN_TOTAL_RAM_BYTES = 1.5 * 1024 * 1024 * 1024; // 1.5 GB
 const MIN_FREE_RAM_BYTES = 160 * 1024 * 1024; // 160 MB safety floor
 const MAX_ATTEMPTS_PER_TEST = 2;
 const HTTP_TIMEOUT_MS = 15_000;
 const STAGE_TIMEOUT_MS = 15_000;
+const STAGE_2_TIMEOUT_MS = 28_000;
 const BROWSER_NAV_TIMEOUT_MS = 15_000;
 
 const CHROME_STEALTH_UA =
@@ -78,6 +81,8 @@ export interface AdvancedSessionData {
   cookieHeader: string;
   bearerToken?: string;
   extraHeaders?: Record<string, string>;
+  localStorageData?: Record<string, string>;
+  sessionStorageData?: Record<string, string>;
   userAgent: string;
   origin: string;
   updatedAt: string;
@@ -92,6 +97,7 @@ export interface LoginFormSelectors {
 export interface LearnedRecipeData {
   stageSource: 'STAGE_1_HTTP' | 'STAGE_1_5_FETCH_AI' | 'STAGE_2_BROWSER_AI' | 'MANUAL_SESSION';
   authMethod: 'JWT_BEARER' | 'COOKIE_SESSION' | 'MANAGER_API' | 'HTML_FORM';
+  architecture?: string;
   loginUrl?: string;
   loginMethod?: 'POST' | 'GET';
   loginSelectors?: LoginFormSelectors;
@@ -111,8 +117,17 @@ export interface LearnedRecipeData {
 export interface AdvancedConnectionTestResult extends PanelTestConnectionResult {
   stage: ServerConnectionStage;
   stageLabel: string;
+  architecture?: string;
   usedGemini?: boolean;
   ramStatus?: RamGuardStatus;
+}
+
+export interface RemoteBrowserTestResult {
+  ok: boolean;
+  engine?: 'playwright' | 'puppeteer' | 'cdp_ws';
+  latencyMs?: number;
+  userAgent?: string;
+  message: string;
 }
 
 interface HttpProbeResponse {
@@ -384,19 +399,22 @@ async function serializeJarForUrl(jar: CookieJar, url: string): Promise<{
   return { cookieHeader, cookies };
 }
 
-function resolveServerProxyUrl(server: ServerRecord): string | undefined {
-  const raw = decryptSecret(server.credentials.proxyEnc).trim();
-  return raw || undefined;
+export function resolveServerProxyUrl(server: ServerRecord): string | undefined {
+  const perServer = decryptSecret(server.credentials.proxyEnc).trim();
+  if (perServer) return perServer;
+  const globalCreds = resolvePlatformCredentials(getDb());
+  return globalCreds.globalProxyUrl.trim() || undefined;
 }
 
-function resolveRemoteBrowserWsEndpoint(server: ServerRecord): string | undefined {
+export function resolveRemoteBrowserWsEndpoint(server: ServerRecord): string | undefined {
   const perServer = decryptSecret(server.credentials.remoteBrowserWsEnc || '').trim();
   if (perServer) return perServer;
-  const tenant = getDb().tenants.find((t) => t.id === server.tenantId);
+  const db = getDb();
+  const tenant = db.tenants.find((t) => t.id === server.tenantId);
   const perTenant = tenant?.remoteBrowserWsEnc ? decryptSecret(tenant.remoteBrowserWsEnc).trim() : '';
   if (perTenant) return perTenant;
-  const envWs = (process.env.BROWSER_WS_ENDPOINT || '').trim();
-  return envWs || undefined;
+  const globalCreds = resolvePlatformCredentials(db);
+  return globalCreds.remoteBrowserWsUrl.trim() || undefined;
 }
 
 export interface ParsedManualSessionInput {
@@ -976,10 +994,27 @@ function buildSimplifiedFormHtml(rawHtml: string): string {
   return joined.slice(0, 12_000);
 }
 
-async function askGeminiForLoginSelectors(
+interface IptvBrainLoginAnalysis {
+  architecture: string;
+  selectors: LoginFormSelectors | null;
+  listClientsRoutes: string[];
+  createTestRoutes: string[];
+  renewRoutes: string[];
+}
+
+function sanitizeRouteList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => (typeof item === 'string' ? item.trim() : ''))
+    .filter((item) => item.length > 0 && item.length <= 250)
+    .slice(0, 6);
+}
+
+async function askGeminiIptvBrainForLogin(
   tenantId: string,
   simplifiedHtml: string,
-): Promise<LoginFormSelectors | null> {
+  currentUrl: string,
+): Promise<IptvBrainLoginAnalysis | null> {
   const apiKey = resolveGeminiApiKey(tenantId);
   if (!apiKey || !simplifiedHtml.trim()) {
     return null;
@@ -995,64 +1030,230 @@ async function askGeminiForLoginSelectors(
   });
 
   const prompt = [
-    'Analise o HTML simplificado abaixo de uma página de login de painel web.',
-    'Retorne seletores CSS válidos e específicos para preencher usuário/e-mail, senha e clicar no botão de login.',
-    'Prefira seletores estáveis por #id, [name="..."], [type="password"] ou button[type="submit"].',
+    `URL de login: ${currentUrl}`,
+    'Analise o HTML simplificado do painel IPTV/Streaming abaixo e retorne em JSON estrito:',
+    '1. architecture: nome da arquitetura identificada (ex: XUI.One, Xtream UI, Uniplay, Sigma, Office, Krator, React/Laravel Sanctum ou Proprietário)',
+    '2. usernameInput, passwordInput, submitButton: seletores CSS exatos do formulário de login (prefira #id, [name="..."], [type="password"] ou button[type="submit"])',
+    '3. listClientsRoutes, createTestRoutes, renewRoutes: listas de possíveis rotas/endpoints internos de API prováveis para essa arquitetura.',
     '',
     'HTML:',
     simplifiedHtml,
   ].join('\n');
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_SELECTOR_MODEL,
-    contents: prompt,
-    config: {
-      systemInstruction:
-        'Você é um especialista em automação DOM. Responda exclusivamente em JSON válido conforme o schema.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          usernameInput: {
-            type: Type.STRING,
-            description: 'Seletor CSS do campo de usuário ou e-mail',
-          },
-          passwordInput: {
-            type: Type.STRING,
-            description: 'Seletor CSS do campo de senha',
-          },
-          submitButton: {
-            type: Type.STRING,
-            description: 'Seletor CSS do botão de enviar login',
+  try {
+    const response = await withStageTimeout(
+      ai.models.generateContent({
+        model: GEMINI_SELECTOR_MODEL,
+        contents: prompt,
+        config: {
+          systemInstruction: IPTV_SPECIALIST_SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              architecture: {
+                type: Type.STRING,
+                description:
+                  'Arquitetura identificada (XUI.One, Xtream UI, Uniplay, Sigma, Office, Krator, React/Laravel Sanctum, Proprietário)',
+              },
+              usernameInput: {
+                type: Type.STRING,
+                description: 'Seletor CSS do campo de usuário ou e-mail',
+              },
+              passwordInput: {
+                type: Type.STRING,
+                description: 'Seletor CSS do campo de senha',
+              },
+              submitButton: {
+                type: Type.STRING,
+                description: 'Seletor CSS do botão de enviar login',
+              },
+              listClientsRoutes: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Possíveis endpoints de API para listar clientes',
+              },
+              createTestRoutes: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Possíveis endpoints de API para criar testes',
+              },
+              renewRoutes: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Possíveis endpoints de API para renovar acessos',
+              },
+            },
+            required: [
+              'architecture',
+              'usernameInput',
+              'passwordInput',
+              'submitButton',
+              'listClientsRoutes',
+              'createTestRoutes',
+              'renewRoutes',
+            ],
           },
         },
-        required: ['usernameInput', 'passwordInput', 'submitButton'],
+      }),
+      9_000,
+      'Timeout ao consultar Cérebro IPTV Gemini 3.1 para análise do login.',
+    );
+
+    const text = (response.text || '').trim();
+    if (!text) return null;
+    const parsed = JSON.parse(text) as {
+      architecture?: unknown;
+      usernameInput?: unknown;
+      passwordInput?: unknown;
+      submitButton?: unknown;
+      listClientsRoutes?: unknown;
+      createTestRoutes?: unknown;
+      renewRoutes?: unknown;
+    };
+
+    const hasSelectors =
+      typeof parsed.usernameInput === 'string' &&
+      parsed.usernameInput.trim().length > 0 &&
+      typeof parsed.passwordInput === 'string' &&
+      parsed.passwordInput.trim().length > 0 &&
+      typeof parsed.submitButton === 'string' &&
+      parsed.submitButton.trim().length > 0;
+
+    return {
+      architecture:
+        typeof parsed.architecture === 'string' && parsed.architecture.trim()
+          ? parsed.architecture.trim().slice(0, 80)
+          : 'Proprietário',
+      selectors: hasSelectors
+        ? {
+            usernameInput: String(parsed.usernameInput).trim(),
+            passwordInput: String(parsed.passwordInput).trim(),
+            submitButton: String(parsed.submitButton).trim(),
+          }
+        : null,
+      listClientsRoutes: sanitizeRouteList(parsed.listClientsRoutes),
+      createTestRoutes: sanitizeRouteList(parsed.createTestRoutes),
+      renewRoutes: sanitizeRouteList(parsed.renewRoutes),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function askGeminiToBuildLearnedRecipe(params: {
+  tenantId: string;
+  baseUrl: string;
+  architecture?: string;
+  interceptedEndpoints: Array<{ url: string; method: string; status: number }>;
+  suggestedListRoutes?: string[];
+  suggestedCreateTestRoutes?: string[];
+  suggestedRenewRoutes?: string[];
+}): Promise<Partial<LearnedRecipeData> | null> {
+  const apiKey = resolveGeminiApiKey(params.tenantId);
+  if (!apiKey) return null;
+  if (
+    params.interceptedEndpoints.length === 0 &&
+    !params.suggestedListRoutes?.length &&
+    !params.suggestedCreateTestRoutes?.length &&
+    !params.suggestedRenewRoutes?.length
+  ) {
+    return null;
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
       },
     },
   });
 
-  const text = (response.text || '').trim();
-  if (!text) return null;
+  const prompt = [
+    `Painel base: ${params.baseUrl}`,
+    `Arquitetura preliminar: ${params.architecture || 'Desconhecida'}`,
+    `Endpoints XHR/Fetch interceptados após login: ${JSON.stringify(params.interceptedEndpoints.slice(0, 25))}`,
+    `Sugestões de rotas da tela de login: ${JSON.stringify({
+      listClientsRoutes: params.suggestedListRoutes || [],
+      createTestRoutes: params.suggestedCreateTestRoutes || [],
+      renewRoutes: params.suggestedRenewRoutes || [],
+    })}`,
+    'Monte a receita operacional completa (LearnedRecipe) em JSON estrito identificando o melhor endpoint/método para listar clientes, listar planos, criar teste rápido, renovar cliente, bloquear e excluir.',
+  ].join('\n');
+
   try {
-    const parsed = JSON.parse(text) as Partial<LoginFormSelectors>;
-    if (
-      typeof parsed.usernameInput === 'string' &&
-      parsed.usernameInput.trim() &&
-      typeof parsed.passwordInput === 'string' &&
-      parsed.passwordInput.trim() &&
-      typeof parsed.submitButton === 'string' &&
-      parsed.submitButton.trim()
-    ) {
-      return {
-        usernameInput: parsed.usernameInput.trim(),
-        passwordInput: parsed.passwordInput.trim(),
-        submitButton: parsed.submitButton.trim(),
-      };
-    }
+    const response = await withStageTimeout(
+      ai.models.generateContent({
+        model: GEMINI_SELECTOR_MODEL,
+        contents: prompt,
+        config: {
+          systemInstruction: IPTV_SPECIALIST_SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              architecture: { type: Type.STRING },
+              listClientsEndpoint: { type: Type.STRING },
+              listClientsMethod: { type: Type.STRING },
+              plansEndpoint: { type: Type.STRING },
+              createTestEndpoint: { type: Type.STRING },
+              createTestMethod: { type: Type.STRING },
+              renewEndpoint: { type: Type.STRING },
+              renewMethod: { type: Type.STRING },
+              blockEndpoint: { type: Type.STRING },
+              deleteEndpoint: { type: Type.STRING },
+            },
+            required: ['architecture', 'listClientsEndpoint'],
+          },
+        },
+      }),
+      7_000,
+      'Timeout ao montar LearnedRecipe com Gemini 3.1.',
+    );
+
+    const text = (response.text || '').trim();
+    if (!text) return null;
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+
+    const resolveSafeEp = (raw: unknown): string | undefined => {
+      if (typeof raw !== 'string') return undefined;
+      const trimmed = raw.trim();
+      if (!trimmed) return undefined;
+      try {
+        const resolved = resolveCandidateEndpoint(params.baseUrl, trimmed);
+        const targetOrigin = new URL(params.baseUrl).origin;
+        if (new URL(resolved).origin !== targetOrigin) return undefined;
+        return resolved;
+      } catch {
+        return undefined;
+      }
+    };
+
+    const normMethod = (raw: unknown, fallback: 'GET' | 'POST'): 'GET' | 'POST' => {
+      const up = String(raw || '').toUpperCase().trim();
+      if (up === 'GET' || up === 'POST') return up;
+      return fallback;
+    };
+
+    return {
+      architecture:
+        typeof parsed.architecture === 'string' && parsed.architecture.trim()
+          ? parsed.architecture.trim().slice(0, 80)
+          : params.architecture,
+      listClientsEndpoint: resolveSafeEp(parsed.listClientsEndpoint),
+      listClientsMethod: normMethod(parsed.listClientsMethod, 'GET'),
+      plansEndpoint: resolveSafeEp(parsed.plansEndpoint),
+      createTestEndpoint: resolveSafeEp(parsed.createTestEndpoint),
+      createTestMethod: normMethod(parsed.createTestMethod, 'POST'),
+      renewEndpoint: resolveSafeEp(parsed.renewEndpoint),
+      renewMethod: normMethod(parsed.renewMethod, 'POST'),
+      blockEndpoint: resolveSafeEp(parsed.blockEndpoint),
+      deleteEndpoint: resolveSafeEp(parsed.deleteEndpoint),
+    };
   } catch {
     return null;
   }
-  return null;
 }
 
 interface AiFormSubmissionPlan {
@@ -1264,6 +1465,9 @@ async function discoverClientEndpointWithSession(params: {
     { url: `${baseUrl}/api/clients`, method: 'GET' },
     { url: `${baseUrl}/api/customers`, method: 'GET' },
     { url: `${baseUrl}/api/users`, method: 'GET' },
+    { url: `${baseUrl}/api/v1/clients`, method: 'GET' },
+    { url: `${baseUrl}/api/v1/users`, method: 'GET' },
+    { url: `${baseUrl}/api/lines`, method: 'GET' },
     { url: `${baseUrl}/iptv/clients`, method: 'GET' },
     { url: `${baseUrl}/clients`, method: 'GET' },
   );
@@ -1329,9 +1533,9 @@ async function discoverClientEndpointWithSession(params: {
 }
 
 /**
- * Stage 1: Smart HTTP Probe (Zero RAM)
- * Attempts silent authentication via realistic Chrome headers + persistent CookieJar
- * on common endpoints (/api/auth/login, /manager-api, /login, /api/login).
+ * Stage 1: Multi-Architecture Smart HTTP Probe (Zero RAM)
+ * Covers SPA/Laravel Sanctum/Node REST (/api/auth/login, /api/login, /api/v1/login, /auth/login)
+ * and Legacy/XUI.One/Xtream/PHP (/manager-api, /login.php, /login) with CSRF extraction & CookieJar.
  */
 async function runStage1HttpProbe(
   server: ServerRecord,
@@ -1341,6 +1545,7 @@ async function runStage1HttpProbe(
   sawCloudflare403?: boolean;
   httpStatus: number | null;
   message: string;
+  architecture?: string;
   creditsRemaining?: number;
   recordsFound?: number | null;
   detectedFields?: string[];
@@ -1406,6 +1611,7 @@ async function runStage1HttpProbe(
       );
       const { cookieHeader, cookies } = await serializeJarForUrl(jar, baseUrl);
       const credits = extractCreditsFromJson(landing.json);
+      const architecture = baseUrl.includes('/manager-api') ? 'XUI.One / Manager API' : 'REST / JSON';
       const session: AdvancedSessionData = {
         cookies,
         cookieHeader,
@@ -1417,6 +1623,7 @@ async function runStage1HttpProbe(
       const recipe: LearnedRecipeData = {
         stageSource: 'STAGE_1_HTTP',
         authMethod: baseUrl.includes('/manager-api') ? 'MANAGER_API' : 'JWT_BEARER',
+        architecture,
         loginUrl: baseUrl,
         loginMethod: 'GET',
         updatedAt: new Date().toISOString(),
@@ -1426,6 +1633,7 @@ async function runStage1HttpProbe(
         escalateToStage2: false,
         httpStatus: landing.status,
         message: 'Conectado via Estágio 1: HTTP Stealth',
+        architecture,
         creditsRemaining: credits ?? undefined,
         recordsFound: null,
         detectedFields: ['status', 'credits'],
@@ -1440,14 +1648,28 @@ async function runStage1HttpProbe(
     lastError = err instanceof Error ? err.message : 'Erro de rede no probe inicial.';
   }
 
-  // Step 1B: Build prioritized auth attempts (strictly capped at MAX_ATTEMPTS_PER_TEST)
+  // Never hammer WAF/Cloudflare if the landing probe was already blocked
+  if (sawCloudflare403 || sawChallengeOrBlocked) {
+    return {
+      ok: false,
+      escalateToStage2: true,
+      sawCloudflare403,
+      httpStatus: lastStatus,
+      message: lastError,
+    };
+  }
+
+  // Step 1B: Multi-architecture prioritized endpoints
   const candidateTargets: Array<{
     url: string;
     method: 'POST' | 'GET';
-    contentType: 'json' | 'form' | 'query';
+    contentType: 'json' | 'form';
     body?: string;
     headers?: Record<string, string>;
     authMethod: LearnedRecipeData['authMethod'];
+    architecture: string;
+    isSpaJson?: boolean;
+    csrfProbeUrl?: string;
   }> = [];
 
   if (formHint) {
@@ -1467,25 +1689,21 @@ async function runStage1HttpProbe(
         ...(formHint.csrfToken ? { 'X-CSRF-TOKEN': formHint.csrfToken } : {}),
       },
       authMethod: 'HTML_FORM',
+      architecture: formHint.csrfToken ? 'Laravel / PHP Form + CSRF' : 'HTML Form',
     });
   }
 
   candidateTargets.push(
+    // SPA / Laravel Sanctum / Node REST
     {
       url: `${baseUrl}/api/auth/login`,
       method: 'POST',
       contentType: 'json',
-      body: JSON.stringify({ username, user: username, email: username, password }),
+      body: JSON.stringify({ username, email: username, password }),
       headers: { 'Content-Type': 'application/json' },
       authMethod: 'JWT_BEARER',
-    },
-    {
-      url: baseUrl.includes('/manager-api') ? baseUrl : `${baseUrl}/manager-api`,
-      method: 'POST',
-      contentType: 'json',
-      body: JSON.stringify({ action: 'info', username, password }),
-      headers: { 'Content-Type': 'application/json' },
-      authMethod: 'MANAGER_API',
+      architecture: 'SPA / Laravel Sanctum / Node REST',
+      isSpaJson: true,
     },
     {
       url: `${baseUrl}/api/login`,
@@ -1494,6 +1712,48 @@ async function runStage1HttpProbe(
       body: JSON.stringify({ username, email: username, password }),
       headers: { 'Content-Type': 'application/json' },
       authMethod: 'JWT_BEARER',
+      architecture: 'SPA / Laravel Sanctum / Node REST',
+      isSpaJson: true,
+    },
+    {
+      url: `${baseUrl}/api/v1/login`,
+      method: 'POST',
+      contentType: 'json',
+      body: JSON.stringify({ username, email: username, password }),
+      headers: { 'Content-Type': 'application/json' },
+      authMethod: 'JWT_BEARER',
+      architecture: 'SPA / API v1 REST',
+      isSpaJson: true,
+    },
+    {
+      url: `${baseUrl}/auth/login`,
+      method: 'POST',
+      contentType: 'json',
+      body: JSON.stringify({ username, email: username, password }),
+      headers: { 'Content-Type': 'application/json' },
+      authMethod: 'JWT_BEARER',
+      architecture: 'SPA / Node Auth',
+      isSpaJson: true,
+    },
+    // Legacy / XUI.One / Xtream UI / PHP
+    {
+      url: baseUrl.includes('/manager-api') ? baseUrl : `${baseUrl}/manager-api`,
+      method: 'POST',
+      contentType: 'json',
+      body: JSON.stringify({ action: 'info', username, password }),
+      headers: { 'Content-Type': 'application/json' },
+      authMethod: 'MANAGER_API',
+      architecture: 'XUI.One / Manager API',
+    },
+    {
+      url: `${baseUrl}/login.php`,
+      method: 'POST',
+      contentType: 'form',
+      body: new URLSearchParams({ username, password }).toString(),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      authMethod: 'HTML_FORM',
+      architecture: 'Xtream UI / Legacy PHP',
+      csrfProbeUrl: `${baseUrl}/login.php`,
     },
     {
       url: `${baseUrl}/login`,
@@ -1502,40 +1762,105 @@ async function runStage1HttpProbe(
       body: new URLSearchParams({ username, password }).toString(),
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       authMethod: 'HTML_FORM',
+      architecture: 'PHP / Laravel Web Form',
     },
   );
 
-  // Max 2 auth rounds per test as mandated by anti-block limits
-  let authAttempts = 0;
+  // Anti-block guard: cap live auth rejections at MAX_ATTEMPTS_PER_TEST (2),
+  // while cleanly skipping missing 404/405 routes across architectures.
+  let liveAuthAttempts = 0;
   for (const target of candidateTargets) {
-    if (sawChallengeOrBlocked && authAttempts >= 1) break;
-    if (authAttempts >= MAX_ATTEMPTS_PER_TEST) break;
+    if (sawChallengeOrBlocked || sawCloudflare403) break;
+    if (liveAuthAttempts >= MAX_ATTEMPTS_PER_TEST) break;
 
-    if (authAttempts > 0) {
-      await humanPause(1000, 2000);
+    if (liveAuthAttempts > 0) {
+      await humanPause(900, 1500);
     }
-    authAttempts += 1;
 
     try {
-      const res = await fetchWithJarAndSsrf({
-        url: target.url,
+      let postUrl = target.url;
+      let postBody = target.body;
+      let postHeaders: Record<string, string> = { ...(target.headers || {}) };
+
+      // For PHP legacy endpoints like /login.php, fetch CSRF hidden tokens if available
+      if (target.csrfProbeUrl) {
+        const phpGet = await fetchWithJarAndSsrf({
+          url: target.csrfProbeUrl,
+          method: 'GET',
+          jar,
+          origin: parsedOrigin,
+          proxyUrl,
+        }).catch(() => null);
+
+        if (phpGet && (isCloudflareOrWafChallenge(phpGet.status, phpGet.text, phpGet.headers) || phpGet.status === 403)) {
+          sawChallengeOrBlocked = true;
+          if (phpGet.status === 403 || phpGet.status === 503) sawCloudflare403 = true;
+          lastStatus = phpGet.status;
+          lastError = `Bloqueio/Cloudflare/HTTP ${phpGet.status} em ${maskUrlForDiagnostic(target.csrfProbeUrl)}.`;
+          break;
+        }
+        if (phpGet && phpGet.status === 404) {
+          lastStatus = 404;
+          continue;
+        }
+        if (phpGet?.text) {
+          const phpHint = extractFormHintsFromHtml(phpGet.text, phpGet.url);
+          if (phpHint) {
+            const fp = new URLSearchParams();
+            for (const [k, v] of Object.entries(phpHint.hiddenFields)) fp.set(k, v);
+            fp.set(phpHint.usernameField, username);
+            fp.set(phpHint.passwordField, password);
+            postUrl = phpHint.actionUrl;
+            postBody = fp.toString();
+            if (phpHint.csrfToken) postHeaders['X-CSRF-TOKEN'] = phpHint.csrfToken;
+          }
+        }
+      }
+
+      let res = await fetchWithJarAndSsrf({
+        url: postUrl,
         method: target.method,
         jar,
         origin: parsedOrigin,
-        headers: target.headers,
-        body: target.body,
+        headers: postHeaders,
+        body: postBody,
         proxyUrl,
       });
+
+      // Fallback payload { email, password } if a strict SPA validator rejects dual username+email fields
+      if (target.isSpaJson && (res.status === 400 || res.status === 422) && !isInvalidCredentialsMessage(res.status, res.text, res.json)) {
+        liveAuthAttempts += 1;
+        if (liveAuthAttempts < MAX_ATTEMPTS_PER_TEST) {
+          await humanPause(700, 1100);
+          res = await fetchWithJarAndSsrf({
+            url: postUrl,
+            method: 'POST',
+            jar,
+            origin: parsedOrigin,
+            headers: postHeaders,
+            body: JSON.stringify({ email: username, password }),
+            proxyUrl,
+          });
+        }
+      }
+
       lastStatus = res.status;
 
-      if (isCloudflareOrWafChallenge(res.status, res.text, res.headers)) {
+      if (isCloudflareOrWafChallenge(res.status, res.text, res.headers) || res.status === 403 || res.status === 429) {
         sawChallengeOrBlocked = true;
         if (res.status === 403 || res.status === 503) {
           sawCloudflare403 = true;
         }
-        lastError = `Bloqueio/Cloudflare/HTTP ${res.status} em ${maskUrlForDiagnostic(target.url)}.`;
+        lastError = `Bloqueio/Cloudflare/HTTP ${res.status} em ${maskUrlForDiagnostic(postUrl)}.`;
+        break;
+      }
+
+      if (res.status === 404 || res.status === 405) {
+        lastError = `Rota ${maskUrlForDiagnostic(postUrl)} retornou HTTP ${res.status}.`;
         continue;
       }
+
+      liveAuthAttempts += 1;
 
       if (isInvalidCredentialsMessage(res.status, res.text, res.json)) {
         return {
@@ -1581,13 +1906,14 @@ async function runStage1HttpProbe(
         const recipe: LearnedRecipeData = {
           stageSource: 'STAGE_1_HTTP',
           authMethod: token ? 'JWT_BEARER' : target.authMethod,
-          loginUrl: target.url,
+          architecture: target.architecture,
+          loginUrl: postUrl,
           loginMethod: target.method,
           listClientsEndpoint: discovered.endpoint,
           listClientsMethod: discovered.method,
           createTestEndpoint:
             target.authMethod === 'MANAGER_API'
-              ? target.url
+              ? postUrl
               : discovered.endpoint
                 ? `${baseUrl}/api/tests`
                 : undefined,
@@ -1599,6 +1925,7 @@ async function runStage1HttpProbe(
           escalateToStage2: false,
           httpStatus: res.status,
           message: 'Conectado via Estágio 1: HTTP Stealth',
+          architecture: target.architecture,
           creditsRemaining: credits,
           recordsFound: discovered.endpoint ? discovered.customers.length : null,
           detectedFields: discovered.detectedFields.length > 0 ? discovered.detectedFields : ['session', 'auth'],
@@ -1607,11 +1934,7 @@ async function runStage1HttpProbe(
         };
       }
 
-      if (res.status === 403 || res.status === 502) {
-        sawChallengeOrBlocked = true;
-        if (res.status === 403) sawCloudflare403 = true;
-      }
-      lastError = `Rota ${maskUrlForDiagnostic(target.url)} retornou HTTP ${res.status}.`;
+      lastError = `Rota ${maskUrlForDiagnostic(postUrl)} retornou HTTP ${res.status}.`;
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'Erro ao sondar rota HTTP.';
     }
@@ -1625,6 +1948,7 @@ async function runStage1HttpProbe(
       lastStatus === 403 ||
       lastStatus === 502 ||
       lastStatus === 404 ||
+      lastStatus === 405 ||
       lastStatus === null,
     sawCloudflare403,
     httpStatus: lastStatus,
@@ -1804,6 +2128,7 @@ async function connectViaNativeCdpWebSocket(rawWsOrHttpUrl: string): Promise<Dyn
     let currentUrl = 'about:blank';
     const responseHandlers: Array<(res: any) => void> = [];
     const loadWaiters: Array<() => void> = [];
+    const requestMethods = new Map<string, string>();
 
     const onEvent = (method: string, params: any, evSession?: string) => {
       if (evSession && evSession !== sessionId) return;
@@ -1814,14 +2139,21 @@ async function connectViaNativeCdpWebSocket(rawWsOrHttpUrl: string): Promise<Dyn
         }
       } else if (method === 'Page.frameNavigated' && params?.frame && !params.frame.parentId && params.frame.url) {
         currentUrl = String(params.frame.url);
+      } else if (method === 'Network.requestWillBeSent' && params?.requestId) {
+        requestMethods.set(String(params.requestId), String(params.request?.method || 'GET').toUpperCase());
+        if (requestMethods.size > 200) {
+          const oldest = requestMethods.keys().next().value;
+          if (oldest) requestMethods.delete(oldest);
+        }
       } else if (method === 'Network.responseReceived' && params?.response) {
         const reqId = String(params.requestId || '');
+        const httpMethod = requestMethods.get(reqId) || 'GET';
         const resp = params.response as { url?: string; status?: number; headers?: Record<string, string> };
         const syntheticRes = {
           url: () => String(resp.url || ''),
           status: () => Number(resp.status || 0),
           headers: () => resp.headers || {},
-          request: () => ({ method: String(params.type || 'GET').toUpperCase() }),
+          request: () => ({ method: httpMethod }),
           json: async () => {
             if (!reqId) return null;
             const bodyRes = (await sendCdp('Network.getResponseBody', { requestId: reqId }, sessionId).catch(
@@ -2401,16 +2733,150 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
   }
 }
 
+export async function testRemoteBrowserWsConnection(
+  wsUrlOverride?: string,
+): Promise<RemoteBrowserTestResult> {
+  const trimmedOverride = typeof wsUrlOverride === 'string' ? wsUrlOverride.trim() : '';
+  const targetWs =
+    trimmedOverride && trimmedOverride !== '••••••••'
+      ? trimmedOverride
+      : resolvePlatformCredentials(getDb()).remoteBrowserWsUrl.trim();
+
+  if (!targetWs) {
+    return {
+      ok: false,
+      message:
+        'Informe a URL do WebSocket Browser (wss://...) ou salve uma configuração global antes de testar.',
+    };
+  }
+
+  const ssrf = await validateRemoteBrowserWsUrl(targetWs);
+  if (!ssrf.valid || !ssrf.normalizedUrl) {
+    return {
+      ok: false,
+      message: ssrf.error || 'Endpoint WebSocket bloqueado pela proteção SSRF.',
+    };
+  }
+
+  const startedAt = Date.now();
+  return runWithBrowserMutex(async () => {
+    const refs: {
+      browser: DynamicBrowserLike | null;
+      context: DynamicContextLike | null;
+      page: DynamicPageLike | null;
+    } = { browser: null, context: null, page: null };
+
+    try {
+      const runtime = await loadOptionalBrowserRuntime(ssrf.normalizedUrl!);
+      if (!runtime) {
+        return {
+          ok: false,
+          message: 'Runtime de navegador remoto indisponível neste ambiente.',
+        };
+      }
+
+      return await withStageTimeout(
+        (async () => {
+          refs.browser = await runtime.launch();
+          if (refs.browser.newContext) {
+            refs.context = await refs.browser.newContext({
+              userAgent: CHROME_STEALTH_UA,
+              viewport: { width: 1280, height: 720 },
+            });
+            refs.page = await refs.context.newPage();
+          } else if (refs.browser.newPage) {
+            refs.page = await refs.browser.newPage();
+          }
+
+          if (!refs.page) {
+            throw new Error('Navegador remoto conectou, mas não abriu aba de teste.');
+          }
+
+          const ua = await refs.page.evaluate(() => navigator.userAgent).catch(() => '');
+          const latencyMs = Date.now() - startedAt;
+          return {
+            ok: true,
+            engine: runtime.engine,
+            latencyMs,
+            userAgent: ua || undefined,
+            message: `Navegador Remoto WebSocket operacional (${runtime.engine}) em ${latencyMs}ms.`,
+          };
+        })(),
+        STAGE_TIMEOUT_MS,
+        'Timeout ao testar conexão WebSocket com o navegador remoto (15s).',
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao conectar no Navegador Remoto WebSocket.',
+      };
+    } finally {
+      if (refs.page?.close) await refs.page.close().catch(() => undefined);
+      if (refs.context?.close) await refs.context.close().catch(() => undefined);
+      if (refs.browser?.close) await refs.browser.close().catch(() => undefined);
+    }
+  });
+}
+
+function extractTokenFromStorageMap(
+  localData: Record<string, string>,
+  sessionData: Record<string, string>,
+): string | undefined {
+  const combined = { ...sessionData, ...localData };
+  const preferredKeys = [
+    'token',
+    'access_token',
+    'auth_token',
+    'jwt',
+    'painel_token',
+    'sanctum_token',
+    'api_token',
+    'authToken',
+    'accessToken',
+  ];
+
+  for (const key of preferredKeys) {
+    const direct = combined[key];
+    if (direct && direct.length > 10) {
+      return normalizeTokenValue(direct);
+    }
+  }
+
+  for (const [, rawVal] of Object.entries(combined)) {
+    if (!rawVal || rawVal.length < 16) continue;
+    const trimmed = rawVal.trim();
+    if (/^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}/.test(trimmed)) {
+      return normalizeTokenValue(trimmed);
+    }
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        const found = extractTokenFromLoginResponse(parsed, new Headers());
+        if (found) return found;
+      } catch {
+        // ignore non-JSON
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
- * Stage 2: Headless Stealth + Gemini 3.1 Flash Lite
- * Supports Remote Browser WebSocket/CDP (BROWSER_WS_ENDPOINT or per-server/tenant WS URL),
- * local Chromium (when available & RAM >= 1.5 GB), heavy resource blocking, and SSRF protection.
+ * Stage 2: Remote Browser / Headless Stealth + Gemini 3.1 IPTV Specialist Brain
+ * Inherits Remote Browser WebSocket/CDP from server -> tenant -> SUPER_ADMIN global -> env.
+ * Waits up to 10s for Cloudflare automatic JS verification, captures cookies + full localStorage/sessionStorage,
+ * and intercepts post-login XHR/Fetch calls to build a complete LearnedRecipe via Gemini 3.1 Flash Lite.
  * Never captures or persists screenshots.
  */
 async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
   ok: boolean;
   stage: ServerConnectionStage;
   stageLabel: string;
+  architecture?: string;
   usedGemini: boolean;
   ramStatus: RamGuardStatus;
   httpStatus: number | null;
@@ -2577,9 +3043,11 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
             const status = Number(res.status?.() || 0);
             const headers = typeof res.headers === 'function' ? res.headers() : {};
             const ct = String(headers['content-type'] || headers['Content-Type'] || '').toLowerCase();
-            if (url.startsWith(origin) && (ct.includes('application/json') || url.includes('/api/'))) {
+            if (url.startsWith(origin) && (ct.includes('application/json') || url.includes('/api/') || url.includes('manager-api'))) {
               const method = String(res.request?.()?.method?.() || 'GET').toUpperCase();
-              interceptedApiEndpoints.push({ url, method, status });
+              if (interceptedApiEndpoints.length < 40) {
+                interceptedApiEndpoints.push({ url, method, status });
+              }
               if (status >= 200 && status < 300 && ct.includes('application/json')) {
                 const body = await res.json().catch(() => null);
                 const hdrs = new Headers(
@@ -2602,13 +3070,13 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
         waitUntil: 'domcontentloaded',
         timeout: BROWSER_NAV_TIMEOUT_MS,
       });
-      await humanPause(1000, 1800);
+      await humanPause(900, 1400);
 
-      // Give remote stealth browsers a short window to solve automatic Cloudflare JS challenges
-      for (let cfWait = 0; cfWait < 2; cfWait += 1) {
+      // Wait up to 10s (4 x 2.5s) for automatic Cloudflare JS challenge resolution
+      for (let cfWait = 0; cfWait < 4; cfWait += 1) {
         const currentHtml = await page.content().catch(() => '');
         if (!isCloudflareOrWafChallenge(200, currentHtml)) break;
-        await humanPause(2000, 2500);
+        await humanPause(2300, 2600);
       }
 
       const postChallengeHtml = await page.content().catch(() => '');
@@ -2625,8 +3093,8 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
         };
       }
 
-      // Step 2A: Deterministic DOM detection first
-      let selectors: LoginFormSelectors | null = await page.evaluate(() => {
+      // Step 2A: Deterministic DOM detection + IPTV Specialist Gemini 3.1 Brain on simplified HTML (no screenshots)
+      const domSelectors: LoginFormSelectors | null = await page.evaluate(() => {
         const pwd = document.querySelector<HTMLInputElement>('input[type="password"]');
         if (!pwd) return null;
         const form = pwd.closest('form') || document;
@@ -2658,12 +3126,32 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
         return { usernameInput: uSel, passwordInput: pSel, submitButton: sSel };
       });
 
-      let usedGemini = false;
-      if (!selectors) {
-        const rawHtml = await page.content();
-        const simplifiedHtml = buildSimplifiedFormHtml(rawHtml);
-        selectors = await askGeminiForLoginSelectors(server.tenantId, simplifiedHtml);
-        if (selectors) {
+      const simplifiedHtml = buildSimplifiedFormHtml(postChallengeHtml);
+      const aiLoginBrain = simplifiedHtml
+        ? await askGeminiIptvBrainForLogin(server.tenantId, simplifiedHtml, page.url())
+        : null;
+
+      let usedGemini = Boolean(aiLoginBrain);
+      let architecture = aiLoginBrain?.architecture;
+      let selectors: LoginFormSelectors | null = domSelectors;
+
+      if (aiLoginBrain?.selectors) {
+        const aiValid = await page
+          .evaluate(
+            (uSel: string, pSel: string, sSel: string) =>
+              Boolean(
+                document.querySelector(uSel) &&
+                  document.querySelector(pSel) &&
+                  document.querySelector(sSel),
+              ),
+            aiLoginBrain.selectors.usernameInput,
+            aiLoginBrain.selectors.passwordInput,
+            aiLoginBrain.selectors.submitButton,
+          )
+          .catch(() => false);
+
+        if (aiValid) {
+          selectors = aiLoginBrain.selectors;
           usedGemini = true;
         }
       }
@@ -2673,6 +3161,7 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
           ok: false,
           stage: 'FAILED',
           stageLabel: 'Falha no Estágio 2: Formulário de login não identificado',
+          architecture,
           usedGemini,
           ramStatus,
           httpStatus: 422,
@@ -2684,37 +3173,51 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
       // Fill & submit with human pause
       if (page.fill) {
         await page.fill(selectors.usernameInput, username);
-        await humanPause(400, 800);
+        await humanPause(350, 700);
         await page.fill(selectors.passwordInput, password);
       } else if (page.type) {
-        await page.type(selectors.usernameInput, username, { delay: 35 });
-        await humanPause(400, 800);
-        await page.type(selectors.passwordInput, password, { delay: 35 });
+        await page.type(selectors.usernameInput, username, { delay: 30 });
+        await humanPause(350, 700);
+        await page.type(selectors.passwordInput, password, { delay: 30 });
       }
 
-      await humanPause(1000, 1600);
+      await humanPause(800, 1300);
       await page.click(selectors.submitButton);
       if (page.waitForLoadState) {
-        await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+        await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => undefined);
       }
-      await humanPause(1200, 2000);
+      await humanPause(1400, 2000);
 
-      // Extract storage token & cookies
-      const storageToken = await page.evaluate(() => {
-        try {
-          const keys = ['token', 'access_token', 'auth_token', 'jwt', 'painel_token'];
-          for (const k of keys) {
-            const v = window.localStorage?.getItem(k) || window.sessionStorage?.getItem(k);
-            if (v && v.length > 10) return v;
-          }
-        } catch {
-          // ignore
-        }
-        return null;
-      });
+      // Extract ALL localStorage & sessionStorage + cookies
+      const storageDump = await page
+        .evaluate(() => {
+          const readStore = (store: Storage | undefined): Record<string, string> => {
+            const out: Record<string, string> = {};
+            if (!store) return out;
+            let count = 0;
+            for (let i = 0; i < store.length && count < 50; i += 1) {
+              const key = store.key(i);
+              if (!key) continue;
+              const val = store.getItem(key);
+              if (typeof val === 'string' && val.length <= 4096) {
+                out[key] = val;
+                count += 1;
+              }
+            }
+            return out;
+          };
+          return {
+            localStorageData: readStore(window.localStorage),
+            sessionStorageData: readStore(window.sessionStorage),
+          };
+        })
+        .catch(() => ({ localStorageData: {}, sessionStorageData: {} }));
 
-      if (storageToken && !capturedBearerToken) {
-        capturedBearerToken = normalizeTokenValue(storageToken);
+      if (!capturedBearerToken) {
+        capturedBearerToken = extractTokenFromStorageMap(
+          storageDump.localStorageData,
+          storageDump.sessionStorageData,
+        );
       }
 
       const rawCookies: StoredCookieEntry[] = context
@@ -2743,6 +3246,7 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
           ok: false,
           stage: 'FAILED',
           stageLabel: 'Falha no Estágio 2: Login não confirmado',
+          architecture,
           usedGemini,
           ramStatus,
           httpStatus: 401,
@@ -2751,17 +3255,50 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
         };
       }
 
+      // Stage 3 auto-mapping: feed post-login intercepted XHR/Fetch endpoints to Gemini 3.1 Flash Lite
+      const aiRecipe = await askGeminiToBuildLearnedRecipe({
+        tenantId: server.tenantId,
+        baseUrl,
+        architecture,
+        interceptedEndpoints: interceptedApiEndpoints,
+        suggestedListRoutes: aiLoginBrain?.listClientsRoutes,
+        suggestedCreateTestRoutes: aiLoginBrain?.createTestRoutes,
+        suggestedRenewRoutes: aiLoginBrain?.renewRoutes,
+      });
+
+      if (aiRecipe) {
+        usedGemini = true;
+        if (aiRecipe.architecture) architecture = aiRecipe.architecture;
+      }
+
       const clientsEp = interceptedApiEndpoints.find(
         (ep) =>
           ep.status >= 200 &&
           ep.status < 300 &&
           /client|customer|user|iptv|line/i.test(ep.url),
       );
+      const fallbackAiListEp = aiLoginBrain?.listClientsRoutes?.[0]
+        ? resolveCandidateEndpoint(baseUrl, aiLoginBrain.listClientsRoutes[0])
+        : undefined;
+      const fallbackAiCreateTestEp = aiLoginBrain?.createTestRoutes?.[0]
+        ? resolveCandidateEndpoint(baseUrl, aiLoginBrain.createTestRoutes[0])
+        : undefined;
+      const fallbackAiRenewEp = aiLoginBrain?.renewRoutes?.[0]
+        ? resolveCandidateEndpoint(baseUrl, aiLoginBrain.renewRoutes[0])
+        : undefined;
 
       const session: AdvancedSessionData = {
         cookies: rawCookies,
         cookieHeader,
         bearerToken: capturedBearerToken,
+        localStorageData:
+          Object.keys(storageDump.localStorageData).length > 0
+            ? storageDump.localStorageData
+            : undefined,
+        sessionStorageData:
+          Object.keys(storageDump.sessionStorageData).length > 0
+            ? storageDump.sessionStorageData
+            : undefined,
         userAgent: CHROME_STEALTH_UA,
         origin,
         updatedAt: new Date().toISOString(),
@@ -2770,32 +3307,48 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
       const recipe: LearnedRecipeData = {
         stageSource: 'STAGE_2_BROWSER_AI',
         authMethod: capturedBearerToken ? 'JWT_BEARER' : 'COOKIE_SESSION',
+        architecture: architecture || 'Painel Web',
         loginUrl: ssrf.normalizedUrl!,
         loginMethod: 'POST',
         loginSelectors: selectors,
-        listClientsEndpoint: clientsEp?.url,
-        listClientsMethod: (clientsEp?.method === 'POST' ? 'POST' : 'GET'),
+        listClientsEndpoint: aiRecipe?.listClientsEndpoint || clientsEp?.url || fallbackAiListEp,
+        listClientsMethod:
+          aiRecipe?.listClientsMethod || (clientsEp?.method === 'POST' ? 'POST' : 'GET'),
+        plansEndpoint: aiRecipe?.plansEndpoint,
+        createTestEndpoint: aiRecipe?.createTestEndpoint || fallbackAiCreateTestEp,
+        createTestMethod: aiRecipe?.createTestMethod || 'POST',
+        renewEndpoint: aiRecipe?.renewEndpoint || fallbackAiRenewEp,
+        renewMethod: aiRecipe?.renewMethod || 'POST',
+        blockEndpoint: aiRecipe?.blockEndpoint,
+        deleteEndpoint: aiRecipe?.deleteEndpoint,
         usedGemini,
         updatedAt: new Date().toISOString(),
       };
 
       const browserModeLabel = runtime!.isRemote ? 'Browser Remoto' : 'Navegador';
+      const archSuffix = architecture ? ` (${architecture})` : '';
       const stageLabel = usedGemini
-        ? `Conectado via Estágio 2: ${browserModeLabel} + Gemini 3.1`
-        : `Conectado via Estágio 2: ${browserModeLabel} Stealth`;
+        ? `Conectado via Estágio 2: ${browserModeLabel} + Gemini 3.1${archSuffix}`
+        : `Conectado via Estágio 2: ${browserModeLabel} Stealth${archSuffix}`;
 
       return {
         ok: true,
         stage: 'STAGE_2_BROWSER_AI',
         stageLabel,
+        architecture,
         usedGemini,
         ramStatus,
         httpStatus: 200,
         message: usedGemini
-          ? `${stageLabel} (seletores aprendidos e sessão criptografada).`
-          : `${stageLabel} (sessão e cookies criptografados).`,
+          ? `${stageLabel} (seletores, storage e receita XHR criptografados).`
+          : `${stageLabel} (sessão, cookies e storage criptografados).`,
         recordsFound: null,
-        detectedFields: ['cookies', ...(capturedBearerToken ? ['bearerToken'] : [])],
+        detectedFields: [
+          'cookies',
+          ...(Object.keys(storageDump.localStorageData).length > 0 ? ['localStorage'] : []),
+          ...(Object.keys(storageDump.sessionStorageData).length > 0 ? ['sessionStorage'] : []),
+          ...(capturedBearerToken ? ['bearerToken'] : []),
+        ],
         session,
         recipe,
       };
@@ -3170,22 +3723,23 @@ export async function runAdvancedCascadeConnection(
       };
     }
 
-    // Stage 2: Headless / Remote Browser Stealth + Gemini 3.1 Flash Lite (max 15s)
+    // Stage 2: Headless / Remote Browser Stealth + Gemini 3.1 Flash Lite (up to 28s incl. Cloudflare 10s wait)
     const ramCheck = checkRamForHeadlessBrowser();
     const stage2 = await withStageTimeout(
       runStage2BrowserWithAi(server),
-      STAGE_TIMEOUT_MS,
-      'Timeout no Estágio 2: Navegador + IA (15s).',
+      STAGE_2_TIMEOUT_MS,
+      'Timeout no Estágio 2: Navegador + IA (28s).',
     ).catch((err) => ({
       ok: false as const,
       stage: 'FAILED' as ServerConnectionStage,
       stageLabel: 'Erro/Timeout no Estágio 2',
+      architecture: undefined as string | undefined,
       usedGemini: false,
       ramStatus: ramCheck,
       httpStatus: 500,
       missingBrowserBinary: isMissingChromiumError(err),
       sawCloudflare403: false,
-      message: err instanceof Error ? err.message : 'Timeout no Estágio 2 (15s).',
+      message: err instanceof Error ? err.message : 'Timeout no Estágio 2 (28s).',
     }));
 
     if (stage2.ok && 'session' in stage2 && stage2.session && stage2.recipe) {
@@ -3198,6 +3752,7 @@ export async function runAdvancedCascadeConnection(
         ok: true,
         stage: 'STAGE_2_BROWSER_AI',
         stageLabel: stage2.stageLabel,
+        architecture: stage2.architecture,
         usedGemini: stage2.usedGemini,
         ramStatus: stage2.ramStatus,
         httpStatus: stage2.httpStatus,

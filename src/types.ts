@@ -588,6 +588,7 @@ export interface PublicSupportInfo {
   whatsappDigits: string;
   gatewayTutorialUrl: string;
   panelTutorialUrl: string;
+  globalAntiBlockActive?: boolean;
 }
 
 export interface AdminSupportSettings {
@@ -596,6 +597,10 @@ export interface AdminSupportSettings {
   panelTutorialUrl: string;
   geminiApiKeyMasked?: string;
   hasGeminiApiKey?: boolean;
+  remoteBrowserWsMasked?: string;
+  hasRemoteBrowserWs?: boolean;
+  globalProxyMasked?: string;
+  hasGlobalProxy?: boolean;
   mpClientId?: string;
   mpClientSecretMasked?: string;
   hasMpClientSecret?: boolean;

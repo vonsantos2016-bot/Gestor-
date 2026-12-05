@@ -6,13 +6,17 @@ import {
   checkRamForHeadlessBrowser,
   isAdvancedConnectionJobRunning,
   parseManualSessionInput,
+  resolveRemoteBrowserWsEndpoint,
+  resolveServerProxyUrl,
   runAdvancedCascadeConnection,
   startAdvancedConnectionJob,
+  testRemoteBrowserWsConnection,
 } from './advancedPanelEngine.ts';
 import { getPanelAdapter } from './adapters/PanelAdapter.ts';
 import { decryptSecret, encryptSecret } from './crypto.ts';
 import { validateProxyUrl, validateRemoteBrowserWsUrl } from './ssrf.ts';
 import { getDb, persistStore } from './store.ts';
+import { resolvePlatformSupportPublicInfo } from './supportBanner.ts';
 import type { ServerRecord } from './types.ts';
 
 function makeAdvancedServer(overrides: Partial<ServerRecord> = {}): ServerRecord {
@@ -354,3 +358,158 @@ test('startAdvancedConnectionJob inicia como CONNECTING e atualiza para CONNECTE
     persistStore();
   }
 });
+
+test('Herança global SaaS resolve SUPER_ADMIN -> process.env com override por servidor sem vazar segredos', () => {
+  const db = getDb();
+  const prevSupport = db.platformSupport ? { ...db.platformSupport } : undefined;
+  const prevEnvWs = process.env.BROWSER_WS_ENDPOINT;
+  const prevEnvProxy = process.env.GLOBAL_PROXY_URL;
+
+  try {
+    db.platformSupport = {
+      supportWhatsapp: '',
+      gatewayTutorialUrl: '',
+      panelTutorialUrl: '',
+      geminiApiKey: '',
+      remoteBrowserWsEnc: encryptSecret('wss://browserless.exemplo.com?token=global_secret'),
+      globalProxyEnc: encryptSecret('http://user:pass@proxy-global.exemplo.com:8080'),
+      updatedAt: new Date().toISOString(),
+    };
+    process.env.BROWSER_WS_ENDPOINT = 'wss://env-fallback.exemplo.com?token=env_tok';
+    process.env.GLOBAL_PROXY_URL = 'http://env-proxy.exemplo.com:8080';
+
+    const cleanServer = makeAdvancedServer({ id: 'srv_inherit_global' });
+    assert.equal(
+      resolveRemoteBrowserWsEndpoint(cleanServer),
+      'wss://browserless.exemplo.com?token=global_secret',
+    );
+    assert.equal(
+      resolveServerProxyUrl(cleanServer),
+      'http://user:pass@proxy-global.exemplo.com:8080',
+    );
+
+    const overrideServer = makeAdvancedServer({
+      id: 'srv_inherit_override',
+      credentials: {
+        usernameEnc: encryptSecret('u'),
+        passwordEnc: encryptSecret('p'),
+        apiKeyEnc: '',
+        proxyEnc: encryptSecret('socks5://custom:pass@93.184.216.34:1080'),
+        remoteBrowserWsEnc: encryptSecret('wss://custom-ws.exemplo.com?token=override_tok'),
+      },
+    });
+    assert.equal(
+      resolveRemoteBrowserWsEndpoint(overrideServer),
+      'wss://custom-ws.exemplo.com?token=override_tok',
+    );
+    assert.equal(
+      resolveServerProxyUrl(overrideServer),
+      'socks5://custom:pass@93.184.216.34:1080',
+    );
+
+    const publicInfo = resolvePlatformSupportPublicInfo(db);
+    assert.equal(publicInfo.globalAntiBlockActive, true);
+    const serialized = JSON.stringify(publicInfo);
+    assert.equal(serialized.includes('global_secret'), false);
+    assert.equal(serialized.includes('proxy-global.exemplo.com'), false);
+  } finally {
+    db.platformSupport = prevSupport;
+    if (prevEnvWs === undefined) delete process.env.BROWSER_WS_ENDPOINT;
+    else process.env.BROWSER_WS_ENDPOINT = prevEnvWs;
+    if (prevEnvProxy === undefined) delete process.env.GLOBAL_PROXY_URL;
+    else process.env.GLOBAL_PROXY_URL = prevEnvProxy;
+  }
+});
+
+test('Estágio 1 Multi-Arquitetura cobre SPA /api/v1/login (data.token) e PHP /login.php com CSRF', async () => {
+  const spaServer = makeAdvancedServer({ id: 'srv_spa_v1_test' });
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/api/v1/login')) {
+      const parsedBody = JSON.parse(String(init?.body || '{}')) as { email?: string; username?: string };
+      if (parsedBody.username !== undefined) {
+        return new Response(JSON.stringify({ message: 'Use only email field' }), {
+          status: 422,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({ data: { token: 'sanctum_v1_jwt_ok' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.endsWith('/api/v1/clients')) {
+      return new Response(
+        JSON.stringify({ data: [{ id: 5, username: 'vip_spa', name: 'Ana SPA' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const spaRes = await runAdvancedCascadeConnection(spaServer);
+    assert.equal(spaRes.ok, true);
+    assert.equal(spaRes.stage, 'STAGE_1_HTTP');
+    assert.equal(spaRes.recordsFound, 1);
+    const session = JSON.parse(decryptSecret(spaServer.advancedSessionEnc!));
+    assert.equal(session.bearerToken, 'sanctum_v1_jwt_ok');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const phpServer = makeAdvancedServer({ id: 'srv_php_login_test' });
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+    if (url.endsWith('/login.php') && method === 'GET') {
+      return new Response(
+        '<form action="/login.php" method="POST"><input type="hidden" name="csrf_token" value="php_csrf_99"/><input name="username"/><input type="password" name="password"/></form>',
+        { status: 200, headers: { 'content-type': 'text/html', 'set-cookie': 'PHPSESSID=php_ok_1; Path=/' } },
+      );
+    }
+    if (url.endsWith('/login.php') && method === 'POST') {
+      const bodyStr = String(init?.body || '');
+      if (bodyStr.includes('csrf_token=php_csrf_99')) {
+        return new Response('<html><h1>Xtream Dashboard</h1></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html', 'set-cookie': 'auth_php=logged_in; Path=/' },
+        });
+      }
+      return new Response('Bad CSRF', { status: 403 });
+    }
+    if (url.endsWith('/api/clients')) {
+      return new Response(
+        JSON.stringify({ data: [{ id: 9, username: 'cli_php', name: 'Pedro PHP' }], credits: 90 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const phpRes = await runAdvancedCascadeConnection(phpServer);
+    assert.equal(phpRes.ok, true);
+    assert.equal(phpRes.stage, 'STAGE_1_HTTP');
+    assert.equal(phpRes.recordsFound, 1);
+    assert.equal(phpRes.creditsRemaining, 90);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('testRemoteBrowserWsConnection bloqueia endpoints inválidos/SSRF e trata ausência sem quebrar', async () => {
+  const emptyRes = await testRemoteBrowserWsConnection('');
+  assert.equal(emptyRes.ok, false);
+
+  const ssrfRes = await testRemoteBrowserWsConnection('wss://127.0.0.1:3000?token=local');
+  assert.equal(ssrfRes.ok, false);
+  assert.ok(ssrfRes.message.toLowerCase().includes('ssrf'));
+
+  const wsPlainRes = await testRemoteBrowserWsConnection('ws://93.184.216.34:3000');
+  assert.equal(wsPlainRes.ok, false);
+  assert.ok(wsPlainRes.message.toLowerCase().includes('ssrf'));
+});
+

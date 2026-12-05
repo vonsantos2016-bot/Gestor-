@@ -1,4 +1,5 @@
 import { getBaileysSessionStatus } from './baileysManager.ts';
+import { decryptSecret } from './crypto.ts';
 import type { DatabaseState } from './types.ts';
 
 export interface NormalizedSupportWhatsapp {
@@ -13,6 +14,7 @@ export interface PublicSupportInfo {
   whatsappDigits: string;
   gatewayTutorialUrl: string;
   panelTutorialUrl: string;
+  globalAntiBlockActive: boolean;
 }
 
 export function sanitizeTutorialUrl(raw: unknown): {
@@ -150,10 +152,20 @@ export function resolvePlatformSupportPublicInfo(db: DatabaseState): PublicSuppo
   const gatewayUrlCheck = sanitizeTutorialUrl(cfg?.gatewayTutorialUrl || '');
   const panelUrlCheck = sanitizeTutorialUrl(cfg?.panelTutorialUrl || '');
 
+  const hasGlobalRemoteWs = Boolean(
+    (cfg?.remoteBrowserWsEnc ? decryptSecret(cfg.remoteBrowserWsEnc).trim() : '') ||
+      (process.env.BROWSER_WS_ENDPOINT || '').trim(),
+  );
+  const hasGlobalProxy = Boolean(
+    (cfg?.globalProxyEnc ? decryptSecret(cfg.globalProxyEnc).trim() : '') ||
+      (process.env.GLOBAL_PROXY_URL || '').trim(),
+  );
+
   return {
     whatsappFormatted: resolvedPhone.formatted,
     whatsappDigits: resolvedPhone.waDigits,
     gatewayTutorialUrl: gatewayUrlCheck.ok ? gatewayUrlCheck.url : '',
     panelTutorialUrl: panelUrlCheck.ok ? panelUrlCheck.url : '',
+    globalAntiBlockActive: hasGlobalRemoteWs || hasGlobalProxy,
   };
 }

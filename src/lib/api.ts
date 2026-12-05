@@ -794,6 +794,8 @@ export const api = {
     gatewayTutorialUrl: string;
     panelTutorialUrl: string;
     geminiApiKey?: string;
+    remoteBrowserWsUrl?: string;
+    globalProxyUrl?: string;
     mpClientId?: string;
     mpClientSecret?: string;
     pagbankClientId?: string;
@@ -802,6 +804,19 @@ export const api = {
     request<AdminSupportSettings>('/api/admin/support-settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  testRemoteBrowser: (remoteBrowserWsUrl?: string) =>
+    request<{
+      success: boolean;
+      ok: boolean;
+      engine?: 'playwright' | 'puppeteer' | 'cdp_ws';
+      latencyMs?: number;
+      userAgent?: string;
+      message: string;
+      error?: string;
+    }>('/api/admin/test-remote-browser', {
+      method: 'POST',
+      body: JSON.stringify(remoteBrowserWsUrl !== undefined ? { remoteBrowserWsUrl } : {}),
     }),
 
   // Campaigns & Intelligent Dispatch

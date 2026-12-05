@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { executeServerQuickTest, resolveTrialCandidateServers } from './quickTestService.ts';
+import {
+  buildRemoteBrowserWsCandidates,
+  runAdvancedCascadeConnection,
+} from './advancedPanelEngine.ts';
 import { processWhatsappChatbotMessage } from './chatbot.ts';
 import { encryptSecret } from './crypto.ts';
 import { ensureTenantWhatsappConfig, getDb } from './store.ts';
@@ -276,3 +280,70 @@ test('Opção 3 usa fallback inteligente em ADVANCED_AI e nunca vaza erros técn
     db.tenants = db.tenants.filter((t) => t.id !== tenantId);
   }
 });
+
+test('buildRemoteBrowserWsCandidates prioriza /chromium em endpoints do browserless.io', () => {
+  const candidates = buildRemoteBrowserWsCandidates('wss://production-sfo.browserless.io?token=abc_123');
+  assert.equal(candidates[0], 'wss://production-sfo.browserless.io/chromium?token=abc_123');
+  assert.ok(candidates.includes('wss://production-sfo.browserless.io/?token=abc_123'));
+
+  const explicit = buildRemoteBrowserWsCandidates('wss://production-sfo.browserless.io/chromium?token=abc_123');
+  assert.equal(explicit[0], 'wss://production-sfo.browserless.io/chromium?token=abc_123');
+});
+
+test('runAdvancedCascadeConnection escala para Estágio 2 em HTTP 403 e expõe erro real do WebSocket remoto sem mascarar com 403', async () => {
+  const db = getDb();
+  const tenantId = newId('tnt');
+  const now = new Date().toISOString();
+  const originalFetch = globalThis.fetch;
+
+  // Mock fetch to simulate Cloudflare 403 on landing page
+  globalThis.fetch = (async () => {
+    return new Response('<html><head><title>Attention Required! | Cloudflare</title></head><body>cf-browser-verification</body></html>', {
+      status: 403,
+      headers: { 'cf-ray': 'ray_123456', server: 'cloudflare' },
+    });
+  }) as typeof fetch;
+
+  const server = makeAdvancedServer({
+    id: newId('srv'),
+    tenantId,
+    name: 'Fuzil Teste',
+    url: 'https://93.184.216.34',
+    connectionMode: 'ADVANCED_AI',
+    status: 'CONNECTING',
+    credentials: {
+      usernameEnc: encryptSecret('operador_teste'),
+      passwordEnc: encryptSecret('senha_123'),
+      apiKeyEnc: '',
+      proxyEnc: '',
+      remoteBrowserWsEnc: encryptSecret('wss://production-sfo.browserless.io/chromium?token=bad_token_test'),
+    },
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.servers.push(server);
+
+  try {
+    const result = await runAdvancedCascadeConnection(server, { forceRefresh: true });
+    assert.equal(result.ok, false);
+    // Should NOT be masked as generic Cloudflare 403 guidance when remote browser fails with auth/WS error
+    assert.ok(
+      result.message.includes('Token inválido') ||
+      result.message.includes('plano Enterprise') ||
+      result.message.includes('Falha ao conectar no navegador remoto') ||
+      result.message.includes('WebSocket') ||
+      result.message.includes('Timeout'),
+      `Esperado erro real de conexão WebSocket, mas recebeu: "${result.message}"`,
+    );
+    assert.ok(
+      result.stageLabel.includes('Browser Remoto') ||
+      result.stageLabel.includes('Estágio 2') ||
+      result.stageLabel.includes('WebSocket'),
+      `Esperado rótulo do Estágio 2, mas recebeu: "${result.stageLabel}"`,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    db.servers = db.servers.filter((s) => s.id !== server.id);
+  }
+});
+

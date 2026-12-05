@@ -229,10 +229,10 @@ export function ServersPage({ onNotify }: ServersPageProps) {
               ok,
               message: msg,
               stage: item.lastConnectionStage,
-              stageLabel: ok ? item.lastStageSummary : 'Falha na conexão',
+              stageLabel: item.lastStageSummary || (ok ? 'Conectado via Modo Avançado' : 'Falha na conexão'),
               recordsFound: null,
               detectedFields: [],
-              latencyMs: 0,
+              latencyMs: item.lastLatencyMs || 0,
             });
           }
         }

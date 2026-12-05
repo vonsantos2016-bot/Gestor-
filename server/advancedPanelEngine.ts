@@ -163,8 +163,25 @@ export function buildRemoteBrowserWsCandidates(normalizedUrl: string): string[] 
     parsed.protocol = 'wss:';
   }
   const primary = parsed.toString();
-  const candidates = [primary];
+  const candidates: string[] = [];
   const lowerPath = parsed.pathname.toLowerCase();
+  const isBrowserless = parsed.hostname.toLowerCase().includes('browserless.io');
+
+  if (
+    isBrowserless &&
+    !lowerPath.includes('/chromium') &&
+    !lowerPath.includes('/chrome') &&
+    !lowerPath.includes('/devtools/')
+  ) {
+    const bParsed = new URL(primary);
+    const cleanPath = bParsed.pathname.replace(/\/+$/, '');
+    bParsed.pathname = `${cleanPath}/chromium`;
+    candidates.push(bParsed.toString());
+  }
+
+  if (!candidates.includes(primary)) {
+    candidates.push(primary);
+  }
 
   if (
     !lowerPath.includes('/chromium') &&
@@ -2018,6 +2035,7 @@ interface DynamicPageLike {
   type?(selector: string, value: string, opts?: Record<string, unknown>): Promise<void>;
   click(selector: string): Promise<void>;
   waitForLoadState?(state: string, opts?: Record<string, unknown>): Promise<void>;
+  waitForNetworkIdle?(opts?: Record<string, unknown>): Promise<void>;
   on?(event: string, listener: (...args: any[]) => void): void;
   route?(pattern: string, handler: (route: any) => Promise<void> | void): Promise<void>;
   setRequestInterception?(enabled: boolean): Promise<void>;
@@ -3091,9 +3109,7 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
 
               if (
                 resourceType === 'image' ||
-                resourceType === 'media' ||
-                resourceType === 'font' ||
-                resourceType === 'stylesheet'
+                resourceType === 'media'
               ) {
                 await route.abort();
                 return;
@@ -3122,7 +3138,7 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
             try {
               const rt = String(req.resourceType?.() || '');
               const reqUrl = String(req.url?.() || '');
-              if (rt === 'image' || rt === 'media' || rt === 'font' || rt === 'stylesheet') {
+              if (rt === 'image' || rt === 'media') {
                 await req.abort();
                 return;
               }
@@ -3179,11 +3195,11 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
       });
       await humanPause(900, 1400);
 
-      // Wait up to 10s (4 x 2.5s) for automatic Cloudflare JS challenge resolution
-      for (let cfWait = 0; cfWait < 4; cfWait += 1) {
+      // Wait up to 12s (5 x 2.4s) for automatic Cloudflare JS challenge resolution
+      for (let cfWait = 0; cfWait < 5; cfWait += 1) {
         const currentHtml = await page.content().catch(() => '');
         if (!isCloudflareOrWafChallenge(200, currentHtml)) break;
-        await humanPause(2300, 2600);
+        await humanPause(2200, 2500);
       }
 
       const postChallengeHtml = await page.content().catch(() => '');
@@ -3292,6 +3308,8 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
       await page.click(selectors.submitButton);
       if (page.waitForLoadState) {
         await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => undefined);
+      } else if (page.waitForNetworkIdle) {
+        await page.waitForNetworkIdle({ timeout: 8_000 }).catch(() => undefined);
       }
       await humanPause(1400, 2000);
 
@@ -3824,7 +3842,13 @@ export async function runAdvancedCascadeConnection(
       };
     }
 
-    if (!stage1.escalateToStage2) {
+    const remoteWs = resolveRemoteBrowserWsEndpoint(server);
+    const hasCreds = Boolean(
+      decryptSecret(server.credentials.usernameEnc) && decryptSecret(server.credentials.passwordEnc),
+    );
+    const shouldEscalate = (stage1.escalateToStage2 || (Boolean(remoteWs) && hasCreds)) && !stage1.message.includes('SSRF') && hasCreds;
+
+    if (!shouldEscalate) {
       server.lastConnectionStage = 'FAILED';
       server.lastStageSummary = stage1.message;
       persistStore();
@@ -3839,7 +3863,32 @@ export async function runAdvancedCascadeConnection(
       };
     }
 
-    // Stage 2: Headless / Remote Browser Stealth + Gemini 3.1 Flash Lite (up to 28s incl. Cloudflare 10s wait)
+    server.lastConnectionStage = 'STAGE_1_HTTP';
+    const blockedStatus = stage1.httpStatus || (stage1.sawCloudflare403 ? 403 : 502);
+    server.lastStageSummary = remoteWs
+      ? `Estágio 1 bloqueado (HTTP ${blockedStatus}) -> Executando Estágio 2 via Navegador Remoto...`
+      : `Estágio 1 bloqueado (HTTP ${blockedStatus}) -> Executando Estágio 2 (Navegador + IA)...`;
+    persistStore();
+
+    addIntegrationLog({
+      tenantId: server.tenantId,
+      action: 'TEST_CONNECTION',
+      engine: 'ADVANCED_AI',
+      status: 'SUCCESS',
+      summary: server.lastStageSummary,
+      durationMs: 0,
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: {
+        serverId: server.id,
+        stage: 'STAGE_1_HTTP',
+        escalatingTo: 'STAGE_2_BROWSER_AI',
+        httpStatus: blockedStatus,
+        hasRemoteBrowserWs: Boolean(remoteWs),
+      },
+    });
+
+    // Stage 2: Headless / Remote Browser Stealth + Gemini 3.1 Flash Lite (up to 28s incl. Cloudflare 12s wait)
     const ramCheck = checkRamForHeadlessBrowser();
     const stage2 = await withStageTimeout(
       runStage2BrowserWithAi(server),
@@ -3848,7 +3897,9 @@ export async function runAdvancedCascadeConnection(
     ).catch((err) => ({
       ok: false as const,
       stage: 'FAILED' as ServerConnectionStage,
-      stageLabel: 'Erro/Timeout no Estágio 2',
+      stageLabel: remoteWs
+        ? 'Erro/Timeout no Browser Remoto (Estágio 2)'
+        : 'Erro/Timeout no Estágio 2',
       architecture: undefined as string | undefined,
       usedGemini: false,
       ramStatus: ramCheck,
@@ -3876,6 +3927,45 @@ export async function runAdvancedCascadeConnection(
         recordsFound: stage2.recordsFound ?? null,
         detectedFields: stage2.detectedFields || ['cookies'],
         message: stage2.message,
+      };
+    }
+
+    // When a remote browser WebSocket was configured and attempted:
+    if (remoteWs) {
+      if (stage2.sawCloudflare403) {
+        server.lastConnectionStage = 'FAILED';
+        server.lastStageSummary = CLOUDFLARE_403_GUIDANCE;
+        persistStore();
+        return {
+          ok: false,
+          stage: 'FAILED',
+          stageLabel: 'Bloqueio Cloudflare no Estágio 2',
+          usedGemini: stage2.usedGemini,
+          ramStatus: stage2.ramStatus,
+          httpStatus: 403,
+          recordsFound: null,
+          detectedFields: [],
+          message: CLOUDFLARE_403_GUIDANCE,
+        };
+      }
+
+      // If puppeteer.connect failed (e.g. token invalid, timeout, connection refused, or launch error),
+      // expose the exact exception message rather than masking as generic Stage 1 403 error.
+      const failureMsg = stage2.message || 'Falha ao conectar no navegador remoto (Estágio 2).';
+      const failureLabel = stage2.stageLabel || 'Erro no Browser Remoto WebSocket (Estágio 2)';
+      server.lastConnectionStage = 'FAILED';
+      server.lastStageSummary = failureMsg;
+      persistStore();
+      return {
+        ok: false,
+        stage: 'FAILED',
+        stageLabel: failureLabel,
+        usedGemini: stage2.usedGemini,
+        ramStatus: stage2.ramStatus,
+        httpStatus: stage2.httpStatus ?? 502,
+        recordsFound: null,
+        detectedFields: [],
+        message: failureMsg,
       };
     }
 
@@ -4014,6 +4104,7 @@ export function startAdvancedConnectionJob(
         }
         target.lastSyncAt = new Date().toISOString();
         target.updatedAt = target.lastSyncAt;
+        target.lastLatencyMs = Math.max(1, Date.now() - startedAt);
         target.lastConnectionStage = result.stage;
         target.lastStageSummary = result.stageLabel;
         persistStore();
@@ -4039,6 +4130,7 @@ export function startAdvancedConnectionJob(
       } else {
         target.status = 'ERROR';
         target.updatedAt = new Date().toISOString();
+        target.lastLatencyMs = Math.max(1, Date.now() - startedAt);
         target.lastConnectionStage = result.stage || 'FAILED';
         target.lastStageSummary = result.message || 'Falha ao conectar via Modo Avançado.';
         persistStore();

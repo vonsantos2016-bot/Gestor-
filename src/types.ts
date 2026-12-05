@@ -129,6 +129,7 @@ export interface ServerItem {
   hasLearnedRecipe?: boolean;
   lastConnectionStage?: ServerConnectionStage;
   lastStageSummary?: string;
+  lastLatencyMs?: number;
   customActions?: ServerCustomActions;
   fieldMapping?: ServerJsonFieldMapping;
   rpaConfig?: ServerRpaConfig;

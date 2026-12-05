@@ -125,6 +125,7 @@ export interface ServerRecord {
   learnedRecipeEnc?: string;
   lastConnectionStage?: ServerConnectionStage;
   lastStageSummary?: string;
+  lastLatencyMs?: number;
   customActions?: ServerCustomActions;
   fieldMapping?: ServerJsonFieldMapping;
   rpaConfig?: ServerRpaConfig;

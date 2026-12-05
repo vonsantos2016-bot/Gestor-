@@ -349,6 +349,7 @@ function sanitizeServer(server: ServerRecord) {
     hasLearnedRecipe: Boolean(server.learnedRecipeEnc),
     lastConnectionStage: server.lastConnectionStage,
     lastStageSummary: server.lastStageSummary,
+    lastLatencyMs: server.lastLatencyMs,
     customActions: server.customActions || {},
     fieldMapping: server.fieldMapping || {},
     rpaConfig: server.rpaConfig || {},

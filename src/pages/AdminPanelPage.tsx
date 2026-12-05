@@ -63,14 +63,6 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
     reply?: string;
     error?: string;
   } | null>(null);
-  const [testingAi, setTestingAi] = useState(false);
-  const [aiTestResult, setAiTestResult] = useState<{
-    success: boolean;
-    model: string;
-    latencyMs?: number;
-    reply?: string;
-    error?: string;
-  } | null>(null);
 
   const loadTenants = useCallback(async () => {
     setLoading(true);
@@ -165,32 +157,7 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
       const message = err instanceof Error ? err.message : 'Falha ao testar conexão com o Gemini.';
       setAiTestResult({
         success: false,
-        model: 'gemini-2.5-flash',
-        error: message,
-      });
-      onNotify('error', message);
-    } finally {
-      setTestingAi(false);
-    }
-  };
-
-  const handleTestAiConnection = async () => {
-    setTestingAi(true);
-    setAiTestResult(null);
-    try {
-      const trimmed = geminiApiKey.trim();
-      const keyParam = trimmed && trimmed !== '••••••••' ? trimmed : undefined;
-      const result = await api.testAiConnection(keyParam);
-      setAiTestResult(result);
-      onNotify(
-        'success',
-        `IA Operacional (${result.model}) em ${result.latencyMs ?? 0}ms!`,
-      );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Falha ao testar conexão com o Gemini.';
-      setAiTestResult({
-        success: false,
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.1-flash-lite',
         error: message,
       });
       onNotify('error', message);

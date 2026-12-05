@@ -135,6 +135,9 @@ export function resolveGeminiApiKey(tenantId?: string): string {
   return '';
 }
 
+export const PRIMARY_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+export const FALLBACK_GEMINI_MODEL = 'gemini-3-flash-preview';
+
 export interface TestAiResult {
   success: boolean;
   model: string;
@@ -145,7 +148,8 @@ export interface TestAiResult {
 }
 
 /**
- * Executa teste rápido de conexão com a Gemini API usando o modelo gemini-2.5-flash.
+ * Executa teste rápido de conexão com a Gemini API usando o modelo gemini-3.1-flash-lite
+ * com fallback automático para gemini-3-flash-preview caso necessário.
  */
 export async function testGeminiConnection(
   apiKeyOverride?: string,
@@ -162,13 +166,14 @@ export async function testGeminiConnection(
   if (!apiKeyToUse) {
     return {
       success: false,
-      model: 'gemini-2.5-flash',
+      model: PRIMARY_GEMINI_MODEL,
       error:
         'Nenhuma chave API do Gemini configurada. Informe uma chave no Tenant, no painel Super Admin ou defina a variável GEMINI_API_KEY.',
       status: 400,
     };
   }
 
+  let usedModel = PRIMARY_GEMINI_MODEL;
   try {
     const ai = new GoogleGenAI({
       apiKey: apiKeyToUse,
@@ -179,17 +184,31 @@ export async function testGeminiConnection(
       },
     });
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: 'Responda apenas: IA Operacional',
-    });
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: PRIMARY_GEMINI_MODEL,
+        contents: 'Responda apenas: IA Operacional',
+      });
+      usedModel = PRIMARY_GEMINI_MODEL;
+    } catch (primaryErr: unknown) {
+      console.warn(
+        `[Gemini IA] Falha no modelo primário ${PRIMARY_GEMINI_MODEL}, acionando fallback ${FALLBACK_GEMINI_MODEL}:`,
+        primaryErr,
+      );
+      usedModel = FALLBACK_GEMINI_MODEL;
+      response = await ai.models.generateContent({
+        model: FALLBACK_GEMINI_MODEL,
+        contents: 'Responda apenas: IA Operacional',
+      });
+    }
 
     const latencyMs = Date.now() - start;
     const reply = (response.text || '').trim();
 
     return {
       success: true,
-      model: 'gemini-2.5-flash',
+      model: usedModel,
       latencyMs,
       reply: reply || 'IA Operacional',
     };
@@ -211,11 +230,11 @@ export async function testGeminiConnection(
       message = err;
     }
 
-    console.error(`[Gemini IA Error]: status ${status} - ${message}`);
+    console.error(`[Gemini IA Error (${usedModel})]: status ${status} - ${message}`);
 
     return {
       success: false,
-      model: 'gemini-2.5-flash',
+      model: usedModel,
       latencyMs,
       error: message,
       status,
@@ -300,14 +319,32 @@ ${baseKnowledge}`;
     parts: currentParts,
   });
 
+  let usedModel = PRIMARY_GEMINI_MODEL;
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents,
-      config: {
-        systemInstruction,
-      },
-    });
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: PRIMARY_GEMINI_MODEL,
+        contents,
+        config: {
+          systemInstruction,
+        },
+      });
+      usedModel = PRIMARY_GEMINI_MODEL;
+    } catch (primaryErr: unknown) {
+      console.warn(
+        `[Gemini IA] Falha no modelo primário ${PRIMARY_GEMINI_MODEL}, acionando fallback ${FALLBACK_GEMINI_MODEL}:`,
+        primaryErr,
+      );
+      usedModel = FALLBACK_GEMINI_MODEL;
+      response = await ai.models.generateContent({
+        model: FALLBACK_GEMINI_MODEL,
+        contents,
+        config: {
+          systemInstruction,
+        },
+      });
+    }
 
     const text = (response.text || '').trim();
     if (!text) {
@@ -336,7 +373,7 @@ ${baseKnowledge}`;
       message = err;
     }
 
-    console.error(`[Gemini IA Error]: status ${status} - ${message}`);
+    console.error(`[Gemini IA Error (${usedModel})]: status ${status} - ${message}`);
     return {
       ok: false,
       replyText:

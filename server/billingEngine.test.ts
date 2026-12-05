@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  FALLBACK_GEMINI_MODEL,
+  PRIMARY_GEMINI_MODEL,
   buildDefaultPainelSyncKnowledgeBase,
   resolveGeminiApiKey,
   testGeminiConnection,
@@ -3363,7 +3365,7 @@ test('resolveGeminiApiKey supports AQ. and AIza keys in strict priority (Tenant 
   delete process.env.GEMINI_API_KEY;
   const missingKeyRes = await testGeminiConnection(undefined, tenantId);
   assert.equal(missingKeyRes.success, false);
-  assert.equal(missingKeyRes.model, 'gemini-2.5-flash');
+  assert.equal(missingKeyRes.model, 'gemini-3.1-flash-lite');
   assert.equal(missingKeyRes.status, 400);
 });
 
@@ -3426,8 +3428,13 @@ test('resolveGeminiApiKey supports AQ. and AIza keys in strict priority (Tenant 
   delete process.env.GEMINI_API_KEY;
   const missingKeyRes = await testGeminiConnection(undefined, tenantId);
   assert.equal(missingKeyRes.success, false);
-  assert.equal(missingKeyRes.model, 'gemini-2.5-flash');
+  assert.equal(missingKeyRes.model, 'gemini-3.1-flash-lite');
   assert.equal(missingKeyRes.status, 400);
+});
+
+test('Modelos do Gemini: PRIMARY_GEMINI_MODEL é gemini-3.1-flash-lite e FALLBACK_GEMINI_MODEL é gemini-3-flash-preview', () => {
+  assert.equal(PRIMARY_GEMINI_MODEL, 'gemini-3.1-flash-lite');
+  assert.equal(FALLBACK_GEMINI_MODEL, 'gemini-3-flash-preview');
 });
 
 

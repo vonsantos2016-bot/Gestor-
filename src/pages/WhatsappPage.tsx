@@ -498,7 +498,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       const message = err instanceof Error ? err.message : 'Falha ao testar conexão com o Gemini.';
       setAiTestResult({
         success: false,
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.1-flash-lite',
         error: message,
       });
       onNotify('error', message);

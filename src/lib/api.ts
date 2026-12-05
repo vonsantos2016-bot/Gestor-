@@ -811,6 +811,7 @@ export const api = {
       ok: boolean;
       engine?: 'playwright' | 'puppeteer' | 'cdp_ws';
       latencyMs?: number;
+      browserVersion?: string;
       userAgent?: string;
       message: string;
       error?: string;

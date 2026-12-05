@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   AdvancedAiPanelAdapter,
+  BROWSERLESS_AUTH_ERROR_MESSAGE,
+  buildRemoteBrowserVersionCheckUrls,
+  buildRemoteBrowserWsCandidates,
   CLOUDFLARE_403_GUIDANCE,
   checkRamForHeadlessBrowser,
   isAdvancedConnectionJobRunning,
@@ -511,5 +514,69 @@ test('testRemoteBrowserWsConnection bloqueia endpoints inválidos/SSRF e trata a
   const wsPlainRes = await testRemoteBrowserWsConnection('ws://93.184.216.34:3000');
   assert.equal(wsPlainRes.ok, false);
   assert.ok(wsPlainRes.message.toLowerCase().includes('ssrf'));
+});
+
+test('buildRemoteBrowserWsCandidates e buildRemoteBrowserVersionCheckUrls geram rotas Browserless v2 e fallback /chromium', () => {
+  const versionUrls = buildRemoteBrowserVersionCheckUrls(
+    'wss://production-sfo.browserless.io/chromium?token=tok123&stealth=true',
+  );
+  assert.equal(
+    versionUrls[0],
+    'https://production-sfo.browserless.io/json/version?token=tok123&stealth=true',
+  );
+
+  const wsNoChromium = buildRemoteBrowserWsCandidates(
+    'wss://production-sfo.browserless.io?token=tok123&stealth=true',
+  );
+  assert.deepEqual(wsNoChromium, [
+    'wss://production-sfo.browserless.io/?token=tok123&stealth=true',
+    'wss://production-sfo.browserless.io/chromium?token=tok123&stealth=true',
+  ]);
+
+  const wsWithChromium = buildRemoteBrowserWsCandidates(
+    'wss://production-sfo.browserless.io/chromium?token=tok123',
+  );
+  assert.deepEqual(wsWithChromium, [
+    'wss://production-sfo.browserless.io/chromium?token=tok123',
+  ]);
+});
+
+test('testRemoteBrowserWsConnection valida /json/version 200 OK com versão Chrome e retorna mensagem exata para 401/403', async () => {
+  const originalFetch = globalThis.fetch;
+
+  try {
+    let requestedUrl = '';
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requestedUrl = String(input);
+      return new Response(
+        JSON.stringify({
+          Browser: 'Chrome/131.0.6778.85',
+          webSocketDebuggerUrl: 'ws://93.184.216.34/devtools/browser/abc',
+          'User-Agent': 'HeadlessChrome/131.0.6778.85',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const okRes = await testRemoteBrowserWsConnection('wss://93.184.216.34/chromium?token=valid_tok');
+    assert.equal(requestedUrl, 'https://93.184.216.34/json/version?token=valid_tok');
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.engine, 'puppeteer');
+    assert.equal(okRes.browserVersion, 'Chrome/131.0.6778.85');
+    assert.ok(okRes.message.includes('Chrome/131.0.6778.85'));
+    assert.ok(typeof okRes.latencyMs === 'number');
+
+    globalThis.fetch = (async () => new Response('Unauthorized', { status: 401 })) as typeof fetch;
+    const unauthRes = await testRemoteBrowserWsConnection('wss://93.184.216.34?token=bad_tok');
+    assert.equal(unauthRes.ok, false);
+    assert.equal(unauthRes.message, BROWSERLESS_AUTH_ERROR_MESSAGE);
+
+    globalThis.fetch = (async () => new Response('Forbidden', { status: 403 })) as typeof fetch;
+    const forbiddenRes = await testRemoteBrowserWsConnection('wss://93.184.216.34?token=ent_only');
+    assert.equal(forbiddenRes.ok, false);
+    assert.equal(forbiddenRes.message, BROWSERLESS_AUTH_ERROR_MESSAGE);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 

@@ -6417,6 +6417,7 @@ export function createApiRouter(): express.Router {
         ok: true,
         engine: result.engine,
         latencyMs: result.latencyMs,
+        browserVersion: result.browserVersion,
         userAgent: result.userAgent,
         message: result.message,
       });

@@ -78,6 +78,7 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
     ok: boolean;
     engine?: string;
     latencyMs?: number;
+    browserVersion?: string;
     message: string;
   } | null>(null);
 
@@ -202,6 +203,7 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
         ok: true,
         engine: result.engine,
         latencyMs: result.latencyMs,
+        browserVersion: result.browserVersion,
         message: result.message,
       });
       onNotify('success', result.message);
@@ -431,7 +433,7 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
                       value={remoteBrowserWsUrl}
                       onChange={(e) => setRemoteBrowserWsUrl(e.target.value)}
                       disabled={loadingSupport}
-                      placeholder="wss://production-sfo.browserless.io?token=...&stealth=true"
+                      placeholder="wss://production-sfo.browserless.io/chromium?token=...&stealth=true"
                       className="w-full px-3 py-2 pr-10 text-xs font-mono border border-slate-200 rounded-lg bg-white"
                     />
                     <button
@@ -475,7 +477,7 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="font-semibold">
                         {remoteBrowserTestResult.ok
-                          ? `Navegador Remoto Conectado${remoteBrowserTestResult.engine ? ` (${remoteBrowserTestResult.engine})` : ''}`
+                          ? `Navegador Remoto Operacional${remoteBrowserTestResult.browserVersion ? ` · ${remoteBrowserTestResult.browserVersion}` : ''}${typeof remoteBrowserTestResult.latencyMs === 'number' ? ` (${remoteBrowserTestResult.latencyMs}ms)` : ''}`
                           : 'Falha ao conectar no Navegador Remoto'}
                       </div>
                       <div className="text-[11px] break-words opacity-90">

@@ -7,6 +7,7 @@ import os from 'node:os';
 import tls from 'node:tls';
 import { GoogleGenAI, Type } from '@google/genai';
 import * as cheerio from 'cheerio';
+import puppeteerCore from 'puppeteer-core';
 import { CookieJar } from 'tough-cookie';
 import { resolveGeminiApiKey } from './aiSupport.ts';
 import { decryptSecret, encryptSecret } from './crypto.ts';
@@ -126,8 +127,60 @@ export interface RemoteBrowserTestResult {
   ok: boolean;
   engine?: 'playwright' | 'puppeteer' | 'cdp_ws';
   latencyMs?: number;
+  browserVersion?: string;
   userAgent?: string;
   message: string;
+}
+
+export const BROWSERLESS_AUTH_ERROR_MESSAGE =
+  'Token inválido/revogado ou endpoint exclusivo de plano Enterprise (use wss://production-sfo.browserless.io/chromium?token=SEU_TOKEN)';
+
+export function buildRemoteBrowserVersionCheckUrls(normalizedUrl: string): string[] {
+  const parsed = new URL(normalizedUrl);
+  parsed.protocol = 'https:';
+  const search = parsed.search || '';
+  const primary = `${parsed.origin}/json/version${search}`;
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  const urls = [primary];
+
+  if (
+    cleanPath &&
+    cleanPath !== '/' &&
+    !cleanPath.endsWith('/json/version') &&
+    !cleanPath.startsWith('/devtools/')
+  ) {
+    const fallback = `${parsed.origin}${cleanPath}/json/version${search}`;
+    if (!urls.includes(fallback)) {
+      urls.push(fallback);
+    }
+  }
+  return urls;
+}
+
+export function buildRemoteBrowserWsCandidates(normalizedUrl: string): string[] {
+  const parsed = new URL(normalizedUrl);
+  if (parsed.protocol === 'https:') {
+    parsed.protocol = 'wss:';
+  }
+  const primary = parsed.toString();
+  const candidates = [primary];
+  const lowerPath = parsed.pathname.toLowerCase();
+
+  if (
+    !lowerPath.includes('/chromium') &&
+    !lowerPath.includes('/playwright') &&
+    !lowerPath.includes('/devtools/')
+  ) {
+    const fallbackParsed = new URL(primary);
+    const cleanPath = fallbackParsed.pathname.replace(/\/+$/, '');
+    fallbackParsed.pathname = `${cleanPath}/chromium`;
+    const fallback = fallbackParsed.toString();
+    if (!candidates.includes(fallback)) {
+      candidates.push(fallback);
+    }
+  }
+
+  return candidates;
 }
 
 interface HttpProbeResponse {
@@ -1969,6 +2022,7 @@ interface DynamicPageLike {
   route?(pattern: string, handler: (route: any) => Promise<void> | void): Promise<void>;
   setRequestInterception?(enabled: boolean): Promise<void>;
   setUserAgent?(ua: string): Promise<void>;
+  cookies?(...urls: string[]): Promise<StoredCookieEntry[]>;
   close?(): Promise<void>;
 }
 
@@ -1981,6 +2035,8 @@ interface DynamicContextLike {
 interface DynamicBrowserLike {
   newContext?(opts?: Record<string, unknown>): Promise<DynamicContextLike>;
   newPage?(): Promise<DynamicPageLike>;
+  cookies?(): Promise<StoredCookieEntry[]>;
+  disconnect?(): Promise<void> | void;
   close(): Promise<void>;
 }
 
@@ -2282,6 +2338,42 @@ async function connectViaNativeCdpWebSocket(rawWsOrHttpUrl: string): Promise<Dyn
   };
 }
 
+async function connectWithPuppeteerRemoteCandidates(
+  wsCandidates: string[],
+): Promise<DynamicBrowserLike> {
+  let lastError: unknown = null;
+
+  for (const candidateUrl of wsCandidates) {
+    const check = await validateRemoteBrowserWsUrl(candidateUrl);
+    if (!check.valid || !check.normalizedUrl) {
+      lastError = new Error(check.error || 'Endpoint WebSocket bloqueado pela proteção SSRF.');
+      continue;
+    }
+    try {
+      const browser = await withStageTimeout(
+        puppeteerCore.connect({
+          browserWSEndpoint: check.normalizedUrl,
+          defaultViewport: { width: 1280, height: 720 },
+          protocolTimeout: STAGE_2_TIMEOUT_MS,
+        }),
+        12_000,
+        'Timeout ao conectar no navegador remoto via puppeteer-core.',
+      );
+      return browser as unknown as DynamicBrowserLike;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  const errMsg = lastError instanceof Error ? lastError.message : String(lastError || '');
+  if (/\b(401|403)\b|unauthorized|forbidden/i.test(errMsg)) {
+    throw new Error(BROWSERLESS_AUTH_ERROR_MESSAGE);
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Falha ao conectar no navegador remoto via puppeteer-core.');
+}
+
 async function loadOptionalBrowserRuntime(remoteWsUrl?: string): Promise<{
   engine: 'playwright' | 'puppeteer' | 'cdp_ws';
   isRemote: boolean;
@@ -2294,51 +2386,12 @@ async function loadOptionalBrowserRuntime(remoteWsUrl?: string): Promise<{
     if (!wsCheck.valid || !wsCheck.normalizedUrl) {
       throw new Error(wsCheck.error || 'Endpoint WebSocket do navegador remoto bloqueado pela proteção SSRF.');
     }
-    const normalizedWsUrl = wsCheck.normalizedUrl;
-
-    for (const pwModName of ['playwright', 'playwright-core']) {
-      try {
-        const pw = require(pwModName) as {
-          chromium?: { connectOverCDP?: (url: string, opts?: Record<string, unknown>) => Promise<DynamicBrowserLike> };
-        };
-        if (pw?.chromium?.connectOverCDP) {
-          return {
-            engine: 'playwright',
-            isRemote: true,
-            launch: () =>
-              pw.chromium!.connectOverCDP!(normalizedWsUrl, {
-                timeout: BROWSER_NAV_TIMEOUT_MS,
-              }),
-          };
-        }
-      } catch {
-        // try next
-      }
-    }
-
-    for (const ppModName of ['puppeteer', 'puppeteer-core']) {
-      try {
-        const pp = require(ppModName) as {
-          connect?: (opts: Record<string, unknown>) => Promise<DynamicBrowserLike>;
-          default?: { connect?: (opts: Record<string, unknown>) => Promise<DynamicBrowserLike> };
-        };
-        const connector = pp?.connect || pp?.default?.connect;
-        if (connector) {
-          return {
-            engine: 'puppeteer',
-            isRemote: true,
-            launch: () => connector({ browserWSEndpoint: normalizedWsUrl }),
-          };
-        }
-      } catch {
-        // try next
-      }
-    }
+    const wsCandidates = buildRemoteBrowserWsCandidates(wsCheck.normalizedUrl);
 
     return {
-      engine: 'cdp_ws',
+      engine: 'puppeteer',
       isRemote: true,
-      launch: () => connectViaNativeCdpWebSocket(normalizedWsUrl),
+      launch: () => connectWithPuppeteerRemoteCandidates(wsCandidates),
     };
   }
 
@@ -2758,68 +2811,122 @@ export async function testRemoteBrowserWsConnection(
     };
   }
 
+  const versionUrls = buildRemoteBrowserVersionCheckUrls(ssrf.normalizedUrl);
   const startedAt = Date.now();
-  return runWithBrowserMutex(async () => {
-    const refs: {
-      browser: DynamicBrowserLike | null;
-      context: DynamicContextLike | null;
-      page: DynamicPageLike | null;
-    } = { browser: null, context: null, page: null };
 
-    try {
-      const runtime = await loadOptionalBrowserRuntime(ssrf.normalizedUrl!);
-      if (!runtime) {
+  try {
+    let lastStatus = 0;
+    let lastDetail = '';
+
+    for (let idx = 0; idx < versionUrls.length; idx += 1) {
+      const checkUrl = versionUrls[idx];
+      const checkSsrf = await validatePublicHttpsUrl(checkUrl);
+      if (!checkSsrf.valid || !checkSsrf.normalizedUrl) {
         return {
           ok: false,
-          message: 'Runtime de navegador remoto indisponível neste ambiente.',
+          latencyMs: Date.now() - startedAt,
+          message: checkSsrf.error || 'Endpoint WebSocket bloqueado pela proteção SSRF.',
         };
       }
 
-      return await withStageTimeout(
-        (async () => {
-          refs.browser = await runtime.launch();
-          if (refs.browser.newContext) {
-            refs.context = await refs.browser.newContext({
-              userAgent: CHROME_STEALTH_UA,
-              viewport: { width: 1280, height: 720 },
-            });
-            refs.page = await refs.context.newPage();
-          } else if (refs.browser.newPage) {
-            refs.page = await refs.browser.newPage();
-          }
+      const res = await fetch(checkSsrf.normalizedUrl, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
 
-          if (!refs.page) {
-            throw new Error('Navegador remoto conectou, mas não abriu aba de teste.');
-          }
+      const latencyMs = Date.now() - startedAt;
+      lastStatus = res.status;
 
-          const ua = await refs.page.evaluate(() => navigator.userAgent).catch(() => '');
-          const latencyMs = Date.now() - startedAt;
-          return {
-            ok: true,
-            engine: runtime.engine,
-            latencyMs,
-            userAgent: ua || undefined,
-            message: `Navegador Remoto WebSocket operacional (${runtime.engine}) em ${latencyMs}ms.`,
-          };
-        })(),
-        STAGE_TIMEOUT_MS,
-        'Timeout ao testar conexão WebSocket com o navegador remoto (15s).',
-      );
-    } catch (err) {
+      if (res.status === 401 || res.status === 403) {
+        return {
+          ok: false,
+          latencyMs,
+          message: BROWSERLESS_AUTH_ERROR_MESSAGE,
+        };
+      }
+
+      if (res.status === 404 && idx < versionUrls.length - 1) {
+        continue;
+      }
+
+      if (!res.ok) {
+        const rawErr = (await res.text().catch(() => '')).replace(/\s+/g, ' ').trim();
+        lastDetail = rawErr.slice(0, 200);
+        return {
+          ok: false,
+          latencyMs,
+          message: lastDetail
+            ? `Endpoint remoto respondeu HTTP ${res.status}: ${lastDetail}`
+            : `Endpoint remoto respondeu HTTP ${res.status}.`,
+        };
+      }
+
+      const payload = (await res.json().catch(() => null)) as {
+        Browser?: unknown;
+        webSocketDebuggerUrl?: unknown;
+        'User-Agent'?: unknown;
+      } | null;
+
+      const browserVersion =
+        typeof payload?.Browser === 'string' && payload.Browser.trim()
+          ? payload.Browser.trim()
+          : undefined;
+      const wsDebuggerUrl =
+        typeof payload?.webSocketDebuggerUrl === 'string' && payload.webSocketDebuggerUrl.trim()
+          ? payload.webSocketDebuggerUrl.trim()
+          : undefined;
+
+      if (!browserVersion && !wsDebuggerUrl) {
+        return {
+          ok: false,
+          latencyMs,
+          message:
+            'Endpoint remoto respondeu HTTP 200, porém sem metadados válidos (Browser / webSocketDebuggerUrl).',
+        };
+      }
+
+      const userAgent =
+        typeof payload?.['User-Agent'] === 'string' && payload['User-Agent'].trim()
+          ? payload['User-Agent'].trim()
+          : undefined;
+
       return {
-        ok: false,
-        latencyMs: Date.now() - startedAt,
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Falha ao conectar no Navegador Remoto WebSocket.',
+        ok: true,
+        engine: 'puppeteer',
+        latencyMs,
+        browserVersion,
+        userAgent,
+        message: browserVersion
+          ? `Navegador Remoto Operacional · ${browserVersion} (${latencyMs}ms)`
+          : `Navegador Remoto Operacional (${latencyMs}ms)`,
       };
-    } finally {
-      if (refs.page?.close) await refs.page.close().catch(() => undefined);
-      if (refs.context?.close) await refs.context.close().catch(() => undefined);
-      if (refs.browser?.close) await refs.browser.close().catch(() => undefined);
     }
-  });
+
+    return {
+      ok: false,
+      latencyMs: Date.now() - startedAt,
+      message: `Endpoint remoto retornou HTTP ${lastStatus || 404}.`,
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - startedAt;
+    const isTimeout =
+      err instanceof Error &&
+      (err.name === 'TimeoutError' ||
+        err.name === 'AbortError' ||
+        err.message.toLowerCase().includes('timeout'));
+    return {
+      ok: false,
+      latencyMs,
+      message: isTimeout
+        ? 'Timeout (10s) ao consultar /json/version no navegador remoto.'
+        : err instanceof Error
+          ? err.message
+          : 'Falha ao consultar o Navegador Remoto WebSocket.',
+    };
+  }
 }
 
 function extractTokenFromStorageMap(
@@ -3222,19 +3329,23 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
 
       const rawCookies: StoredCookieEntry[] = context
         ? await context.cookies()
-        : await page.evaluate(() =>
-            document.cookie
-              .split(';')
-              .map((c) => c.trim())
-              .filter(Boolean)
-              .map((pair) => {
-                const idx = pair.indexOf('=');
-                return {
-                  name: idx > 0 ? pair.slice(0, idx) : pair,
-                  value: idx > 0 ? pair.slice(idx + 1) : '',
-                };
-              }),
-          );
+        : page.cookies
+          ? await page.cookies()
+          : browser.cookies
+            ? await browser.cookies()
+            : await page.evaluate(() =>
+                document.cookie
+                  .split(';')
+                  .map((c) => c.trim())
+                  .filter(Boolean)
+                  .map((pair) => {
+                    const idx = pair.indexOf('=');
+                    return {
+                      name: idx > 0 ? pair.slice(0, idx) : pair,
+                      value: idx > 0 ? pair.slice(idx + 1) : '',
+                    };
+                  }),
+              );
 
       const cookieHeader = rawCookies.map((c) => `${c.name}=${c.value}`).join('; ');
       const stillOnPasswordPage = await page.evaluate(
@@ -3375,7 +3486,12 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
     } finally {
       if (page?.close) await page.close().catch(() => undefined);
       if (context?.close) await context.close().catch(() => undefined);
-      if (browser?.close) await browser.close().catch(() => undefined);
+      if (browser?.close) {
+        await browser.close().catch(() => {
+          if (browser?.disconnect) return browser.disconnect();
+          return undefined;
+        });
+      }
     }
   });
 }

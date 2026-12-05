@@ -813,9 +813,22 @@ export function ServersPage({ onNotify }: ServersPageProps) {
                     )}
                     {(conn.status === 'OFFLINE' || conn.status === 'ERROR' || srv.status === 'ERROR') &&
                       errorReason && (
-                        <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5">
-                          {errorReason}
-                        </p>
+                        <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-2 space-y-1.5">
+                          <p>{errorReason}</p>
+                          {srv.connectionMode === 'ADVANCED_AI' &&
+                            /cloudflare|403/i.test(errorReason) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingServer(srv);
+                                  setModalOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 hover:underline"
+                              >
+                                Configurar Proxy / WebSocket Browser ou Cookie &rarr;
+                              </button>
+                            )}
+                        </div>
                       )}
                   </div>
 

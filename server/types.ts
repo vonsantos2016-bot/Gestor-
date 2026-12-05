@@ -13,6 +13,7 @@ export type ServerConnectionStage =
   | 'STAGE_1_5_FETCH_AI'
   | 'STAGE_2_BROWSER_AI'
   | 'STAGE_3_CACHED'
+  | 'MANUAL_SESSION'
   | 'RAM_GUARD'
   | 'SANDBOX'
   | 'FAILED';
@@ -47,6 +48,7 @@ export interface Tenant {
   aiSupportMaxNumbers?: number;
   aiSupportNumbers?: string[];
   geminiApiKeyEnc?: string;
+  remoteBrowserWsEnc?: string;
   expiresAt: string;
   createdAt: string;
 }
@@ -66,6 +68,8 @@ export interface ServerCredentialsEncrypted {
   passwordEnc: string;
   apiKeyEnc: string;
   proxyEnc: string;
+  remoteBrowserWsEnc?: string;
+  manualSessionCookieEnc?: string;
 }
 
 export interface ServerCustomActions {

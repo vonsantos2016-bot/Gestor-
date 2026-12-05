@@ -31,14 +31,19 @@ import {
   ensureFreshGatewayAccessToken,
   resolveRequestOrigin,
 } from './gatewayOAuth.ts';
-import { probeServerUrl, validatePublicHttpsUrl } from './ssrf.ts';
+import {
+  probeServerUrl,
+  validateProxyUrl,
+  validatePublicHttpsUrl,
+  validateRemoteBrowserWsUrl,
+} from './ssrf.ts';
 import {
   clearStealthRpaCache,
   getExternalPanelAdapter,
   getPanelAdapter,
   resolveServerIntegrationMode,
 } from './adapters/PanelAdapter.ts';
-import { startAdvancedConnectionJob } from './advancedPanelEngine.ts';
+import { parseManualSessionInput, startAdvancedConnectionJob } from './advancedPanelEngine.ts';
 import {
   reconcilePaidPixAndRenew,
   runBillingCollectionSequence,
@@ -213,6 +218,112 @@ function sanitizeRpaConfig(raw: unknown): ServerRpaConfig | undefined {
   return Object.values(cleaned).some(Boolean) ? cleaned : undefined;
 }
 
+async function resolveAntiBlockCredentialInputs(
+  creds: Record<string, unknown>,
+  existing?: {
+    proxyEnc?: string;
+    remoteBrowserWsEnc?: string;
+    manualSessionCookieEnc?: string;
+  },
+): Promise<{
+  ok: true;
+  proxyEnc: string;
+  remoteBrowserWsEnc?: string;
+  manualSessionCookieEnc?: string;
+  sessionInvalidated: boolean;
+} | {
+  ok: false;
+  error: string;
+}> {
+  let proxyEnc = existing?.proxyEnc || '';
+  let remoteBrowserWsEnc = existing?.remoteBrowserWsEnc;
+  let manualSessionCookieEnc = existing?.manualSessionCookieEnc;
+  let sessionInvalidated = false;
+
+  if (creds.antiBlockEndpoint !== undefined && creds.antiBlockEndpoint !== '••••••••') {
+    const raw = String(creds.antiBlockEndpoint).trim();
+    if (!raw) {
+      if (proxyEnc || remoteBrowserWsEnc) sessionInvalidated = true;
+      proxyEnc = '';
+      remoteBrowserWsEnc = undefined;
+    } else if (/^wss?:\/\//i.test(raw)) {
+      const wsCheck = await validateRemoteBrowserWsUrl(raw);
+      if (!wsCheck.valid || !wsCheck.normalizedUrl) {
+        return { ok: false, error: wsCheck.error || 'WebSocket Browser inválido.' };
+      }
+      remoteBrowserWsEnc = encryptSecret(wsCheck.normalizedUrl);
+      proxyEnc = '';
+      sessionInvalidated = true;
+    } else {
+      const proxyCheck = await validateProxyUrl(raw);
+      if (!proxyCheck.valid || !proxyCheck.normalizedUrl) {
+        return { ok: false, error: proxyCheck.error || 'Proxy HTTP/SOCKS inválido.' };
+      }
+      proxyEnc = encryptSecret(proxyCheck.normalizedUrl);
+      remoteBrowserWsEnc = undefined;
+      sessionInvalidated = true;
+    }
+  } else {
+    const explicitProxy = creds.proxyUrl !== undefined ? creds.proxyUrl : creds.proxy;
+    if (explicitProxy !== undefined && explicitProxy !== '••••••••') {
+      const rawProxy = String(explicitProxy).trim();
+      if (!rawProxy) {
+        if (proxyEnc) sessionInvalidated = true;
+        proxyEnc = '';
+      } else {
+        const proxyCheck = await validateProxyUrl(rawProxy);
+        if (!proxyCheck.valid || !proxyCheck.normalizedUrl) {
+          return { ok: false, error: proxyCheck.error || 'Proxy HTTP/SOCKS inválido.' };
+        }
+        proxyEnc = encryptSecret(proxyCheck.normalizedUrl);
+        sessionInvalidated = true;
+      }
+    }
+
+    if (creds.remoteBrowserWsUrl !== undefined && creds.remoteBrowserWsUrl !== '••••••••') {
+      const rawWs = String(creds.remoteBrowserWsUrl).trim();
+      if (!rawWs) {
+        if (remoteBrowserWsEnc) sessionInvalidated = true;
+        remoteBrowserWsEnc = undefined;
+      } else {
+        const wsCheck = await validateRemoteBrowserWsUrl(rawWs);
+        if (!wsCheck.valid || !wsCheck.normalizedUrl) {
+          return { ok: false, error: wsCheck.error || 'WebSocket Browser inválido.' };
+        }
+        remoteBrowserWsEnc = encryptSecret(wsCheck.normalizedUrl);
+        sessionInvalidated = true;
+      }
+    }
+  }
+
+  if (creds.manualSessionCookie !== undefined && creds.manualSessionCookie !== '••••••••') {
+    const rawCookie = String(creds.manualSessionCookie).trim();
+    if (!rawCookie) {
+      if (manualSessionCookieEnc) sessionInvalidated = true;
+      manualSessionCookieEnc = undefined;
+    } else {
+      const parsed = parseManualSessionInput(rawCookie);
+      if (parsed.cookies.length === 0 && !parsed.bearerToken) {
+        return {
+          ok: false,
+          error:
+            'Cookie de Sessão / cURL inválido. Cole o cabeçalho Cookie (chave=valor) ou um comando cURL autenticado.',
+        };
+      }
+      manualSessionCookieEnc = encryptSecret(rawCookie);
+      sessionInvalidated = true;
+    }
+  }
+
+  return {
+    ok: true,
+    proxyEnc,
+    remoteBrowserWsEnc,
+    manualSessionCookieEnc,
+    sessionInvalidated,
+  };
+}
+
 function sanitizeServer(server: ServerRecord) {
   return {
     id: server.id,
@@ -244,6 +355,9 @@ function sanitizeServer(server: ServerRecord) {
       hasApiKey: Boolean(server.credentials.apiKeyEnc),
       proxyMasked: maskSecret(server.credentials.proxyEnc),
       hasProxy: Boolean(server.credentials.proxyEnc),
+      remoteBrowserWsMasked: maskSecret(server.credentials.remoteBrowserWsEnc || ''),
+      hasRemoteBrowserWs: Boolean(server.credentials.remoteBrowserWsEnc),
+      hasManualSessionCookie: Boolean(server.credentials.manualSessionCookieEnc),
     },
     createdAt: server.createdAt,
     updatedAt: server.updatedAt,
@@ -1943,6 +2057,14 @@ export function createApiRouter(): express.Router {
             ? 'REST_API'
             : 'WEB_SESSION';
 
+    const resolvedAntiBlock = await resolveAntiBlockCredentialInputs(
+      typeof creds === 'object' && creds ? (creds as Record<string, unknown>) : {},
+    );
+    if (resolvedAntiBlock.ok === false) {
+      res.status(400).json({ error: resolvedAntiBlock.error });
+      return;
+    }
+
     const isAsyncAdvancedCreate = connectionMode === 'ADVANCED_AI' && !sandbox;
     const server: ServerRecord = {
       id: newId('srv'),
@@ -1964,7 +2086,9 @@ export function createApiRouter(): express.Router {
         usernameEnc: encryptSecret(String(creds.username || '').trim()),
         passwordEnc: encryptSecret(String(creds.password || '').trim()),
         apiKeyEnc: encryptSecret(String(creds.apiKey || '').trim().replace(/^bearer\s+/i, '').trim()),
-        proxyEnc: encryptSecret(String(creds.proxy || '').trim()),
+        proxyEnc: resolvedAntiBlock.proxyEnc,
+        remoteBrowserWsEnc: resolvedAntiBlock.remoteBrowserWsEnc,
+        manualSessionCookieEnc: resolvedAntiBlock.manualSessionCookieEnc,
       },
       customActions: req.body?.customActions || undefined,
       fieldMapping,
@@ -2089,8 +2213,25 @@ export function createApiRouter(): express.Router {
           String(creds.apiKey).trim().replace(/^bearer\s+/i, '').trim(),
         );
       }
-      if (creds.proxy !== undefined && creds.proxy !== '••••••••') {
-        server.credentials.proxyEnc = encryptSecret(String(creds.proxy).trim());
+
+      const resolvedAntiBlock = await resolveAntiBlockCredentialInputs(
+        typeof creds === 'object' ? (creds as Record<string, unknown>) : {},
+        {
+          proxyEnc: server.credentials.proxyEnc,
+          remoteBrowserWsEnc: server.credentials.remoteBrowserWsEnc,
+          manualSessionCookieEnc: server.credentials.manualSessionCookieEnc,
+        },
+      );
+      if (resolvedAntiBlock.ok === false) {
+        res.status(400).json({ error: resolvedAntiBlock.error });
+        return;
+      }
+      server.credentials.proxyEnc = resolvedAntiBlock.proxyEnc;
+      server.credentials.remoteBrowserWsEnc = resolvedAntiBlock.remoteBrowserWsEnc;
+      server.credentials.manualSessionCookieEnc = resolvedAntiBlock.manualSessionCookieEnc;
+      if (resolvedAntiBlock.sessionInvalidated) {
+        server.advancedSessionEnc = undefined;
+        server.learnedRecipeEnc = undefined;
       }
     }
 
@@ -5562,9 +5703,11 @@ export function createApiRouter(): express.Router {
       res.status(404).json({ error: 'Empresa não encontrada.' });
       return;
     }
+    const { remoteBrowserWsEnc: _ignoredWs, ...safeTenant } = tenant;
     res.json({
       tenant: {
-        ...tenant,
+        ...safeTenant,
+        hasRemoteBrowserWs: Boolean(tenant.remoteBrowserWsEnc),
         aiSupportEnabled: Boolean(tenant.aiSupportEnabled),
         aiSupportMaxNumbers: Math.max(1, tenant.aiSupportMaxNumbers ?? 1),
         aiSupportNumbers: Array.isArray(tenant.aiSupportNumbers) ? tenant.aiSupportNumbers : [],
@@ -5572,7 +5715,7 @@ export function createApiRouter(): express.Router {
     });
   });
 
-  router.put('/company', (req: AuthenticatedRequest, res) => {
+  router.put('/company', async (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const tenant = db.tenants.find((t) => t.id === req.auth!.tenantId);
     if (!tenant) {
@@ -5588,10 +5731,25 @@ export function createApiRouter(): express.Router {
         tenant.autoBlockAfterDays = days;
       }
     }
+    if (req.body?.remoteBrowserWsUrl !== undefined && req.body.remoteBrowserWsUrl !== '••••••••') {
+      const rawWs = String(req.body.remoteBrowserWsUrl).trim();
+      if (!rawWs) {
+        tenant.remoteBrowserWsEnc = undefined;
+      } else {
+        const wsCheck = await validateRemoteBrowserWsUrl(rawWs);
+        if (!wsCheck.valid || !wsCheck.normalizedUrl) {
+          res.status(400).json({ error: wsCheck.error || 'WebSocket Browser inválido.' });
+          return;
+        }
+        tenant.remoteBrowserWsEnc = encryptSecret(wsCheck.normalizedUrl);
+      }
+    }
     persistStore();
+    const { remoteBrowserWsEnc: _ignoredWs, ...safeTenant } = tenant;
     res.json({
       tenant: {
-        ...tenant,
+        ...safeTenant,
+        hasRemoteBrowserWs: Boolean(tenant.remoteBrowserWsEnc),
         aiSupportEnabled: Boolean(tenant.aiSupportEnabled),
         aiSupportMaxNumbers: Math.max(1, tenant.aiSupportMaxNumbers ?? 1),
         aiSupportNumbers: Array.isArray(tenant.aiSupportNumbers) ? tenant.aiSupportNumbers : [],

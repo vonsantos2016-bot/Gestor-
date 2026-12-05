@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   AdvancedAiPanelAdapter,
+  CLOUDFLARE_403_GUIDANCE,
   checkRamForHeadlessBrowser,
   isAdvancedConnectionJobRunning,
+  parseManualSessionInput,
   runAdvancedCascadeConnection,
   startAdvancedConnectionJob,
 } from './advancedPanelEngine.ts';
 import { getPanelAdapter } from './adapters/PanelAdapter.ts';
 import { decryptSecret, encryptSecret } from './crypto.ts';
+import { validateProxyUrl, validateRemoteBrowserWsUrl } from './ssrf.ts';
 import { getDb, persistStore } from './store.ts';
 import type { ServerRecord } from './types.ts';
 
@@ -132,7 +135,7 @@ test('Estágio 1 (HTTP Stealth) autentica, criptografa sessão/receita em AES-25
   }
 });
 
-test('Estágio 1 bloqueado por Cloudflare/403 escala para Estágio 2 e fallback Estágio 1.5 sem quebrar', async () => {
+test('Estágio 1 bloqueado por Cloudflare/403 exibe orientação acionável anti-Cloudflare sem quebrar', async () => {
   const server = makeAdvancedServer();
   const originalFetch = globalThis.fetch;
 
@@ -146,9 +149,10 @@ test('Estágio 1 bloqueado por Cloudflare/403 escala para Estágio 2 e fallback 
   try {
     const res = await runAdvancedCascadeConnection(server);
     assert.equal(res.ok, false);
-    assert.ok(res.stage === 'RAM_GUARD' || res.stage === 'FAILED');
+    assert.equal(res.stage, 'FAILED');
+    assert.equal(res.httpStatus, 403);
     assert.ok(res.ramStatus);
-    assert.ok(res.message.length > 0);
+    assert.ok(res.message.includes(CLOUDFLARE_403_GUIDANCE));
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -205,6 +209,95 @@ test('Estágio 1.5 (Fetch Avançado + CSRF) autentica quando Estágio 1/2 não c
     assert.equal(res.stage, 'STAGE_1_5_FETCH_AI');
     assert.ok(res.stageLabel.includes('Estágio 1.5'));
     assert.equal(res.recordsFound, 1);
+    assert.ok(server.advancedSessionEnc);
+    assert.ok(server.learnedRecipeEnc);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('validateProxyUrl e validateRemoteBrowserWsUrl aplicam proteção SSRF em proxies e WebSockets remotos', async () => {
+  const localProxy = await validateProxyUrl('http://127.0.0.1:8080');
+  assert.equal(localProxy.valid, false);
+
+  const badPortProxy = await validateProxyUrl('http://93.184.216.34:22');
+  assert.equal(badPortProxy.valid, false);
+
+  const okProxy = await validateProxyUrl('socks5://user:pass@93.184.216.34:1080');
+  assert.equal(okProxy.valid, true);
+
+  const insecureWs = await validateRemoteBrowserWsUrl('ws://93.184.216.34:3000');
+  assert.equal(insecureWs.valid, false);
+
+  const localWs = await validateRemoteBrowserWsUrl('wss://127.0.0.1:3000?token=abc');
+  assert.equal(localWs.valid, false);
+
+  const okWs = await validateRemoteBrowserWsUrl('wss://93.184.216.34?token=browserless_secret');
+  assert.equal(okWs.valid, true);
+});
+
+test('parseManualSessionInput extrai cookies, Bearer token, User-Agent e CSRF de comando cURL', () => {
+  const curlCmd = `curl 'https://painel.exemplo.com/api/clients' \\
+    -H 'accept: application/json' \\
+    -H 'authorization: Bearer tok_manual_999' \\
+    -H 'user-agent: Mozilla/5.0 CustomBrowser/1.0' \\
+    -H 'x-csrf-token: csrf_abc' \\
+    -b 'cf_clearance=cf_val_123; session_id=sess_456'`;
+
+  const parsed = parseManualSessionInput(curlCmd);
+  assert.equal(parsed.cookies.length, 2);
+  assert.ok(parsed.cookieHeader.includes('cf_clearance=cf_val_123'));
+  assert.equal(parsed.bearerToken, 'tok_manual_999');
+  assert.equal(parsed.userAgent, 'Mozilla/5.0 CustomBrowser/1.0');
+  assert.equal(parsed.extraHeaders?.['x-csrf-token'], 'csrf_abc');
+
+  const rawCookie = parseManualSessionInput('Cookie: cf_clearance=abc; PHPSESSID=xyz');
+  assert.equal(rawCookie.cookies.length, 2);
+  assert.equal(rawCookie.cookieHeader, 'cf_clearance=abc; PHPSESSID=xyz');
+});
+
+test('Sessão Manual (Cookie / cURL) conecta via MANUAL_SESSION preservando User-Agent e cookies criptografados', async () => {
+  const curlInput = `curl 'https://93.184.216.34/api/clients' -H 'user-agent: CustomUA/2.0' -b 'cf_clearance=ok_cf; painel_sess=ok_99'`;
+  const server = makeAdvancedServer({
+    id: 'srv_manual_cookie_test',
+    credentials: {
+      usernameEnc: encryptSecret('revenda_teste'),
+      passwordEnc: encryptSecret('senha_super_segura'),
+      apiKeyEnc: '',
+      proxyEnc: '',
+      manualSessionCookieEnc: encryptSecret(curlInput),
+    },
+  });
+
+  const originalFetch = globalThis.fetch;
+  let seenUserAgent = '';
+  let seenCookie = '';
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const hdrs = (init?.headers || {}) as Record<string, string>;
+    if (url.includes('/api/clients')) {
+      seenUserAgent = hdrs['User-Agent'] || hdrs['user-agent'] || '';
+      seenCookie = hdrs.Cookie || hdrs.cookie || '';
+      return new Response(
+        JSON.stringify({
+          data: [{ id: 1, username: 'cli_manual', name: 'Carlos Manual' }],
+          credits: 410,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response('forbidden', { status: 403 });
+  }) as typeof fetch;
+
+  try {
+    const res = await runAdvancedCascadeConnection(server);
+    assert.equal(res.ok, true);
+    assert.equal(res.stage, 'MANUAL_SESSION');
+    assert.equal(res.recordsFound, 1);
+    assert.equal(res.creditsRemaining, 410);
+    assert.equal(seenUserAgent, 'CustomUA/2.0');
+    assert.ok(seenCookie.includes('cf_clearance=ok_cf'));
     assert.ok(server.advancedSessionEnc);
     assert.ok(server.learnedRecipeEnc);
   } finally {

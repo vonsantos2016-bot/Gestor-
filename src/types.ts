@@ -8,6 +8,7 @@ export type ServerConnectionStage =
   | 'STAGE_1_5_FETCH_AI'
   | 'STAGE_2_BROWSER_AI'
   | 'STAGE_3_CACHED'
+  | 'MANUAL_SESSION'
   | 'RAM_GUARD'
   | 'SANDBOX'
   | 'FAILED';
@@ -139,6 +140,9 @@ export interface ServerItem {
     hasApiKey: boolean;
     proxyMasked: string;
     hasProxy: boolean;
+    remoteBrowserWsMasked?: string;
+    hasRemoteBrowserWs?: boolean;
+    hasManualSessionCookie?: boolean;
   };
   createdAt: string;
   updatedAt: string;

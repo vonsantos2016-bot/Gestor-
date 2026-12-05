@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
+import http from 'node:http';
+import https from 'node:https';
 import { createRequire } from 'node:module';
+import net from 'node:net';
 import os from 'node:os';
+import tls from 'node:tls';
 import { GoogleGenAI, Type } from '@google/genai';
 import * as cheerio from 'cheerio';
 import { CookieJar } from 'tough-cookie';
@@ -12,7 +16,7 @@ import {
   normalizeTokenValue,
   resolveCandidateEndpoint,
 } from './panelAuthHelpers.ts';
-import { validatePublicHttpsUrl } from './ssrf.ts';
+import { validateProxyUrl, validatePublicHttpsUrl, validateRemoteBrowserWsUrl } from './ssrf.ts';
 import { addIntegrationLog, getDb, persistStore } from './store.ts';
 import type { ServerConnectionStage, ServerRecord } from './types.ts';
 import {
@@ -46,6 +50,8 @@ const BROWSER_NAV_TIMEOUT_MS = 15_000;
 
 const CHROME_STEALTH_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+export const CLOUDFLARE_403_GUIDANCE =
+  'Bloqueio Cloudflare (403) detectado. Configure um WebSocket Browser/Proxy nas opções anti-Cloudflare ou cole o Cookie/cURL da sua sessão.';
 
 export interface RamGuardStatus {
   allowed: boolean;
@@ -84,7 +90,7 @@ export interface LoginFormSelectors {
 }
 
 export interface LearnedRecipeData {
-  stageSource: 'STAGE_1_HTTP' | 'STAGE_1_5_FETCH_AI' | 'STAGE_2_BROWSER_AI';
+  stageSource: 'STAGE_1_HTTP' | 'STAGE_1_5_FETCH_AI' | 'STAGE_2_BROWSER_AI' | 'MANUAL_SESSION';
   authMethod: 'JWT_BEARER' | 'COOKIE_SESSION' | 'MANAGER_API' | 'HTML_FORM';
   loginUrl?: string;
   loginMethod?: 'POST' | 'GET';
@@ -378,6 +384,385 @@ async function serializeJarForUrl(jar: CookieJar, url: string): Promise<{
   return { cookieHeader, cookies };
 }
 
+function resolveServerProxyUrl(server: ServerRecord): string | undefined {
+  const raw = decryptSecret(server.credentials.proxyEnc).trim();
+  return raw || undefined;
+}
+
+function resolveRemoteBrowserWsEndpoint(server: ServerRecord): string | undefined {
+  const perServer = decryptSecret(server.credentials.remoteBrowserWsEnc || '').trim();
+  if (perServer) return perServer;
+  const tenant = getDb().tenants.find((t) => t.id === server.tenantId);
+  const perTenant = tenant?.remoteBrowserWsEnc ? decryptSecret(tenant.remoteBrowserWsEnc).trim() : '';
+  if (perTenant) return perTenant;
+  const envWs = (process.env.BROWSER_WS_ENDPOINT || '').trim();
+  return envWs || undefined;
+}
+
+export interface ParsedManualSessionInput {
+  cookies: StoredCookieEntry[];
+  cookieHeader: string;
+  bearerToken?: string;
+  userAgent?: string;
+  extraHeaders?: Record<string, string>;
+}
+
+function parseRawCookieHeaderPairs(cookieStr: string): StoredCookieEntry[] {
+  const cleaned = cookieStr.trim().replace(/^cookie:\s*/i, '').replace(/^['"]|['"]$/g, '');
+  const IGNORED_ATTRS = new Set(['path', 'domain', 'expires', 'max-age', 'samesite', 'secure', 'httponly']);
+  const entries: StoredCookieEntry[] = [];
+  for (const part of cleaned.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const name = trimmed.slice(0, eqIdx).trim();
+    const value = trimmed.slice(eqIdx + 1).trim();
+    if (!name || IGNORED_ATTRS.has(name.toLowerCase())) continue;
+    entries.push({ name, value, path: '/' });
+  }
+  return entries;
+}
+
+export function parseManualSessionInput(rawInput: string): ParsedManualSessionInput {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return { cookies: [], cookieHeader: '' };
+  }
+
+  let cookieRaw = '';
+  let bearerToken: string | undefined;
+  let userAgent: string | undefined;
+  const extraHeaders: Record<string, string> = {};
+
+  if (/^\s*curl\b/i.test(trimmed) || /\s-(?:H|b|--header|--cookie)\s+['"]/i.test(trimmed)) {
+    const normalizedCurl = trimmed.replace(/\\\r?\n/g, ' ');
+    const cookieMatches = [
+      ...normalizedCurl.matchAll(/(?:^|\s)(?:-b|--cookie)\s+(['"])([\s\S]*?)\1/gi),
+    ];
+    for (const m of cookieMatches) {
+      if (m[2]) cookieRaw = cookieRaw ? `${cookieRaw}; ${m[2]}` : m[2];
+    }
+
+    const headerMatches = [
+      ...normalizedCurl.matchAll(/(?:^|\s)(?:-H|--header)\s+(['"])([\s\S]*?)\1/gi),
+    ];
+    for (const m of headerMatches) {
+      const hdrLine = m[2] || '';
+      const colonIdx = hdrLine.indexOf(':');
+      if (colonIdx <= 0) continue;
+      const key = hdrLine.slice(0, colonIdx).trim();
+      const val = hdrLine.slice(colonIdx + 1).trim();
+      const lowerKey = key.toLowerCase();
+      if (lowerKey === 'cookie') {
+        cookieRaw = cookieRaw ? `${cookieRaw}; ${val}` : val;
+      } else if (lowerKey === 'authorization') {
+        const tok = normalizeTokenValue(val);
+        if (tok) bearerToken = tok;
+      } else if (lowerKey === 'user-agent') {
+        userAgent = val;
+      } else if (lowerKey === 'x-csrf-token' || lowerKey === 'x-xsrf-token') {
+        extraHeaders[key] = val;
+      }
+    }
+
+    const uaFlag = normalizedCurl.match(/(?:^|\s)(?:-A|--user-agent)\s+(['"])([\s\S]*?)\1/i);
+    if (uaFlag?.[2] && !userAgent) {
+      userAgent = uaFlag[2].trim();
+    }
+  } else {
+    cookieRaw = trimmed;
+  }
+
+  const cookies = cookieRaw ? parseRawCookieHeaderPairs(cookieRaw) : [];
+  const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+
+  return {
+    cookies,
+    cookieHeader,
+    bearerToken,
+    userAgent,
+    extraHeaders: Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined,
+  };
+}
+
+function readExactBytes(socket: net.Socket, length: number, timeoutMs: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.off('data', onData);
+      socket.off('error', onErr);
+      socket.off('close', onClose);
+    };
+
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('Timeout na negociação do túnel proxy.'));
+    }, timeoutMs);
+
+    const onErr = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+
+    const onClose = () => {
+      cleanup();
+      reject(new Error('Conexão proxy encerrada inesperadamente.'));
+    };
+
+    const onData = (chunk: Buffer) => {
+      chunks.push(chunk);
+      total += chunk.length;
+      if (total >= length) {
+        const buf = Buffer.concat(chunks);
+        const head = buf.subarray(0, length);
+        const rest = buf.subarray(length);
+        cleanup();
+        if (rest.length > 0) socket.unshift(rest);
+        resolve(head);
+      }
+    };
+
+    socket.on('data', onData);
+    socket.on('error', onErr);
+    socket.on('close', onClose);
+  });
+}
+
+async function openProxyTunnelSocket(
+  proxyUrl: string,
+  targetHost: string,
+  targetPort: number,
+  timeoutMs: number,
+): Promise<net.Socket> {
+  const parsed = new URL(proxyUrl);
+  const proxyHost = parsed.hostname.replace(/^\[|\]$/g, '');
+  const isSocks = parsed.protocol.startsWith('socks');
+  const isHttpsProxy = parsed.protocol === 'https:';
+  const defaultPort = isSocks ? 1080 : isHttpsProxy ? 443 : 8080;
+  const proxyPort = parsed.port ? Number.parseInt(parsed.port, 10) : defaultPort;
+  const proxyUser = decodeURIComponent(parsed.username || '');
+  const proxyPass = decodeURIComponent(parsed.password || '');
+
+  const baseSocket: net.Socket = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      sock.destroy();
+      reject(new Error(`Timeout ao conectar ao proxy (${proxyHost}:${proxyPort}).`));
+    }, timeoutMs);
+
+    const sock = isHttpsProxy
+      ? tls.connect({ host: proxyHost, port: proxyPort, servername: proxyHost })
+      : net.connect({ host: proxyHost, port: proxyPort });
+
+    const onConnect = () => {
+      clearTimeout(timer);
+      sock.off('error', onErr);
+      resolve(sock);
+    };
+    const onErr = (err: Error) => {
+      clearTimeout(timer);
+      sock.destroy();
+      reject(new Error(`Falha ao conectar ao proxy: ${err.message}`));
+    };
+
+    sock.once(isHttpsProxy ? 'secureConnect' : 'connect', onConnect);
+    sock.once('error', onErr);
+  });
+
+  if (isSocks) {
+    // SOCKS5 handshake (RFC 1928 / RFC 1929)
+    const hasAuth = Boolean(proxyUser || proxyPass);
+    const methods = hasAuth ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00]);
+    baseSocket.write(methods);
+    const methodReply = await readExactBytes(baseSocket, 2, timeoutMs);
+    if (methodReply[0] !== 0x05 || methodReply[1] === 0xff) {
+      baseSocket.destroy();
+      throw new Error('Proxy SOCKS5 rejeitou os métodos de autenticação.');
+    }
+
+    if (methodReply[1] === 0x02) {
+      const uBuf = Buffer.from(proxyUser, 'utf8');
+      const pBuf = Buffer.from(proxyPass, 'utf8');
+      const authReq = Buffer.concat([
+        Buffer.from([0x01, uBuf.length]),
+        uBuf,
+        Buffer.from([pBuf.length]),
+        pBuf,
+      ]);
+      baseSocket.write(authReq);
+      const authReply = await readExactBytes(baseSocket, 2, timeoutMs);
+      if (authReply[1] !== 0x00) {
+        baseSocket.destroy();
+        throw new Error('Credenciais inválidas no proxy SOCKS5.');
+      }
+    }
+
+    const hostBuf = Buffer.from(targetHost, 'utf8');
+    const portBuf = Buffer.alloc(2);
+    portBuf.writeUInt16BE(targetPort, 0);
+    const connectReq = Buffer.concat([
+      Buffer.from([0x05, 0x01, 0x00, 0x03, hostBuf.length]),
+      hostBuf,
+      portBuf,
+    ]);
+    baseSocket.write(connectReq);
+
+    const head = await readExactBytes(baseSocket, 4, timeoutMs);
+    if (head[1] !== 0x00) {
+      baseSocket.destroy();
+      throw new Error(`Proxy SOCKS5 falhou ao tunelar conexão (código ${head[1]}).`);
+    }
+    if (head[3] === 0x01) {
+      await readExactBytes(baseSocket, 6, timeoutMs);
+    } else if (head[3] === 0x03) {
+      const lenBuf = await readExactBytes(baseSocket, 1, timeoutMs);
+      await readExactBytes(baseSocket, lenBuf[0] + 2, timeoutMs);
+    } else if (head[3] === 0x04) {
+      await readExactBytes(baseSocket, 18, timeoutMs);
+    }
+    return baseSocket;
+  }
+
+  // HTTP / HTTPS CONNECT tunnel
+  const connectLines = [
+    `CONNECT ${targetHost}:${targetPort} HTTP/1.1`,
+    `Host: ${targetHost}:${targetPort}`,
+  ];
+  if (proxyUser || proxyPass) {
+    const basic = Buffer.from(`${proxyUser}:${proxyPass}`).toString('base64');
+    connectLines.push(`Proxy-Authorization: Basic ${basic}`);
+  }
+  connectLines.push('Proxy-Connection: keep-alive', '', '');
+  baseSocket.write(connectLines.join('\r\n'));
+
+  const headerStatusLine: string = await new Promise((resolve, reject) => {
+    let buffered = '';
+    const cleanup = () => {
+      clearTimeout(timer);
+      baseSocket.off('data', onData);
+      baseSocket.off('error', onErr);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('Timeout aguardando HTTP CONNECT do proxy.'));
+    }, timeoutMs);
+    const onErr = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    const onData = (chunk: Buffer) => {
+      buffered += chunk.toString('latin1');
+      const endIdx = buffered.indexOf('\r\n\r\n');
+      if (endIdx !== -1) {
+        const rest = buffered.slice(endIdx + 4);
+        cleanup();
+        if (rest.length > 0) baseSocket.unshift(Buffer.from(rest, 'latin1'));
+        resolve(buffered.slice(0, endIdx));
+      }
+    };
+    baseSocket.on('data', onData);
+    baseSocket.on('error', onErr);
+  });
+
+  if (!/^HTTP\/1\.[01]\s+200\b/i.test(headerStatusLine)) {
+    baseSocket.destroy();
+    const firstLine = headerStatusLine.split('\r\n')[0] || 'Proxy CONNECT falhou';
+    throw new Error(`Proxy rejeitou túnel HTTPS (${firstLine}).`);
+  }
+
+  return baseSocket;
+}
+
+async function executeProxiedHttpsRequest(params: {
+  url: string;
+  method: 'GET' | 'POST';
+  headers: Record<string, string>;
+  body?: string;
+  proxyUrl: string;
+  timeoutMs: number;
+}): Promise<{ status: number; headers: Headers; text: string }> {
+  const target = new URL(params.url);
+  const targetPort = target.port ? Number.parseInt(target.port, 10) : 443;
+  const tunnelSocket = await openProxyTunnelSocket(
+    params.proxyUrl,
+    target.hostname,
+    targetPort,
+    params.timeoutMs,
+  );
+
+  const tlsSocket = await new Promise<tls.TLSSocket>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      sock.destroy();
+      reject(new Error('Timeout no handshake TLS através do proxy.'));
+    }, params.timeoutMs);
+    const sock = tls.connect(
+      {
+        socket: tunnelSocket,
+        servername: target.hostname,
+        rejectUnauthorized: true,
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(sock);
+      },
+    );
+    sock.once('error', (err) => {
+      clearTimeout(timer);
+      sock.destroy();
+      reject(err);
+    });
+  });
+
+  const reqHeaders: Record<string, string> = { ...params.headers };
+  if (params.body && !reqHeaders['Content-Length']) {
+    reqHeaders['Content-Length'] = String(Buffer.byteLength(params.body, 'utf8'));
+  }
+
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname: target.hostname,
+        port: targetPort,
+        path: `${target.pathname}${target.search}`,
+        method: params.method,
+        headers: reqHeaders,
+        createConnection: () => tlsSocket,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          const headers = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (Array.isArray(v)) {
+              for (const item of v) headers.append(k, item);
+            } else if (typeof v === 'string') {
+              headers.set(k, v);
+            }
+          }
+          resolve({
+            status: res.statusCode || 0,
+            headers,
+            text: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+        res.on('error', (err) => reject(err));
+      },
+    );
+    req.setTimeout(params.timeoutMs, () => {
+      req.destroy(new Error('Timeout na requisição HTTPS via proxy.'));
+    });
+    req.on('error', (err) => reject(err));
+    if (params.method === 'POST' && params.body) {
+      req.write(params.body);
+    }
+    req.end();
+  });
+}
+
 async function fetchWithJarAndSsrf(params: {
   url: string;
   method?: 'GET' | 'POST';
@@ -387,11 +772,22 @@ async function fetchWithJarAndSsrf(params: {
   body?: string;
   maxRedirects?: number;
   timeoutMs?: number;
+  proxyUrl?: string;
+  userAgent?: string;
 }): Promise<HttpProbeResponse> {
-  const { jar, origin, maxRedirects = 4, timeoutMs = HTTP_TIMEOUT_MS } = params;
+  const { jar, origin, maxRedirects = 4, timeoutMs = HTTP_TIMEOUT_MS, proxyUrl, userAgent } = params;
   let currentUrl = params.url;
   let currentMethod: 'GET' | 'POST' = params.method || 'GET';
   let currentBody = params.body;
+
+  let validatedProxyUrl: string | undefined;
+  if (proxyUrl?.trim()) {
+    const proxyCheck = await validateProxyUrl(proxyUrl);
+    if (!proxyCheck.valid || !proxyCheck.normalizedUrl) {
+      throw new Error(proxyCheck.error || 'Proxy bloqueado pela proteção SSRF.');
+    }
+    validatedProxyUrl = proxyCheck.normalizedUrl;
+  }
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
     const ssrf = await validatePublicHttpsUrl(currentUrl);
@@ -403,25 +799,47 @@ async function fetchWithJarAndSsrf(params: {
     const cookieHeader = await jar.getCookieString(currentUrl).catch(() => '');
     const reqHeaders: Record<string, string> = {
       ...buildChromeStealthHeaders(origin, currentUrl),
+      ...(userAgent ? { 'User-Agent': userAgent } : {}),
       ...(params.headers || {}),
     };
     if (cookieHeader) {
       reqHeaders.Cookie = cookieHeader;
     }
 
-    const res = await fetch(currentUrl, {
-      method: currentMethod,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: reqHeaders,
-      body: currentMethod === 'POST' ? currentBody : undefined,
-    });
+    let resStatus: number;
+    let resHeaders: Headers;
+    let text: string;
+
+    if (validatedProxyUrl) {
+      const proxied = await executeProxiedHttpsRequest({
+        url: currentUrl,
+        method: currentMethod,
+        headers: reqHeaders,
+        body: currentMethod === 'POST' ? currentBody : undefined,
+        proxyUrl: validatedProxyUrl,
+        timeoutMs,
+      });
+      resStatus = proxied.status;
+      resHeaders = proxied.headers;
+      text = proxied.text;
+    } else {
+      const res = await fetch(currentUrl, {
+        method: currentMethod,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: reqHeaders,
+        body: currentMethod === 'POST' ? currentBody : undefined,
+      });
+      resStatus = res.status;
+      resHeaders = res.headers;
+      text = await res.text();
+    }
 
     const rawSetCookies =
-      typeof res.headers.getSetCookie === 'function'
-        ? res.headers.getSetCookie()
-        : res.headers.get('set-cookie')
-          ? [res.headers.get('set-cookie') as string]
+      typeof resHeaders.getSetCookie === 'function'
+        ? resHeaders.getSetCookie()
+        : resHeaders.get('set-cookie')
+          ? [resHeaders.get('set-cookie') as string]
           : [];
 
     for (const sc of rawSetCookies) {
@@ -430,12 +848,12 @@ async function fetchWithJarAndSsrf(params: {
       }
     }
 
-    if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get('location');
+    if (resStatus >= 300 && resStatus < 400) {
+      const loc = resHeaders.get('location');
       if (loc && hop < maxRedirects) {
         const nextResolved = new URL(loc, currentUrl).toString();
         currentUrl = nextResolved;
-        if (res.status === 301 || res.status === 302 || res.status === 303) {
+        if (resStatus === 301 || resStatus === 302 || resStatus === 303) {
           currentMethod = 'GET';
           currentBody = undefined;
         }
@@ -443,8 +861,7 @@ async function fetchWithJarAndSsrf(params: {
       }
     }
 
-    const text = await res.text();
-    const contentType = res.headers.get('content-type') || '';
+    const contentType = resHeaders.get('content-type') || '';
     let json: unknown = null;
     if (contentType.includes('application/json') || text.trim().startsWith('{') || text.trim().startsWith('[')) {
       try {
@@ -455,13 +872,13 @@ async function fetchWithJarAndSsrf(params: {
     }
 
     return {
-      ok: res.ok,
-      status: res.status,
+      ok: resStatus >= 200 && resStatus < 300,
+      status: resStatus,
       url: currentUrl,
       contentType,
       text,
       json,
-      headers: res.headers,
+      headers: resHeaders,
     };
   }
 
@@ -801,6 +1218,9 @@ async function discoverClientEndpointWithSession(params: {
   preferredEndpoint?: string;
   username: string;
   password: string;
+  proxyUrl?: string;
+  userAgent?: string;
+  extraHeaders?: Record<string, string>;
 }): Promise<{
   endpoint?: string;
   method?: 'GET' | 'POST';
@@ -809,10 +1229,22 @@ async function discoverClientEndpointWithSession(params: {
   creditsRemaining?: number;
   rawSample?: unknown;
 }> {
-  const { baseUrl, origin, jar, bearerToken, preferredEndpoint, username, password } = params;
-  const authHeaders: Record<string, string> = bearerToken
-    ? { Authorization: `Bearer ${bearerToken}` }
-    : {};
+  const {
+    baseUrl,
+    origin,
+    jar,
+    bearerToken,
+    preferredEndpoint,
+    username,
+    password,
+    proxyUrl,
+    userAgent,
+    extraHeaders,
+  } = params;
+  const authHeaders: Record<string, string> = {
+    ...(extraHeaders || {}),
+    ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
+  };
 
   const candidates: Array<{ url: string; method: 'GET' | 'POST'; body?: string }> = [];
 
@@ -848,6 +1280,8 @@ async function discoverClientEndpointWithSession(params: {
         origin,
         headers: authHeaders,
         body: cand.body,
+        proxyUrl,
+        userAgent,
       });
       if (!res.ok) continue;
 
@@ -904,6 +1338,7 @@ async function runStage1HttpProbe(
 ): Promise<{
   ok: boolean;
   escalateToStage2: boolean;
+  sawCloudflare403?: boolean;
   httpStatus: number | null;
   message: string;
   creditsRemaining?: number;
@@ -926,6 +1361,7 @@ async function runStage1HttpProbe(
   const parsedOrigin = new URL(ssrf.normalizedUrl).origin;
   const username = decryptSecret(server.credentials.usernameEnc).trim();
   const password = decryptSecret(server.credentials.passwordEnc).trim();
+  const proxyUrl = resolveServerProxyUrl(server);
 
   if (!username || !password) {
     return {
@@ -940,6 +1376,7 @@ async function runStage1HttpProbe(
   let lastStatus: number | null = null;
   let lastError = 'Nenhuma rota HTTP autenticou com sucesso.';
   let sawChallengeOrBlocked = false;
+  let sawCloudflare403 = false;
 
   // Step 1A: Initial GET to gather cookies, CSRF token, and inspect WAF/Cloudflare
   let formHint: ReturnType<typeof extractFormHintsFromHtml> = null;
@@ -949,12 +1386,20 @@ async function runStage1HttpProbe(
       method: 'GET',
       jar,
       origin: parsedOrigin,
+      proxyUrl,
     });
     lastStatus = landing.status;
 
     if (isCloudflareOrWafChallenge(landing.status, landing.text, landing.headers)) {
       sawChallengeOrBlocked = true;
+      if (landing.status === 403 || landing.status === 503) {
+        sawCloudflare403 = true;
+      }
       lastError = `Bloqueio/WAF detectado na entrada (HTTP ${landing.status}).`;
+    } else if (landing.status === 403) {
+      sawChallengeOrBlocked = true;
+      sawCloudflare403 = true;
+      lastError = 'Acesso bloqueado (HTTP 403) na entrada do painel.';
     } else if (landing.ok && landing.json !== null && isLikelyJsonSuccess(landing.json)) {
       const token = normalizeTokenValue(
         extractTokenFromLoginResponse(landing.json, landing.headers) || '',
@@ -1079,11 +1524,15 @@ async function runStage1HttpProbe(
         origin: parsedOrigin,
         headers: target.headers,
         body: target.body,
+        proxyUrl,
       });
       lastStatus = res.status;
 
       if (isCloudflareOrWafChallenge(res.status, res.text, res.headers)) {
         sawChallengeOrBlocked = true;
+        if (res.status === 403 || res.status === 503) {
+          sawCloudflare403 = true;
+        }
         lastError = `Bloqueio/Cloudflare/HTTP ${res.status} em ${maskUrlForDiagnostic(target.url)}.`;
         continue;
       }
@@ -1112,6 +1561,7 @@ async function runStage1HttpProbe(
           bearerToken: token || undefined,
           username,
           password,
+          proxyUrl,
         });
 
         const credits =
@@ -1159,6 +1609,7 @@ async function runStage1HttpProbe(
 
       if (res.status === 403 || res.status === 502) {
         sawChallengeOrBlocked = true;
+        if (res.status === 403) sawCloudflare403 = true;
       }
       lastError = `Rota ${maskUrlForDiagnostic(target.url)} retornou HTTP ${res.status}.`;
     } catch (err) {
@@ -1168,7 +1619,14 @@ async function runStage1HttpProbe(
 
   return {
     ok: false,
-    escalateToStage2: sawChallengeOrBlocked || lastStatus === 403 || lastStatus === 502 || lastStatus === 404 || lastStatus === null,
+    escalateToStage2:
+      sawChallengeOrBlocked ||
+      sawCloudflare403 ||
+      lastStatus === 403 ||
+      lastStatus === 502 ||
+      lastStatus === 404 ||
+      lastStatus === null,
+    sawCloudflare403,
     httpStatus: lastStatus,
     message: lastError,
   };
@@ -1202,11 +1660,355 @@ interface DynamicBrowserLike {
   close(): Promise<void>;
 }
 
-async function loadOptionalBrowserRuntime(): Promise<{
-  engine: 'playwright' | 'puppeteer';
+async function connectViaNativeCdpWebSocket(rawWsOrHttpUrl: string): Promise<DynamicBrowserLike> {
+  const wsCheck = await validateRemoteBrowserWsUrl(rawWsOrHttpUrl);
+  if (!wsCheck.valid || !wsCheck.normalizedUrl) {
+    throw new Error(wsCheck.error || 'URL do navegador remoto inválida ou bloqueada por SSRF.');
+  }
+
+  let wsEndpoint = wsCheck.normalizedUrl;
+  if (wsEndpoint.startsWith('https://')) {
+    const versionUrl = `${wsEndpoint.replace(/\/+$/, '')}/json/version`;
+    const metaRes = await fetch(versionUrl, { signal: AbortSignal.timeout(8_000) });
+    if (!metaRes.ok) {
+      throw new Error(`Endpoint CDP HTTPS retornou HTTP ${metaRes.status}.`);
+    }
+    const metaJson = (await metaRes.json()) as { webSocketDebuggerUrl?: string };
+    if (!metaJson?.webSocketDebuggerUrl) {
+      throw new Error('Endpoint CDP não retornou webSocketDebuggerUrl.');
+    }
+    const resolvedCheck = await validateRemoteBrowserWsUrl(metaJson.webSocketDebuggerUrl);
+    if (!resolvedCheck.valid || !resolvedCheck.normalizedUrl) {
+      throw new Error(resolvedCheck.error || 'webSocketDebuggerUrl bloqueado por SSRF.');
+    }
+    wsEndpoint = resolvedCheck.normalizedUrl;
+  }
+
+  if (typeof WebSocket === 'undefined') {
+    throw new Error('WebSocket nativo indisponível nesta versão do Node.js.');
+  }
+
+  const ws = await new Promise<WebSocket>((resolve, reject) => {
+    const socket = new WebSocket(wsEndpoint);
+    const timer = setTimeout(() => {
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+      reject(new Error('Timeout ao conectar no WebSocket Browser remoto (CDP).'));
+    }, BROWSER_NAV_TIMEOUT_MS);
+
+    socket.addEventListener('open', () => {
+      clearTimeout(timer);
+      resolve(socket);
+    });
+    socket.addEventListener('error', () => {
+      clearTimeout(timer);
+      reject(new Error('Falha ao abrir conexão WebSocket com o navegador remoto.'));
+    });
+  });
+
+  let nextCmdId = 1;
+  const pending = new Map<
+    number,
+    { resolve: (val: any) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+  const eventListeners = new Set<(method: string, params: any, sessionId?: string) => void>();
+
+  ws.addEventListener('message', (evt) => {
+    try {
+      const raw = typeof evt.data === 'string' ? evt.data : String(evt.data);
+      const msg = JSON.parse(raw) as {
+        id?: number;
+        result?: any;
+        error?: { message?: string };
+        method?: string;
+        params?: any;
+        sessionId?: string;
+      };
+      if (typeof msg.id === 'number') {
+        const entry = pending.get(msg.id);
+        if (entry) {
+          pending.delete(msg.id);
+          clearTimeout(entry.timer);
+          if (msg.error) {
+            entry.reject(new Error(msg.error.message || 'Erro CDP remoto'));
+          } else {
+            entry.resolve(msg.result);
+          }
+        }
+      } else if (msg.method) {
+        for (const listener of eventListeners) {
+          listener(msg.method, msg.params, msg.sessionId);
+        }
+      }
+    } catch {
+      // ignore malformed CDP packet
+    }
+  });
+
+  ws.addEventListener('close', () => {
+    for (const [id, entry] of pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error('Conexão CDP remota encerrada.'));
+      pending.delete(id);
+    }
+  });
+
+  const sendCdp = (method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<any> => {
+    const id = nextCmdId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Timeout CDP no comando ${method}.`));
+      }, BROWSER_NAV_TIMEOUT_MS);
+      pending.set(id, { resolve, reject, timer });
+      ws.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
+    });
+  };
+
+  const createCdpPage = async (): Promise<{ page: DynamicPageLike; sessionId: string }> => {
+    const created = (await sendCdp('Target.createTarget', { url: 'about:blank' })) as { targetId: string };
+    const attached = (await sendCdp('Target.attachToTarget', {
+      targetId: created.targetId,
+      flatten: true,
+    })) as { sessionId: string };
+    const sessionId = attached.sessionId;
+
+    await sendCdp('Page.enable', {}, sessionId);
+    await sendCdp('Network.enable', {}, sessionId);
+    await sendCdp('Runtime.enable', {}, sessionId);
+    await sendCdp('Network.setUserAgentOverride', { userAgent: CHROME_STEALTH_UA }, sessionId).catch(
+      () => undefined,
+    );
+    await sendCdp(
+      'Network.setBlockedURLs',
+      {
+        urls: [
+          '*.png',
+          '*.jpg',
+          '*.jpeg',
+          '*.gif',
+          '*.webp',
+          '*.woff',
+          '*.woff2',
+          '*.ttf',
+          '*.mp4',
+          '*.webm',
+        ],
+      },
+      sessionId,
+    ).catch(() => undefined);
+
+    let currentUrl = 'about:blank';
+    const responseHandlers: Array<(res: any) => void> = [];
+    const loadWaiters: Array<() => void> = [];
+
+    const onEvent = (method: string, params: any, evSession?: string) => {
+      if (evSession && evSession !== sessionId) return;
+      if (method === 'Page.loadEventFired' || method === 'Page.domContentEventFired') {
+        while (loadWaiters.length > 0) {
+          const w = loadWaiters.shift();
+          w?.();
+        }
+      } else if (method === 'Page.frameNavigated' && params?.frame && !params.frame.parentId && params.frame.url) {
+        currentUrl = String(params.frame.url);
+      } else if (method === 'Network.responseReceived' && params?.response) {
+        const reqId = String(params.requestId || '');
+        const resp = params.response as { url?: string; status?: number; headers?: Record<string, string> };
+        const syntheticRes = {
+          url: () => String(resp.url || ''),
+          status: () => Number(resp.status || 0),
+          headers: () => resp.headers || {},
+          request: () => ({ method: String(params.type || 'GET').toUpperCase() }),
+          json: async () => {
+            if (!reqId) return null;
+            const bodyRes = (await sendCdp('Network.getResponseBody', { requestId: reqId }, sessionId).catch(
+              () => null,
+            )) as { body?: string; base64Encoded?: boolean } | null;
+            if (!bodyRes?.body) return null;
+            const text = bodyRes.base64Encoded
+              ? Buffer.from(bodyRes.body, 'base64').toString('utf8')
+              : bodyRes.body;
+            return JSON.parse(text);
+          },
+        };
+        for (const h of responseHandlers) {
+          h(syntheticRes);
+        }
+      }
+    };
+    eventListeners.add(onEvent);
+
+    const evalExpr = async <R>(expression: string): Promise<R> => {
+      const res = (await sendCdp(
+        'Runtime.evaluate',
+        { expression, returnByValue: true, awaitPromise: true },
+        sessionId,
+      )) as { result?: { value?: R }; exceptionDetails?: { text?: string } };
+      if (res?.exceptionDetails) {
+        throw new Error(res.exceptionDetails.text || 'Erro ao avaliar expressão no browser remoto.');
+      }
+      return res?.result?.value as R;
+    };
+
+    const page: DynamicPageLike = {
+      async goto(url: string) {
+        currentUrl = url;
+        const loadPromise = new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 6_000);
+          loadWaiters.push(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        await sendCdp('Page.navigate', { url }, sessionId);
+        await loadPromise;
+        currentUrl = (await evalExpr<string>('window.location.href').catch(() => url)) || url;
+      },
+      url() {
+        return currentUrl;
+      },
+      async content() {
+        return (await evalExpr<string>('document.documentElement ? document.documentElement.outerHTML : ""')) || '';
+      },
+      async evaluate<R>(fn: (...args: any[]) => R, ...args: any[]): Promise<R> {
+        const serializedArgs = args.map((a) => JSON.stringify(a)).join(',');
+        return evalExpr<R>(`(${fn.toString()})(${serializedArgs})`);
+      },
+      async fill(selector: string, value: string) {
+        const ok = await evalExpr<boolean>(
+          `(() => {
+            const el = document.querySelector(${JSON.stringify(selector)});
+            if (!el) return false;
+            el.focus();
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+            if (setter && el instanceof HTMLInputElement) setter.call(el, ${JSON.stringify(value)});
+            else el.value = ${JSON.stringify(value)};
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;
+          })()`,
+        );
+        if (!ok) throw new Error(`Campo "${selector}" não encontrado no DOM remoto.`);
+      },
+      async click(selector: string) {
+        const ok = await evalExpr<boolean>(
+          `(() => {
+            const el = document.querySelector(${JSON.stringify(selector)});
+            if (!el) return false;
+            el.click();
+            return true;
+          })()`,
+        );
+        if (!ok) throw new Error(`Botão "${selector}" não encontrado no DOM remoto.`);
+      },
+      async waitForLoadState() {
+        await new Promise((resolve) => setTimeout(resolve, 1400));
+      },
+      on(event: string, listener: (...args: any[]) => void) {
+        if (event === 'response') responseHandlers.push(listener);
+      },
+      async close() {
+        eventListeners.delete(onEvent);
+        await sendCdp('Target.closeTarget', { targetId: created.targetId }).catch(() => undefined);
+      },
+    };
+
+    return { page, sessionId };
+  };
+
+  let activeSessionId: string | undefined;
+
+  return {
+    async newContext() {
+      return {
+        async newPage() {
+          const created = await createCdpPage();
+          activeSessionId = created.sessionId;
+          return created.page;
+        },
+        async cookies(): Promise<StoredCookieEntry[]> {
+          const res = (await sendCdp('Network.getAllCookies', {}, activeSessionId).catch(() => ({
+            cookies: [],
+          }))) as { cookies?: StoredCookieEntry[] };
+          return Array.isArray(res?.cookies) ? res.cookies : [];
+        },
+        async close() {
+          // target pages close individually
+        },
+      };
+    },
+    async close() {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+async function loadOptionalBrowserRuntime(remoteWsUrl?: string): Promise<{
+  engine: 'playwright' | 'puppeteer' | 'cdp_ws';
+  isRemote: boolean;
   launch: () => Promise<DynamicBrowserLike>;
 } | null> {
   const require = createRequire(import.meta.url);
+
+  if (remoteWsUrl?.trim()) {
+    const wsCheck = await validateRemoteBrowserWsUrl(remoteWsUrl);
+    if (!wsCheck.valid || !wsCheck.normalizedUrl) {
+      throw new Error(wsCheck.error || 'Endpoint WebSocket do navegador remoto bloqueado pela proteção SSRF.');
+    }
+    const normalizedWsUrl = wsCheck.normalizedUrl;
+
+    for (const pwModName of ['playwright', 'playwright-core']) {
+      try {
+        const pw = require(pwModName) as {
+          chromium?: { connectOverCDP?: (url: string, opts?: Record<string, unknown>) => Promise<DynamicBrowserLike> };
+        };
+        if (pw?.chromium?.connectOverCDP) {
+          return {
+            engine: 'playwright',
+            isRemote: true,
+            launch: () =>
+              pw.chromium!.connectOverCDP!(normalizedWsUrl, {
+                timeout: BROWSER_NAV_TIMEOUT_MS,
+              }),
+          };
+        }
+      } catch {
+        // try next
+      }
+    }
+
+    for (const ppModName of ['puppeteer', 'puppeteer-core']) {
+      try {
+        const pp = require(ppModName) as {
+          connect?: (opts: Record<string, unknown>) => Promise<DynamicBrowserLike>;
+          default?: { connect?: (opts: Record<string, unknown>) => Promise<DynamicBrowserLike> };
+        };
+        const connector = pp?.connect || pp?.default?.connect;
+        if (connector) {
+          return {
+            engine: 'puppeteer',
+            isRemote: true,
+            launch: () => connector({ browserWSEndpoint: normalizedWsUrl }),
+          };
+        }
+      } catch {
+        // try next
+      }
+    }
+
+    return {
+      engine: 'cdp_ws',
+      isRemote: true,
+      launch: () => connectViaNativeCdpWebSocket(normalizedWsUrl),
+    };
+  }
 
   try {
     const pwModName = 'playwright';
@@ -1216,6 +2018,7 @@ async function loadOptionalBrowserRuntime(): Promise<{
     if (pw?.chromium?.launch) {
       return {
         engine: 'playwright',
+        isRemote: false,
         launch: () =>
           pw.chromium!.launch({
             headless: true,
@@ -1245,6 +2048,7 @@ async function loadOptionalBrowserRuntime(): Promise<{
     if (launcher) {
       return {
         engine: 'puppeteer',
+        isRemote: false,
         launch: () =>
           launcher({
             headless: true,
@@ -1281,7 +2085,7 @@ function isMissingChromiumError(err: unknown): boolean {
 }
 
 /**
- * Stage 1.5: Advanced Fetch + HTML Form Scraping + CSRF + Gemini 3.1 Flash Lite
+ * Stage 1.5: Advanced Fetch + HTML Form Scraping + CSRF + Gemini 3.1 Flash Lite (+ optional Anti-WAF Proxy)
  * Executes without Chromium/Playwright when container has no browser binary or hits RAM guard.
  */
 async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
@@ -1289,6 +2093,7 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
   stage: ServerConnectionStage;
   stageLabel: string;
   usedGemini: boolean;
+  sawCloudflare403?: boolean;
   httpStatus: number | null;
   message: string;
   creditsRemaining?: number;
@@ -1313,6 +2118,7 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
   const origin = new URL(ssrf.normalizedUrl).origin;
   const username = decryptSecret(server.credentials.usernameEnc).trim();
   const password = decryptSecret(server.credentials.passwordEnc).trim();
+  const proxyUrl = resolveServerProxyUrl(server);
   const jar = new CookieJar();
 
   const candidatePages = [ssrf.normalizedUrl];
@@ -1323,6 +2129,7 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
   let landingRes: HttpProbeResponse | null = null;
   let lastError = 'Não foi possível baixar o formulário HTML de login no Estágio 1.5.';
   let lastStatus: number | null = null;
+  let sawCloudflare403 = false;
 
   for (const pageUrl of candidatePages.slice(0, MAX_ATTEMPTS_PER_TEST)) {
     try {
@@ -1337,9 +2144,11 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
           'Sec-Fetch-Mode': 'navigate',
           'Upgrade-Insecure-Requests': '1',
         },
+        proxyUrl,
       });
       lastStatus = res.status;
-      if (isCloudflareOrWafChallenge(res.status, res.text, res.headers)) {
+      if (isCloudflareOrWafChallenge(res.status, res.text, res.headers) || res.status === 403) {
+        if (res.status === 403 || res.status === 503) sawCloudflare403 = true;
         lastError = `Painel protegido por Cloudflare/WAF (HTTP ${res.status}) impediu coleta do HTML no Estágio 1.5.`;
         continue;
       }
@@ -1359,10 +2168,13 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
     return {
       ok: false,
       stage: 'FAILED',
-      stageLabel: 'Falha no Estágio 1.5 (Fetch Avançado)',
+      stageLabel: sawCloudflare403
+        ? 'Bloqueio Cloudflare (403) no Estágio 1.5'
+        : 'Falha no Estágio 1.5 (Fetch Avançado)',
       usedGemini: false,
+      sawCloudflare403,
       httpStatus: lastStatus,
-      message: lastError,
+      message: sawCloudflare403 ? CLOUDFLARE_403_GUIDANCE : lastError,
     };
   }
 
@@ -1372,8 +2184,9 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
       stage: 'FAILED',
       stageLabel: 'Bloqueio Cloudflare/WAF no Estágio 1.5',
       usedGemini: false,
+      sawCloudflare403: true,
       httpStatus: landingRes.status,
-      message: `Bloqueio Cloudflare/WAF detectado (HTTP ${landingRes.status}) ao tentar baixar o HTML de login.`,
+      message: CLOUDFLARE_403_GUIDANCE,
     };
   }
 
@@ -1390,6 +2203,7 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
       stage: 'FAILED',
       stageLabel: 'Falha no Estágio 1.5 (Formulário não detectado)',
       usedGemini: false,
+      sawCloudflare403,
       httpStatus: landingRes.status,
       message:
         'A página respondeu sem formulário HTML identificável (nem via DOM nem via Gemini 3.1).',
@@ -1476,16 +2290,18 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
       origin,
       headers: submitHeaders,
       body,
+      proxyUrl,
     });
 
-    if (isCloudflareOrWafChallenge(submitRes.status, submitRes.text, submitRes.headers)) {
+    if (isCloudflareOrWafChallenge(submitRes.status, submitRes.text, submitRes.headers) || submitRes.status === 403) {
       return {
         ok: false,
         stage: 'FAILED',
         stageLabel: 'Bloqueio Cloudflare/WAF no Estágio 1.5',
         usedGemini,
+        sawCloudflare403: true,
         httpStatus: submitRes.status,
-        message: `Bloqueio/WAF (HTTP ${submitRes.status}) ao enviar formulário direto via Estágio 1.5.`,
+        message: CLOUDFLARE_403_GUIDANCE,
       };
     }
 
@@ -1516,6 +2332,7 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
         bearerToken: token || undefined,
         username,
         password,
+        proxyUrl,
       });
 
       const credits =
@@ -1543,9 +2360,10 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
         updatedAt: new Date().toISOString(),
       };
 
+      const proxyTag = proxyUrl ? ' + Proxy Anti-WAF' : '';
       const stageLabel = usedGemini
-        ? 'Conectado via Estágio 1.5: Fetch Avançado + Gemini 3.1'
-        : 'Conectado via Estágio 1.5: Fetch Avançado + CSRF';
+        ? `Conectado via Estágio 1.5: Fetch Avançado${proxyTag} + Gemini 3.1`
+        : `Conectado via Estágio 1.5: Fetch Avançado${proxyTag} + CSRF`;
 
       return {
         ok: true,
@@ -1585,7 +2403,8 @@ async function runStage15FetchAiProbe(server: ServerRecord): Promise<{
 
 /**
  * Stage 2: Headless Stealth + Gemini 3.1 Flash Lite
- * Guarded by RAM lock + global browser mutex + heavy resource blocking + SSRF checks.
+ * Supports Remote Browser WebSocket/CDP (BROWSER_WS_ENDPOINT or per-server/tenant WS URL),
+ * local Chromium (when available & RAM >= 1.5 GB), heavy resource blocking, and SSRF protection.
  * Never captures or persists screenshots.
  */
 async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
@@ -1597,6 +2416,7 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
   httpStatus: number | null;
   message: string;
   missingBrowserBinary?: boolean;
+  sawCloudflare403?: boolean;
   creditsRemaining?: number;
   recordsFound?: number | null;
   detectedFields?: string[];
@@ -1604,7 +2424,9 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
   recipe?: LearnedRecipeData;
 }> {
   const ramStatus = checkRamForHeadlessBrowser();
-  if (!ramStatus.allowed) {
+  const remoteWsUrl = resolveRemoteBrowserWsEndpoint(server);
+
+  if (!remoteWsUrl && !ramStatus.allowed) {
     return {
       ok: false,
       stage: 'RAM_GUARD',
@@ -1619,7 +2441,22 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
     };
   }
 
-  const runtime = await loadOptionalBrowserRuntime();
+  let runtime: Awaited<ReturnType<typeof loadOptionalBrowserRuntime>> = null;
+  try {
+    runtime = await loadOptionalBrowserRuntime(remoteWsUrl);
+  } catch (err) {
+    return {
+      ok: false,
+      stage: 'FAILED',
+      stageLabel: 'Erro no WebSocket Browser remoto (Estágio 2)',
+      usedGemini: false,
+      ramStatus,
+      httpStatus: 400,
+      missingBrowserBinary: false,
+      message: err instanceof Error ? err.message : 'Endpoint WebSocket do navegador remoto inválido.',
+    };
+  }
+
   if (!runtime) {
     return {
       ok: false,
@@ -1630,7 +2467,7 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
       httpStatus: 501,
       missingBrowserBinary: true,
       message:
-        'Binário Chromium/Playwright não encontrado neste container; acionando fallback HTTP/IA sem navegador.',
+        'Binário Chromium/Playwright não encontrado neste container e nenhum BROWSER_WS_ENDPOINT remoto configurado; acionando Estágio 1.5.',
     };
   }
 
@@ -1658,12 +2495,12 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
     let page: DynamicPageLike | null = null;
 
     try {
-      browser = await runtime.launch();
+      browser = await runtime!.launch();
 
       const interceptedApiEndpoints: Array<{ url: string; method: string; status: number }> = [];
       let capturedBearerToken: string | undefined;
 
-      if (runtime.engine === 'playwright' && browser.newContext) {
+      if ((runtime!.engine === 'playwright' || runtime!.engine === 'cdp_ws') && browser.newContext) {
         context = await browser.newContext({
           userAgent: CHROME_STEALTH_UA,
           locale: 'pt-BR',
@@ -1730,7 +2567,7 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
       }
 
       if (!page) {
-        throw new Error('Não foi possível inicializar uma aba no navegador invisível.');
+        throw new Error('Não foi possível inicializar uma aba no navegador.');
       }
 
       if (page.on) {
@@ -1739,7 +2576,7 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
             const url = String(res.url?.() || '');
             const status = Number(res.status?.() || 0);
             const headers = typeof res.headers === 'function' ? res.headers() : {};
-            const ct = String(headers['content-type'] || '').toLowerCase();
+            const ct = String(headers['content-type'] || headers['Content-Type'] || '').toLowerCase();
             if (url.startsWith(origin) && (ct.includes('application/json') || url.includes('/api/'))) {
               const method = String(res.request?.()?.method?.() || 'GET').toUpperCase();
               interceptedApiEndpoints.push({ url, method, status });
@@ -1766,6 +2603,27 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
         timeout: BROWSER_NAV_TIMEOUT_MS,
       });
       await humanPause(1000, 1800);
+
+      // Give remote stealth browsers a short window to solve automatic Cloudflare JS challenges
+      for (let cfWait = 0; cfWait < 2; cfWait += 1) {
+        const currentHtml = await page.content().catch(() => '');
+        if (!isCloudflareOrWafChallenge(200, currentHtml)) break;
+        await humanPause(2000, 2500);
+      }
+
+      const postChallengeHtml = await page.content().catch(() => '');
+      if (isCloudflareOrWafChallenge(200, postChallengeHtml)) {
+        return {
+          ok: false,
+          stage: 'FAILED',
+          stageLabel: 'Bloqueio Cloudflare no Estágio 2',
+          usedGemini: false,
+          ramStatus,
+          sawCloudflare403: true,
+          httpStatus: 403,
+          message: CLOUDFLARE_403_GUIDANCE,
+        };
+      }
 
       // Step 2A: Deterministic DOM detection first
       let selectors: LoginFormSelectors | null = await page.evaluate(() => {
@@ -1921,31 +2779,36 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
         updatedAt: new Date().toISOString(),
       };
 
+      const browserModeLabel = runtime!.isRemote ? 'Browser Remoto' : 'Navegador';
+      const stageLabel = usedGemini
+        ? `Conectado via Estágio 2: ${browserModeLabel} + Gemini 3.1`
+        : `Conectado via Estágio 2: ${browserModeLabel} Stealth`;
+
       return {
         ok: true,
         stage: 'STAGE_2_BROWSER_AI',
-        stageLabel: usedGemini
-          ? 'Conectado via Estágio 2: Navegador + Gemini 3.1'
-          : 'Conectado via Estágio 2: Navegador Stealth',
+        stageLabel,
         usedGemini,
         ramStatus,
         httpStatus: 200,
         message: usedGemini
-          ? 'Conectado via Estágio 2: Navegador + Gemini 3.1 (seletores aprendidos e sessão criptografada).'
-          : 'Conectado via Estágio 2: Navegador Stealth (sessão e cookies criptografados).',
+          ? `${stageLabel} (seletores aprendidos e sessão criptografada).`
+          : `${stageLabel} (sessão e cookies criptografados).`,
         recordsFound: null,
         detectedFields: ['cookies', ...(capturedBearerToken ? ['bearerToken'] : [])],
         session,
         recipe,
       };
     } catch (err) {
-      const missingBinary = isMissingChromiumError(err);
+      const missingBinary = !runtime?.isRemote && isMissingChromiumError(err);
       return {
         ok: false,
         stage: 'FAILED',
         stageLabel: missingBinary
           ? 'Estágio 2 indisponível (Chromium ausente no container)'
-          : 'Erro no Estágio 2 (Navegador + IA)',
+          : runtime?.isRemote
+            ? 'Erro no Browser Remoto WebSocket (Estágio 2)'
+            : 'Erro no Estágio 2 (Navegador + IA)',
         usedGemini: false,
         ramStatus,
         httpStatus: 500,
@@ -1954,7 +2817,7 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
           ? 'Binário do Chromium não está instalado no container (Executable doesn\'t exist).'
           : err instanceof Error
             ? err.message
-            : 'Falha inesperada no navegador invisível.',
+            : 'Falha inesperada no navegador.',
       };
     } finally {
       if (page?.close) await page.close().catch(() => undefined);
@@ -1962,6 +2825,171 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
       if (browser?.close) await browser.close().catch(() => undefined);
     }
   });
+}
+
+async function tryManualSessionFallback(
+  server: ServerRecord,
+  proxyUrl?: string,
+): Promise<{
+  ok: boolean;
+  sawCloudflare403?: boolean;
+  httpStatus: number | null;
+  creditsRemaining?: number;
+  recordsFound?: number | null;
+  detectedFields?: string[];
+  message: string;
+  session?: AdvancedSessionData;
+  recipe?: LearnedRecipeData;
+} | null> {
+  const rawManual = server.credentials.manualSessionCookieEnc
+    ? decryptSecret(server.credentials.manualSessionCookieEnc).trim()
+    : '';
+  if (!rawManual) return null;
+
+  const parsed = parseManualSessionInput(rawManual);
+  if (parsed.cookies.length === 0 && !parsed.bearerToken) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      message: 'Cookie de sessão / cURL manual inválido ou sem pares chave=valor.',
+    };
+  }
+
+  const baseUrl = server.url.trim().replace(/\/+$/, '');
+  const ssrf = await validatePublicHttpsUrl(baseUrl);
+  if (!ssrf.valid || !ssrf.normalizedUrl) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      message: ssrf.error || 'URL bloqueada pela proteção SSRF.',
+    };
+  }
+
+  const origin = new URL(ssrf.normalizedUrl).origin;
+  const username = decryptSecret(server.credentials.usernameEnc).trim();
+  const password = decryptSecret(server.credentials.passwordEnc).trim();
+  const userAgent = parsed.userAgent || CHROME_STEALTH_UA;
+
+  const seedSession: AdvancedSessionData = {
+    cookies: parsed.cookies,
+    cookieHeader: parsed.cookieHeader,
+    bearerToken: parsed.bearerToken,
+    extraHeaders: parsed.extraHeaders,
+    userAgent,
+    origin,
+    updatedAt: new Date().toISOString(),
+  };
+  const jar = await restoreCookieJar(seedSession, baseUrl);
+
+  const discovered = await discoverClientEndpointWithSession({
+    baseUrl,
+    origin,
+    jar,
+    bearerToken: parsed.bearerToken,
+    username,
+    password,
+    proxyUrl,
+    userAgent,
+    extraHeaders: parsed.extraHeaders,
+  });
+
+  if (discovered.endpoint) {
+    const serialized = await serializeJarForUrl(jar, baseUrl);
+    const mergedSession: AdvancedSessionData = {
+      cookies: serialized.cookies.length > 0 ? serialized.cookies : parsed.cookies,
+      cookieHeader: serialized.cookieHeader || parsed.cookieHeader,
+      bearerToken: parsed.bearerToken,
+      extraHeaders: parsed.extraHeaders,
+      userAgent,
+      origin,
+      updatedAt: new Date().toISOString(),
+    };
+    const recipe: LearnedRecipeData = {
+      stageSource: 'MANUAL_SESSION',
+      authMethod: parsed.bearerToken ? 'JWT_BEARER' : 'COOKIE_SESSION',
+      loginUrl: baseUrl,
+      listClientsEndpoint: discovered.endpoint,
+      listClientsMethod: discovered.method,
+      updatedAt: new Date().toISOString(),
+    };
+    return {
+      ok: true,
+      httpStatus: 200,
+      creditsRemaining: discovered.creditsRemaining,
+      recordsFound: discovered.customers.length,
+      detectedFields:
+        discovered.detectedFields.length > 0 ? discovered.detectedFields : ['cookies', 'manualSession'],
+      message: `Conectado via Sessão Manual (Cookie / cURL — ${discovered.customers.length} registro(s)).`,
+      session: mergedSession,
+      recipe,
+    };
+  }
+
+  try {
+    const landing = await fetchWithJarAndSsrf({
+      url: ssrf.normalizedUrl,
+      method: 'GET',
+      jar,
+      origin,
+      headers: {
+        ...(parsed.extraHeaders || {}),
+        ...(parsed.bearerToken ? { Authorization: `Bearer ${parsed.bearerToken}` } : {}),
+      },
+      proxyUrl,
+      userAgent,
+    });
+
+    const isCf403 =
+      landing.status === 403 || isCloudflareOrWafChallenge(landing.status, landing.text, landing.headers);
+    const hasPasswordInput = landing.text.toLowerCase().includes('type="password"');
+
+    if (landing.ok && !isCf403 && !hasPasswordInput) {
+      const serialized = await serializeJarForUrl(jar, baseUrl);
+      const credits =
+        (landing.json !== null ? extractCreditsFromJson(landing.json) : extractCreditsFromHtml(landing.text)) ??
+        undefined;
+      const mergedSession: AdvancedSessionData = {
+        cookies: serialized.cookies.length > 0 ? serialized.cookies : parsed.cookies,
+        cookieHeader: serialized.cookieHeader || parsed.cookieHeader,
+        bearerToken: parsed.bearerToken,
+        extraHeaders: parsed.extraHeaders,
+        userAgent,
+        origin,
+        updatedAt: new Date().toISOString(),
+      };
+      const recipe: LearnedRecipeData = {
+        stageSource: 'MANUAL_SESSION',
+        authMethod: parsed.bearerToken ? 'JWT_BEARER' : 'COOKIE_SESSION',
+        loginUrl: ssrf.normalizedUrl,
+        updatedAt: new Date().toISOString(),
+      };
+      return {
+        ok: true,
+        httpStatus: landing.status,
+        creditsRemaining: credits,
+        recordsFound: null,
+        detectedFields: ['cookies', 'manualSession'],
+        message: 'Conectado via Sessão Manual (Cookie / cURL validado).',
+        session: mergedSession,
+        recipe,
+      };
+    }
+
+    return {
+      ok: false,
+      sawCloudflare403: isCf403,
+      httpStatus: landing.status,
+      message: isCf403
+        ? 'Cookie/cURL manual bloqueado ou expirado pelo Cloudflare (HTTP 403). Gere um novo cURL autenticado com o mesmo User-Agent/IP.'
+        : 'Cookie/cURL manual não confirmou sessão autenticada (o painel ainda exibe tela de login).',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      httpStatus: null,
+      message: err instanceof Error ? err.message : 'Erro ao validar Cookie/cURL manual.',
+    };
+  }
 }
 
 async function tryStage3CachedSession(server: ServerRecord): Promise<{
@@ -1980,6 +3008,7 @@ async function tryStage3CachedSession(server: ServerRecord): Promise<{
   const jar = await restoreCookieJar(session, baseUrl);
   const username = decryptSecret(server.credentials.usernameEnc).trim();
   const password = decryptSecret(server.credentials.passwordEnc).trim();
+  const proxyUrl = resolveServerProxyUrl(server);
 
   const discovered = await discoverClientEndpointWithSession({
     baseUrl,
@@ -1989,6 +3018,9 @@ async function tryStage3CachedSession(server: ServerRecord): Promise<{
     preferredEndpoint: recipe.listClientsEndpoint,
     username,
     password,
+    proxyUrl,
+    userAgent: session.userAgent,
+    extraHeaders: session.extraHeaders,
   });
 
   if (discovered.endpoint) {
@@ -2034,6 +3066,8 @@ export async function runAdvancedCascadeConnection(
       };
     }
 
+    const proxyUrl = resolveServerProxyUrl(server);
+
     // Stage 3: Reuse cached encrypted session & learned recipe whenever available
     if (!options?.forceRefresh) {
       const cachedOk = await withStageTimeout(
@@ -2058,6 +3092,38 @@ export async function runAdvancedCascadeConnection(
       }
     }
 
+    // Manual Session Contingency (Cookie / cURL pasted by operator)
+    let manualAttempt: Awaited<ReturnType<typeof tryManualSessionFallback>> = null;
+    if (server.credentials.manualSessionCookieEnc) {
+      manualAttempt = await withStageTimeout(
+        tryManualSessionFallback(server, proxyUrl),
+        STAGE_TIMEOUT_MS,
+        'Timeout ao validar Sessão Manual / Cookie (15s).',
+      ).catch((err) => ({
+        ok: false as const,
+        httpStatus: null,
+        message: err instanceof Error ? err.message : 'Erro ao validar Cookie/cURL manual.',
+      }));
+
+      if (manualAttempt?.ok && manualAttempt.session && manualAttempt.recipe) {
+        encryptAdvancedSession(server, manualAttempt.session);
+        encryptLearnedRecipe(server, manualAttempt.recipe);
+        server.lastConnectionStage = 'MANUAL_SESSION';
+        server.lastStageSummary = 'Conectado via Sessão Manual (Cookie / cURL)';
+        persistStore();
+        return {
+          ok: true,
+          stage: 'MANUAL_SESSION',
+          stageLabel: 'Conectado via Sessão Manual (Cookie / cURL)',
+          httpStatus: manualAttempt.httpStatus,
+          creditsRemaining: manualAttempt.creditsRemaining,
+          recordsFound: manualAttempt.recordsFound ?? null,
+          detectedFields: manualAttempt.detectedFields || ['cookies'],
+          message: manualAttempt.message,
+        };
+      }
+    }
+
     // Stage 1: Smart HTTP Probe (Zero RAM, max 15s)
     const stage1 = await withStageTimeout(
       runStage1HttpProbe(server),
@@ -2066,6 +3132,7 @@ export async function runAdvancedCascadeConnection(
     ).catch((err) => ({
       ok: false as const,
       escalateToStage2: true,
+      sawCloudflare403: false,
       httpStatus: null,
       message: err instanceof Error ? err.message : 'Timeout no Estágio 1.',
     }));
@@ -2103,7 +3170,7 @@ export async function runAdvancedCascadeConnection(
       };
     }
 
-    // Stage 2: Headless Stealth + Gemini 3.1 Flash Lite (with RAM Lock, max 15s)
+    // Stage 2: Headless / Remote Browser Stealth + Gemini 3.1 Flash Lite (max 15s)
     const ramCheck = checkRamForHeadlessBrowser();
     const stage2 = await withStageTimeout(
       runStage2BrowserWithAi(server),
@@ -2117,6 +3184,7 @@ export async function runAdvancedCascadeConnection(
       ramStatus: ramCheck,
       httpStatus: 500,
       missingBrowserBinary: isMissingChromiumError(err),
+      sawCloudflare403: false,
       message: err instanceof Error ? err.message : 'Timeout no Estágio 2 (15s).',
     }));
 
@@ -2150,6 +3218,7 @@ export async function runAdvancedCascadeConnection(
       stage: 'FAILED' as ServerConnectionStage,
       stageLabel: 'Timeout no Estágio 1.5',
       usedGemini: false,
+      sawCloudflare403: false,
       httpStatus: null,
       message: err instanceof Error ? err.message : 'Timeout no Estágio 1.5 (15s).',
     }));
@@ -2174,15 +3243,25 @@ export async function runAdvancedCascadeConnection(
       };
     }
 
-    const combinedFailureMsg =
-      stage2.stage === 'RAM_GUARD'
+    const sawCloudflare403 = Boolean(
+      stage1.sawCloudflare403 ||
+        stage2.sawCloudflare403 ||
+        stage15.sawCloudflare403 ||
+        manualAttempt?.sawCloudflare403 ||
+        stage1.httpStatus === 403 ||
+        stage15.httpStatus === 403,
+    );
+
+    const combinedFailureMsg = sawCloudflare403
+      ? `${CLOUDFLARE_403_GUIDANCE}${manualAttempt && !manualAttempt.ok ? ` (${manualAttempt.message})` : ''}`
+      : stage2.stage === 'RAM_GUARD'
         ? `${stage2.message} Fallback Estágio 1.5: ${stage15.message}`
         : stage2.missingBrowserBinary
           ? `Navegador Chromium indisponível neste container. Fallback Estágio 1.5 (Fetch + IA): ${stage15.message}`
           : `${stage2.message} · Estágio 1.5: ${stage15.message}`;
 
     const finalStage: ServerConnectionStage =
-      stage2.stage === 'RAM_GUARD' ? 'RAM_GUARD' : 'FAILED';
+      !sawCloudflare403 && stage2.stage === 'RAM_GUARD' ? 'RAM_GUARD' : 'FAILED';
     server.lastConnectionStage = finalStage;
     server.lastStageSummary = combinedFailureMsg;
     persistStore();
@@ -2190,10 +3269,12 @@ export async function runAdvancedCascadeConnection(
     return {
       ok: false,
       stage: finalStage,
-      stageLabel: stage15.stageLabel || stage2.stageLabel,
+      stageLabel: sawCloudflare403
+        ? 'Bloqueio Cloudflare (403)'
+        : stage15.stageLabel || stage2.stageLabel,
       usedGemini: stage2.usedGemini || stage15.usedGemini,
       ramStatus: stage2.ramStatus,
-      httpStatus: stage15.httpStatus ?? stage2.httpStatus,
+      httpStatus: sawCloudflare403 ? 403 : (stage15.httpStatus ?? stage2.httpStatus),
       recordsFound: null,
       detectedFields: [],
       message: combinedFailureMsg,
@@ -2387,9 +3468,11 @@ async function executeRecipeMutation(
   const jar = await restoreCookieJar(ctx.session, baseUrl);
   const username = decryptSecret(server.credentials.usernameEnc).trim();
   const password = decryptSecret(server.credentials.passwordEnc).trim();
-  const authHeaders: Record<string, string> = ctx.session.bearerToken
-    ? { Authorization: `Bearer ${ctx.session.bearerToken}` }
-    : {};
+  const proxyUrl = resolveServerProxyUrl(server);
+  const authHeaders: Record<string, string> = {
+    ...(ctx.session.extraHeaders || {}),
+    ...(ctx.session.bearerToken ? { Authorization: `Bearer ${ctx.session.bearerToken}` } : {}),
+  };
 
   const targetUrl =
     ctx.recipe.authMethod === 'MANAGER_API'
@@ -2418,6 +3501,8 @@ async function executeRecipeMutation(
         ...authHeaders,
       },
       body: JSON.stringify(bodyObj),
+      proxyUrl,
+      userAgent: ctx.session.userAgent,
     });
 
     if (res.status === 401 || res.status === 403) {
@@ -2436,9 +3521,12 @@ async function executeRecipeMutation(
           origin: nextSession.origin || new URL(baseUrl).origin,
           headers: {
             'Content-Type': 'application/json',
+            ...(nextSession.extraHeaders || {}),
             ...(nextSession.bearerToken ? { Authorization: `Bearer ${nextSession.bearerToken}` } : {}),
           },
           body: JSON.stringify(bodyObj),
+          proxyUrl,
+          userAgent: nextSession.userAgent,
         });
         if (retryRes.ok) {
           const obj = (retryRes.json && typeof retryRes.json === 'object' ? retryRes.json : {}) as Record<string, unknown>;
@@ -2522,6 +3610,7 @@ export class AdvancedAiPanelAdapter implements PanelAdapter {
     const jar = await restoreCookieJar(ctx.session, baseUrl);
     const username = decryptSecret(server.credentials.usernameEnc).trim();
     const password = decryptSecret(server.credentials.passwordEnc).trim();
+    const proxyUrl = resolveServerProxyUrl(server);
 
     const discovered = await discoverClientEndpointWithSession({
       baseUrl,
@@ -2531,6 +3620,9 @@ export class AdvancedAiPanelAdapter implements PanelAdapter {
       preferredEndpoint: ctx.recipe.listClientsEndpoint,
       username,
       password,
+      proxyUrl,
+      userAgent: ctx.session.userAgent,
+      extraHeaders: ctx.session.extraHeaders,
     });
 
     if (discovered.endpoint) {
@@ -2565,9 +3657,11 @@ export class AdvancedAiPanelAdapter implements PanelAdapter {
 
     const baseUrl = server.url.trim().replace(/\/+$/, '');
     const jar = await restoreCookieJar(ctx.session, baseUrl);
-    const authHeaders: Record<string, string> = ctx.session.bearerToken
-      ? { Authorization: `Bearer ${ctx.session.bearerToken}` }
-      : {};
+    const proxyUrl = resolveServerProxyUrl(server);
+    const authHeaders: Record<string, string> = {
+      ...(ctx.session.extraHeaders || {}),
+      ...(ctx.session.bearerToken ? { Authorization: `Bearer ${ctx.session.bearerToken}` } : {}),
+    };
 
     for (const ep of [ctx.recipe?.plansEndpoint, `${baseUrl}/api/plans`, `${baseUrl}/store/config`].filter(
       (v): v is string => Boolean(v),
@@ -2579,6 +3673,8 @@ export class AdvancedAiPanelAdapter implements PanelAdapter {
           jar,
           origin: ctx.session.origin || new URL(baseUrl).origin,
           headers: authHeaders,
+          proxyUrl,
+          userAgent: ctx.session.userAgent,
         });
         if (!res.ok) continue;
         if (res.json !== null) {

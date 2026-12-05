@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
   Cpu,
   Loader2,
   Plug,
   Server,
+  Shield,
   ShieldAlert,
   Sparkles,
   X,
@@ -35,6 +37,9 @@ export function ServerModal({
   const [name, setName] = useState('');
   const [clientsPath, setClientsPath] = useState('');
   const [configPath, setConfigPath] = useState('');
+  const [antiBlockOpen, setAntiBlockOpen] = useState(false);
+  const [antiBlockEndpoint, setAntiBlockEndpoint] = useState('');
+  const [manualSessionCookie, setManualSessionCookie] = useState('');
   const [sandbox, setSandbox] = useState(false);
 
   const [connecting, setConnecting] = useState(false);
@@ -58,6 +63,14 @@ export function ServerModal({
       setConfigPath(server.configPath || '');
       setUsername(server.credentials.username || '');
       setPassword(server.credentials.hasPassword ? '••••••••' : '');
+      const hasAntiBlockEndpoint = Boolean(
+        server.credentials.hasProxy || server.credentials.hasRemoteBrowserWs,
+      );
+      const hasManualCookie = Boolean(server.credentials.hasManualSessionCookie);
+      setAntiBlockEndpoint(hasAntiBlockEndpoint ? '••••••••' : '');
+      setManualSessionCookie(hasManualCookie ? '••••••••' : '');
+      const hadCfError = /cloudflare|403/i.test(server.lastStageSummary || '');
+      setAntiBlockOpen(hasAntiBlockEndpoint || hasManualCookie || hadCfError);
       setSandbox(server.sandbox);
     } else {
       setConnectionMode(initialConnectionMode);
@@ -67,6 +80,9 @@ export function ServerModal({
       setConfigPath('');
       setUsername('');
       setPassword('');
+      setAntiBlockEndpoint('');
+      setManualSessionCookie('');
+      setAntiBlockOpen(false);
       setSandbox(false);
     }
   }, [open, server, initialConnectionMode]);
@@ -147,6 +163,14 @@ export function ServerModal({
         if (password && password !== '••••••••' && updatePayload.credentials) {
           updatePayload.credentials.password = password;
         }
+        if (isAdvanced && updatePayload.credentials) {
+          if (antiBlockEndpoint !== '••••••••') {
+            updatePayload.credentials.antiBlockEndpoint = antiBlockEndpoint.trim();
+          }
+          if (manualSessionCookie !== '••••••••') {
+            updatePayload.credentials.manualSessionCookie = manualSessionCookie.trim();
+          }
+        }
         const updated = await api.updateServer(server.id, updatePayload);
         targetServerId = updated.item.id;
       } else {
@@ -166,6 +190,12 @@ export function ServerModal({
             password,
             apiKey: '',
             proxy: '',
+            ...(isAdvanced && antiBlockEndpoint.trim()
+              ? { antiBlockEndpoint: antiBlockEndpoint.trim() }
+              : {}),
+            ...(isAdvanced && manualSessionCookie.trim()
+              ? { manualSessionCookie: manualSessionCookie.trim() }
+              : {}),
           },
         });
         targetServerId = created.item.id;
@@ -380,6 +410,70 @@ export function ServerModal({
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 transition-colors"
             />
           </div>
+
+          {/* Acordeão discreto Anti-Cloudflare / WAF exibido no Modo Avançado */}
+          {isAdvanced && (
+            <div className="border border-slate-200 rounded-lg bg-slate-50/70 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setAntiBlockOpen((prev) => !prev)}
+                className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100/70 transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <span>Contorno Anti-Cloudflare / WAF (Opcional)</span>
+                  {(server?.credentials.hasProxy ||
+                    server?.credentials.hasRemoteBrowserWs ||
+                    server?.credentials.hasManualSessionCookie) && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-100 text-emerald-800">
+                      Configurado
+                    </span>
+                  )}
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-slate-500 transition-transform ${
+                    antiBlockOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {antiBlockOpen && (
+                <div className="px-3 pb-3 pt-1 space-y-3 border-t border-slate-200 bg-white">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Proxy HTTP/SOCKS ou WebSocket Browser (wss://...)
+                    </label>
+                    <input
+                      type="text"
+                      value={antiBlockEndpoint}
+                      onChange={(e) => setAntiBlockEndpoint(e.target.value)}
+                      placeholder="wss://chrome.browserless.io?token=... ou socks5://user:pass@ip:1080"
+                      className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 transition-colors"
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Contorna bloqueios Cloudflare/403 sem exigir Chromium local no container.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Cookie de Sessão / cURL Autenticado (caso o painel exija CAPTCHA/Cloudflare)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={manualSessionCookie}
+                      onChange={(e) => setManualSessionCookie(e.target.value)}
+                      placeholder="Cole o cabeçalho Cookie (cf_clearance=...; session=...) ou comando cURL do DevTools"
+                      className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 transition-colors resize-y"
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Armazenado criptografado em AES-256-GCM; usado automaticamente caso o WAF exija CAPTCHA.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Campos extras exibidos APENAS no Modo Padrão */}
           {!isAdvanced && (

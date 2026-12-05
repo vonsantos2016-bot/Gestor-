@@ -159,6 +159,136 @@ export async function validatePublicHttpsUrl(rawUrl: string): Promise<SsrfValida
   }
 }
 
+async function validatePublicHostAndDns(hostname: string): Promise<{ valid: boolean; resolvedIp?: string; error?: string }> {
+  if (
+    !hostname ||
+    BLOCKED_HOSTNAMES.has(hostname) ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.internal') ||
+    hostname.endsWith('.arpa')
+  ) {
+    return {
+      valid: false,
+      error: 'Bloqueio SSRF: hostnames locais, internos ou de metadados não são permitidos.',
+    };
+  }
+
+  if (net.isIP(hostname) !== 0) {
+    if (isPrivateOrReservedIp(hostname)) {
+      return {
+        valid: false,
+        error: 'Bloqueio SSRF: endereços IP privados, loopback ou reservados são bloqueados.',
+      };
+    }
+    return { valid: true, resolvedIp: hostname };
+  }
+
+  if (!hostname.includes('.')) {
+    return {
+      valid: false,
+      error: 'Bloqueio SSRF: hostname sem domínio público qualificado.',
+    };
+  }
+
+  try {
+    const records = await dns.lookup(hostname, { all: true, verbatim: true });
+    if (!records || records.length === 0) {
+      return { valid: false, error: 'Não foi possível resolver o domínio informado via DNS.' };
+    }
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec.address)) {
+        return {
+          valid: false,
+          error: `Bloqueio SSRF: o domínio resolve para um IP privado/reservado (${rec.address}).`,
+        };
+      }
+    }
+    return { valid: true, resolvedIp: records[0].address };
+  } catch {
+    return { valid: false, error: 'Falha na resolução DNS do domínio informado.' };
+  }
+}
+
+const VALID_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:', 'socks5h:', 'socks4:']);
+
+export async function validateProxyUrl(rawUrl: string): Promise<SsrfValidationResult> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { valid: false, error: 'Informe uma URL de proxy válida.' };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, error: 'URL de proxy malformada (ex: http://user:pass@proxy:8080 ou socks5://...).' };
+  }
+
+  if (!VALID_PROXY_PROTOCOLS.has(parsed.protocol)) {
+    return {
+      valid: false,
+      error: 'Protocolo de proxy inválido. Utilize http://, https:// ou socks5://.',
+    };
+  }
+
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const hostCheck = await validatePublicHostAndDns(hostname);
+  if (!hostCheck.valid) {
+    return { valid: false, error: hostCheck.error };
+  }
+
+  if (parsed.port) {
+    const portNum = Number.parseInt(parsed.port, 10);
+    if (Number.isNaN(portNum) || portNum < 1 || portNum > 65535) {
+      return { valid: false, error: 'Porta de proxy inválida.' };
+    }
+    const ALLOWED_PROXY_PORTS = new Set([80, 443, 1080, 3128, 8000, 8080, 8081, 8888, 9000, 9050]);
+    if (BLOCKED_INTERNAL_PORTS.has(portNum) && !ALLOWED_PROXY_PORTS.has(portNum)) {
+      return { valid: false, error: `Bloqueio SSRF: a porta ${parsed.port} não é permitida para proxy.` };
+    }
+  }
+
+  return {
+    valid: true,
+    normalizedUrl: parsed.toString(),
+    resolvedIp: hostCheck.resolvedIp,
+  };
+}
+
+export async function validateRemoteBrowserWsUrl(rawUrl: string): Promise<SsrfValidationResult> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { valid: false, error: 'Informe uma URL WebSocket Browser (wss://...) válida.' };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, error: 'WebSocket Browser URL malformada (ex: wss://chrome.browserless.io?token=...).' };
+  }
+
+  if (parsed.protocol !== 'wss:' && parsed.protocol !== 'https:') {
+    return {
+      valid: false,
+      error: 'Bloqueio SSRF: o WebSocket Browser remoto deve utilizar wss:// ou https:// público.',
+    };
+  }
+
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const hostCheck = await validatePublicHostAndDns(hostname);
+  if (!hostCheck.valid) {
+    return { valid: false, error: hostCheck.error };
+  }
+
+  return {
+    valid: true,
+    normalizedUrl: parsed.toString(),
+    resolvedIp: hostCheck.resolvedIp,
+  };
+}
+
 export interface DiscoveryResult {
   reachable: boolean;
   detectedMode: IntegrationMode;

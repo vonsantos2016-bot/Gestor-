@@ -178,7 +178,16 @@ export const api = {
     sandbox: boolean;
     creditsTotal: number;
     creditsRemaining: number;
-    credentials: { username: string; password: string; apiKey: string; proxy: string };
+    credentials: {
+      username: string;
+      password: string;
+      apiKey: string;
+      proxy: string;
+      antiBlockEndpoint?: string;
+      proxyUrl?: string;
+      remoteBrowserWsUrl?: string;
+      manualSessionCookie?: string;
+    };
     customActions?: import('../types').ServerCustomActions;
     fieldMapping?: import('../types').ServerJsonFieldMapping;
     rpaConfig?: import('../types').ServerRpaConfig;
@@ -201,7 +210,16 @@ export const api = {
       autoConnect?: boolean;
       creditsTotal?: number;
       creditsRemaining?: number;
-      credentials?: { username?: string; password?: string; apiKey?: string; proxy?: string };
+      credentials?: {
+        username?: string;
+        password?: string;
+        apiKey?: string;
+        proxy?: string;
+        antiBlockEndpoint?: string;
+        proxyUrl?: string;
+        remoteBrowserWsUrl?: string;
+        manualSessionCookie?: string;
+      };
       customActions?: import('../types').ServerCustomActions;
       fieldMapping?: import('../types').ServerJsonFieldMapping;
       rpaConfig?: import('../types').ServerRpaConfig;

@@ -15,7 +15,7 @@ import { isBillingCronTargetTime, runBillingCollectionSequence } from './server/
 import { restoreBaileysSessions } from './server/baileysManager.ts';
 import { startCampaignWorker } from './server/campaignWorker.ts';
 import { refreshExpiringGatewayTokens } from './server/gatewayOAuth.ts';
-import { initStore } from './server/store.ts';
+import { initStore, startDatabaseKeepAliveScheduler } from './server/store.ts';
 
 process.on('uncaughtException', (err) => {
   console.error('[Process][uncaughtException] Erro não capturado (processo mantido ativo):', err);
@@ -27,6 +27,7 @@ process.on('unhandledRejection', (reason) => {
 
 async function startServer() {
   await initStore();
+  startDatabaseKeepAliveScheduler();
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 

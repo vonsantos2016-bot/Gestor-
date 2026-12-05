@@ -466,6 +466,72 @@ export function persistStore(): void {
   }
 }
 
+let keepAliveTimer: NodeJS.Timeout | null = null;
+
+export async function pingDatabaseKeepAlive(): Promise<{
+  success: boolean;
+  mode?: 'postgres' | 'supabase';
+  message?: string;
+}> {
+  if (!pgPool && !supabaseClient) {
+    return { success: false, message: 'Nenhuma conexão ativa com PostgreSQL ou Supabase.' };
+  }
+
+  try {
+    if (pgPool) {
+      await pgPool.query('SELECT 1');
+      console.log('[Supabase Keep-Alive] Ping executado com sucesso.');
+      return { success: true, mode: 'postgres' };
+    }
+
+    if (supabaseClient) {
+      const { error } = await supabaseClient
+        .from('painelsync_store')
+        .select('id')
+        .limit(1);
+
+      if (error) {
+        console.warn('[Supabase Keep-Alive] Aviso ao executar ping no Supabase:', error.message);
+        return { success: false, mode: 'supabase', message: error.message };
+      }
+
+      console.log('[Supabase Keep-Alive] Ping executado com sucesso.');
+      return { success: true, mode: 'supabase' };
+    }
+
+    return { success: false, message: 'Driver de banco não configurado.' };
+  } catch (err) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[Supabase Keep-Alive] Falha momentânea no ping (servidor mantido ativo): ${errorMsg}`,
+    );
+    return { success: false, message: errorMsg };
+  }
+}
+
+export function startDatabaseKeepAliveScheduler(): void {
+  if (keepAliveTimer) return;
+
+  // Disparo inicial na inicialização do servidor
+  void pingDatabaseKeepAlive();
+
+  // Execução periódica a cada 24 horas (86.400.000 ms) para evitar pausa por inatividade
+  keepAliveTimer = setInterval(() => {
+    void pingDatabaseKeepAlive();
+  }, 24 * 60 * 60 * 1000);
+
+  if (typeof keepAliveTimer.unref === 'function') {
+    keepAliveTimer.unref();
+  }
+}
+
+export function stopDatabaseKeepAliveScheduler(): void {
+  if (keepAliveTimer) {
+    clearInterval(keepAliveTimer);
+    keepAliveTimer = null;
+  }
+}
+
 export function getDb(): DatabaseState {
   return state;
 }

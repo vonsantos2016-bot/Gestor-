@@ -95,6 +95,7 @@ import {
   isCustomerNotDeleted,
   newId,
   persistStore,
+  pingDatabaseKeepAlive,
   resetBotSessionForNewCharge,
   seedWorkspaceForSuperAdmin,
 } from './store.ts';
@@ -6065,6 +6066,12 @@ export function createApiRouter(): express.Router {
       return;
     }
     res.json({ success: true, message: 'Backup restaurado com sucesso!' });
+  });
+
+  // POST /api/admin/system/keep-alive
+  router.post('/admin/system/keep-alive', requireSuperAdmin, async (_req: AuthenticatedRequest, res) => {
+    const result = await pingDatabaseKeepAlive();
+    res.json(result);
   });
 
   // =========================================================================

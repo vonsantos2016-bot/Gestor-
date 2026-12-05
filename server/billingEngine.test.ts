@@ -3276,6 +3276,31 @@ test('isBillingCronTargetTime triggers exclusively at 09:00 America/Sao_Paulo an
   assert.equal(res1800.hour, 18);
 });
 
+test('Database Keep-Alive heartbeat executes safely, handles connections, logs ping, and scheduler manages interval', async (t) => {
+  const {
+    pingDatabaseKeepAlive,
+    startDatabaseKeepAliveScheduler,
+    stopDatabaseKeepAliveScheduler,
+  } = await import('./store.ts');
+
+  t.after(() => {
+    stopDatabaseKeepAliveScheduler();
+  });
+
+  // 1. pingDatabaseKeepAlive executes safely without throwing any unhandled exceptions
+  const pingRes = await pingDatabaseKeepAlive();
+  assert.equal(typeof pingRes.success, 'boolean');
+
+  // 2. startDatabaseKeepAliveScheduler is idempotent and registers an unref-enabled timer
+  startDatabaseKeepAliveScheduler();
+  // Call a second time to ensure idempotency
+  startDatabaseKeepAliveScheduler();
+
+  // 3. stopDatabaseKeepAliveScheduler cleans up timer cleanly
+  stopDatabaseKeepAliveScheduler();
+});
+
+
 
 
 

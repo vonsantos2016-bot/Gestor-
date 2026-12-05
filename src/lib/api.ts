@@ -231,6 +231,26 @@ export const api = {
     }),
   deleteServer: (id: string) =>
     request<{ deleted: boolean }>(`/api/servers/${id}`, { method: 'DELETE' }),
+  createBridgeToken: (id: string) =>
+    request<{
+      ok: boolean;
+      bridgeToken: string;
+      expiresAt: string;
+      expiresInSeconds: number;
+      serverUrl: string;
+      bridgeUrl: string;
+      bookmarkletScript: string;
+    }>(`/api/servers/${id}/bridge-token`, { method: 'POST' }),
+  getBridgeStatus: (id: string, bridgeToken?: string) => {
+    const qs = bridgeToken ? `?bridgeToken=${encodeURIComponent(bridgeToken)}` : '';
+    return request<{
+      ok: boolean;
+      connected: boolean;
+      server: ServerItem;
+      stage?: ServerConnectionStage;
+      stageLabel?: string;
+    }>(`/api/servers/${id}/bridge-status${qs}`);
+  },
   testServerConnection: (id: string) =>
     request<{
       ok: boolean;

@@ -49,8 +49,8 @@ const MIN_FREE_RAM_BYTES = 160 * 1024 * 1024; // 160 MB safety floor
 const MAX_ATTEMPTS_PER_TEST = 2;
 const HTTP_TIMEOUT_MS = 15_000;
 const STAGE_TIMEOUT_MS = 15_000;
-const STAGE_2_TIMEOUT_MS = 28_000;
-const BROWSER_NAV_TIMEOUT_MS = 15_000;
+const STAGE_2_TIMEOUT_MS = 45_000;
+const BROWSER_NAV_TIMEOUT_MS = 25_000;
 
 const CHROME_STEALTH_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -391,11 +391,11 @@ function isInvalidCredentialsMessage(status: number, bodyText: string, json: unk
   return explicitAuthError && (status === 400 || status === 401 || status === 422 || status === 200);
 }
 
-function encryptAdvancedSession(server: ServerRecord, session: AdvancedSessionData): void {
+export function encryptAdvancedSession(server: ServerRecord, session: AdvancedSessionData): void {
   server.advancedSessionEnc = encryptSecret(JSON.stringify(session));
 }
 
-function decryptAdvancedSession(server: ServerRecord): AdvancedSessionData | null {
+export function decryptAdvancedSession(server: ServerRecord): AdvancedSessionData | null {
   if (!server.advancedSessionEnc) return null;
   const raw = decryptSecret(server.advancedSessionEnc);
   if (!raw) return null;
@@ -408,11 +408,11 @@ function decryptAdvancedSession(server: ServerRecord): AdvancedSessionData | nul
   }
 }
 
-function encryptLearnedRecipe(server: ServerRecord, recipe: LearnedRecipeData): void {
+export function encryptLearnedRecipe(server: ServerRecord, recipe: LearnedRecipeData): void {
   server.learnedRecipeEnc = encryptSecret(JSON.stringify(recipe));
 }
 
-function decryptLearnedRecipe(server: ServerRecord): LearnedRecipeData | null {
+export function decryptLearnedRecipe(server: ServerRecord): LearnedRecipeData | null {
   if (!server.learnedRecipeEnc) return null;
   const raw = decryptSecret(server.learnedRecipeEnc);
   if (!raw) return null;
@@ -477,6 +477,10 @@ export function resolveServerProxyUrl(server: ServerRecord): string | undefined 
 }
 
 export function resolveRemoteBrowserWsEndpoint(server: ServerRecord): string | undefined {
+  const direct = (server as any).remoteBrowserWsUrl;
+  if (typeof direct === 'string' && direct.trim()) {
+    return direct.trim();
+  }
   const perServer = decryptSecret(server.credentials.remoteBrowserWsEnc || '').trim();
   if (perServer) return perServer;
   const db = getDb();
@@ -484,7 +488,10 @@ export function resolveRemoteBrowserWsEndpoint(server: ServerRecord): string | u
   const perTenant = tenant?.remoteBrowserWsEnc ? decryptSecret(tenant.remoteBrowserWsEnc).trim() : '';
   if (perTenant) return perTenant;
   const globalCreds = resolvePlatformCredentials(db);
-  return globalCreds.remoteBrowserWsUrl.trim() || undefined;
+  const globalWs = globalCreds.remoteBrowserWsUrl.trim();
+  if (globalWs) return globalWs;
+  const envWs = (process.env.BROWSER_WS_ENDPOINT || '').trim();
+  return envWs || undefined;
 }
 
 export interface ParsedManualSessionInput {
@@ -571,6 +578,233 @@ export function parseManualSessionInput(rawInput: string): ParsedManualSessionIn
     bearerToken,
     userAgent,
     extraHeaders: Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined,
+  };
+}
+
+export interface BridgeTokenRecord {
+  token: string;
+  serverId: string;
+  tenantId: string;
+  createdAt: number;
+  expiresAt: number;
+  connected: boolean;
+  connectedAt?: number;
+}
+
+const bridgeTokens = new Map<string, BridgeTokenRecord>();
+
+export function createBridgeToken(serverId: string, tenantId: string): {
+  token: string;
+  expiresAt: string;
+  expiresInSeconds: number;
+} {
+  const now = Date.now();
+  for (const [t, entry] of bridgeTokens.entries()) {
+    if (entry.expiresAt < now) {
+      bridgeTokens.delete(t);
+    }
+  }
+
+  const token = `brg_${crypto.randomBytes(24).toString('hex')}`;
+  const expiresInMs = 15 * 60 * 1000; // 15 minutes
+  const expiresAt = now + expiresInMs;
+
+  bridgeTokens.set(token, {
+    token,
+    serverId,
+    tenantId,
+    createdAt: now,
+    expiresAt,
+    connected: false,
+  });
+
+  return {
+    token,
+    expiresAt: new Date(expiresAt).toISOString(),
+    expiresInSeconds: 900,
+  };
+}
+
+export function getBridgeTokenRecord(token: string): BridgeTokenRecord | null {
+  const entry = bridgeTokens.get(token);
+  if (!entry) return null;
+  if (entry.expiresAt < Date.now()) {
+    bridgeTokens.delete(token);
+    return null;
+  }
+  return entry;
+}
+
+export function getLatestBridgeTokenForServer(serverId: string, tenantId: string): BridgeTokenRecord | null {
+  let latest: BridgeTokenRecord | null = null;
+  const now = Date.now();
+  for (const entry of bridgeTokens.values()) {
+    if (entry.serverId === serverId && entry.tenantId === tenantId && entry.expiresAt >= now) {
+      if (!latest || entry.createdAt > latest.createdAt) {
+        latest = entry;
+      }
+    }
+  }
+  return latest;
+}
+
+export function buildBridgeBookmarkletScript(bridgeUrl: string, bridgeToken: string): string {
+  return `javascript:(function(){try{var u='${bridgeUrl}',t='${bridgeToken}',ls={},ss={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k)ls[k]=localStorage.getItem(k);}for(var j=0;j<sessionStorage.length;j++){var sk=sessionStorage.key(j);if(sk)ss[sk]=sessionStorage.getItem(sk);}var b=document.createElement('div');b.style.cssText='position:fixed;top:20px;right:20px;z-index:9999999;background:#0f172a;color:#fff;padding:14px 20px;border-radius:10px;box-shadow:0 10px 25px rgba(0,0,0,0.4);font-family:system-ui,sans-serif;font-size:13px;font-weight:600;border:2px solid #3b82f6;display:flex;align-items:center;gap:8px;';b.innerHTML='<span>&#x26A1; PainelSync: Sincronizando sess&atilde;o...</span>';document.body.appendChild(b);fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},mode:'cors',body:JSON.stringify({bridgeToken:t,originUrl:window.location.href,cookieHeader:document.cookie||'',localStorage:ls,sessionStorage:ss,userAgent:navigator.userAgent})}).then(function(r){return r.json();}).then(function(d){if(d.ok){b.style.borderColor='#22c55e';b.style.background='#064e3b';b.innerHTML='<span>&#x2705; PainelSync: Conectado com sucesso! Fechando...</span>';setTimeout(function(){window.close();},1200);}else{b.style.borderColor='#ef4444';b.style.background='#7f1d1d';b.innerHTML='<span>&#x274C; Erro: '+(d.error||'Falha na ponte.')+'</span>';}}).catch(function(e){b.style.borderColor='#ef4444';b.style.background='#7f1d1d';b.innerHTML='<span>&#x274C; Falha de conex&atilde;o: '+e.message+'</span>';});}catch(err){alert('PainelSync erro: '+err.message);}})();`;
+}
+
+export function applyBridgeSessionToServer(
+  server: ServerRecord,
+  payload: {
+    originUrl?: string;
+    cookies?: string | StoredCookieEntry[];
+    cookieHeader?: string;
+    localStorage?: Record<string, string>;
+    sessionStorage?: Record<string, string>;
+    userAgent?: string;
+    bearerToken?: string;
+  },
+): {
+  ok: boolean;
+  extractedToken?: string;
+  cookiesCount: number;
+  localStorageKeysCount: number;
+  message: string;
+} {
+  const origin = payload.originUrl ? new URL(payload.originUrl).origin : server.url;
+
+  // Process cookies
+  let rawCookieHeader = payload.cookieHeader || '';
+  let storedCookies: StoredCookieEntry[] = [];
+  if (typeof payload.cookies === 'string') {
+    rawCookieHeader = rawCookieHeader ? `${rawCookieHeader}; ${payload.cookies}` : payload.cookies;
+  } else if (Array.isArray(payload.cookies)) {
+    storedCookies = payload.cookies.filter((c) => c && c.name);
+    if (!rawCookieHeader && storedCookies.length > 0) {
+      rawCookieHeader = storedCookies.map((c) => `${c.name}=${c.value}`).join('; ');
+    }
+  }
+
+  if (rawCookieHeader && storedCookies.length === 0) {
+    storedCookies = parseRawCookieHeaderPairs(rawCookieHeader);
+  }
+
+  // Process localStorage & sessionStorage
+  const cleanLocalStorage: Record<string, string> = {};
+  if (payload.localStorage && typeof payload.localStorage === 'object') {
+    for (const [k, v] of Object.entries(payload.localStorage)) {
+      if (typeof v === 'string') cleanLocalStorage[k] = v;
+    }
+  }
+
+  const cleanSessionStorage: Record<string, string> = {};
+  if (payload.sessionStorage && typeof payload.sessionStorage === 'object') {
+    for (const [k, v] of Object.entries(payload.sessionStorage)) {
+      if (typeof v === 'string') cleanSessionStorage[k] = v;
+    }
+  }
+
+  // Extract tokens automatically (token, access_token, jwt, auth_token, etc.)
+  let extractedToken = payload.bearerToken ? normalizeTokenValue(payload.bearerToken) : undefined;
+  const TOKEN_KEY_REGEX = /^(?:access_?token|jwt|token|auth_?token|bearer_?token|id_?token|session_?token|admin_?token)$/i;
+
+  if (!extractedToken) {
+    for (const [key, value] of Object.entries(cleanLocalStorage)) {
+      if (TOKEN_KEY_REGEX.test(key) && typeof value === 'string' && value.length > 8) {
+        extractedToken = normalizeTokenValue(value);
+        if (extractedToken) break;
+      }
+      if (typeof value === 'string' && (value.startsWith('{') || value.startsWith('['))) {
+        try {
+          const parsed = JSON.parse(value);
+          if (parsed && typeof parsed === 'object') {
+            for (const [subKey, subVal] of Object.entries(parsed)) {
+              if (TOKEN_KEY_REGEX.test(subKey) && typeof subVal === 'string' && subVal.length > 8) {
+                extractedToken = normalizeTokenValue(subVal);
+                if (extractedToken) break;
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (extractedToken) break;
+    }
+  }
+
+  if (!extractedToken) {
+    for (const [key, value] of Object.entries(cleanSessionStorage)) {
+      if (TOKEN_KEY_REGEX.test(key) && typeof value === 'string' && value.length > 8) {
+        extractedToken = normalizeTokenValue(value);
+        if (extractedToken) break;
+      }
+    }
+  }
+
+  if (!extractedToken) {
+    for (const c of storedCookies) {
+      if (/^(?:access_?token|jwt|token|auth_?token|session)$/i.test(c.name) && c.value.length > 16) {
+        extractedToken = normalizeTokenValue(c.value);
+        if (extractedToken) break;
+      }
+    }
+  }
+
+  const session: AdvancedSessionData = {
+    cookies: storedCookies,
+    cookieHeader: rawCookieHeader,
+    bearerToken: extractedToken,
+    localStorageData: Object.keys(cleanLocalStorage).length > 0 ? cleanLocalStorage : undefined,
+    sessionStorageData: Object.keys(cleanSessionStorage).length > 0 ? cleanSessionStorage : undefined,
+    userAgent: payload.userAgent || CHROME_STEALTH_UA,
+    origin,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const recipe: LearnedRecipeData = {
+    stageSource: 'MANUAL_SESSION',
+    authMethod: extractedToken ? 'JWT_BEARER' : 'COOKIE_SESSION',
+    architecture: 'Painel Conectado (Janela Auxiliar)',
+    loginUrl: payload.originUrl || server.url,
+    loginMethod: 'POST',
+    updatedAt: new Date().toISOString(),
+  };
+
+  encryptAdvancedSession(server, session);
+  encryptLearnedRecipe(server, recipe);
+
+  server.status = 'CONNECTED';
+  server.lastConnectionStage = 'STAGE_2_BROWSER_AI';
+  server.lastStageSummary = 'Conectado via Janela de Login Auxiliar (Ponte 1-Clique)';
+  server.lastSyncAt = new Date().toISOString();
+  server.updatedAt = server.lastSyncAt;
+  server.lastLatencyMs = 80;
+  persistStore();
+
+  addIntegrationLog({
+    tenantId: server.tenantId,
+    action: 'TEST_CONNECTION',
+    engine: 'ADVANCED_AI',
+    status: 'SUCCESS',
+    summary: `Conexão via Janela de Login Conectada sincronizada com sucesso para "${server.name}". ${storedCookies.length} cookie(s), ${Object.keys(cleanLocalStorage).length} chave(s) de storage.`,
+    durationMs: 80,
+    sandbox: server.sandbox,
+    errorScreenshot: null,
+    metadata: {
+      serverId: server.id,
+      stage: 'BRIDGE_CONNECT',
+      cookiesCount: storedCookies.length,
+      hasToken: Boolean(extractedToken),
+      localStorageKeys: Object.keys(cleanLocalStorage).length,
+    },
+  });
+
+  return {
+    ok: true,
+    extractedToken,
+    cookiesCount: storedCookies.length,
+    localStorageKeysCount: Object.keys(cleanLocalStorage).length,
+    message: 'Sessão conectada e criptografada com sucesso no PainelSync!',
   };
 }
 
@@ -3191,15 +3425,16 @@ async function runStage2BrowserWithAi(server: ServerRecord): Promise<{
 
       await page.goto(ssrf.normalizedUrl!, {
         waitUntil: 'domcontentloaded',
-        timeout: BROWSER_NAV_TIMEOUT_MS,
+        timeout: 25_000,
       });
-      await humanPause(900, 1400);
+      // Aguarde 6 segundos para que desafios automáticos da Cloudflare (Turnstile/Managed Challenge) resolvam silenciosamente no navegador remoto real
+      await humanPause(6000, 6000);
 
-      // Wait up to 12s (5 x 2.4s) for automatic Cloudflare JS challenge resolution
-      for (let cfWait = 0; cfWait < 5; cfWait += 1) {
+      // Verificação complementar caso o desafio demande tempo adicional
+      for (let cfWait = 0; cfWait < 3; cfWait += 1) {
         const currentHtml = await page.content().catch(() => '');
         if (!isCloudflareOrWafChallenge(200, currentHtml)) break;
-        await humanPause(2200, 2500);
+        await humanPause(2000, 2500);
       }
 
       const postChallengeHtml = await page.content().catch(() => '');
@@ -3866,7 +4101,7 @@ export async function runAdvancedCascadeConnection(
     server.lastConnectionStage = 'STAGE_1_HTTP';
     const blockedStatus = stage1.httpStatus || (stage1.sawCloudflare403 ? 403 : 502);
     server.lastStageSummary = remoteWs
-      ? `Estágio 1 bloqueado (HTTP ${blockedStatus}) -> Executando Estágio 2 via Navegador Remoto...`
+      ? 'Estágio 1 barrado pelo Cloudflare (403) -> Iniciando Estágio 2 no Navegador Remoto...'
       : `Estágio 1 bloqueado (HTTP ${blockedStatus}) -> Executando Estágio 2 (Navegador + IA)...`;
     persistStore();
 
@@ -3933,8 +4168,9 @@ export async function runAdvancedCascadeConnection(
     // When a remote browser WebSocket was configured and attempted:
     if (remoteWs) {
       if (stage2.sawCloudflare403) {
+        const cfMsg = `${CLOUDFLARE_403_GUIDANCE} Ou use a Janela de Login Conectada (Anti-Cloudflare) para sincronizar em 1 clique.`;
         server.lastConnectionStage = 'FAILED';
-        server.lastStageSummary = CLOUDFLARE_403_GUIDANCE;
+        server.lastStageSummary = cfMsg;
         persistStore();
         return {
           ok: false,
@@ -3945,7 +4181,7 @@ export async function runAdvancedCascadeConnection(
           httpStatus: 403,
           recordsFound: null,
           detectedFields: [],
-          message: CLOUDFLARE_403_GUIDANCE,
+          message: cfMsg,
         };
       }
 
@@ -3953,8 +4189,9 @@ export async function runAdvancedCascadeConnection(
       // expose the exact exception message rather than masking as generic Stage 1 403 error.
       const failureMsg = stage2.message || 'Falha ao conectar no navegador remoto (Estágio 2).';
       const failureLabel = stage2.stageLabel || 'Erro no Browser Remoto WebSocket (Estágio 2)';
+      const enrichedMsg = `${failureMsg} Dica: Você também pode sincronizar em 1 clique abrindo a Janela de Login Conectada (Anti-Cloudflare).`;
       server.lastConnectionStage = 'FAILED';
-      server.lastStageSummary = failureMsg;
+      server.lastStageSummary = enrichedMsg;
       persistStore();
       return {
         ok: false,
@@ -3965,7 +4202,7 @@ export async function runAdvancedCascadeConnection(
         httpStatus: stage2.httpStatus ?? 502,
         recordsFound: null,
         detectedFields: [],
-        message: failureMsg,
+        message: enrichedMsg,
       };
     }
 
@@ -4065,6 +4302,131 @@ export function isAdvancedConnectionJobRunning(serverId: string): boolean {
   return activeAdvancedConnectionJobs.has(serverId);
 }
 
+export async function connectAndLearn(
+  server: ServerRecord,
+  tenantId?: string,
+  options?: { forceRefresh?: boolean },
+): Promise<AdvancedConnectionTestResult & { latencyMs: number }> {
+  server.status = 'CONNECTING';
+  server.lastStageSummary = 'Conectando via IA (Estágios 1/2)...';
+  server.updatedAt = new Date().toISOString();
+  persistStore();
+
+  const startedAt = Date.now();
+  try {
+    const result = await runAdvancedCascadeConnection(server, { forceRefresh: true, ...options });
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    const db = getDb();
+    const target = db.servers.find((s) => s.id === server.id && (tenantId ? s.tenantId === tenantId : true));
+    const srv = target || server;
+
+    srv.lastLatencyMs = latencyMs;
+    if (result.ok) {
+      srv.status = 'CONNECTED';
+      if (result.creditsRemaining !== undefined) {
+        const keepExistingFraction =
+          result.creditsRemaining % 1 === 0 &&
+          srv.creditsRemaining % 1 !== 0 &&
+          Math.floor(srv.creditsRemaining) === result.creditsRemaining;
+        if (!keepExistingFraction) {
+          srv.creditsRemaining = result.creditsRemaining;
+        }
+        if (srv.creditsRemaining > srv.creditsTotal) {
+          srv.creditsTotal = srv.creditsRemaining;
+        }
+      }
+      srv.lastSyncAt = new Date().toISOString();
+      srv.updatedAt = srv.lastSyncAt;
+      srv.lastConnectionStage = result.stage;
+      srv.lastStageSummary = result.stageLabel;
+      persistStore();
+
+      addIntegrationLog({
+        tenantId: srv.tenantId,
+        action: 'TEST_CONNECTION',
+        engine: result.stage || 'ADVANCED_AI',
+        status: srv.sandbox ? 'SANDBOX' : 'SUCCESS',
+        summary: `${result.stageLabel} — "${srv.name}" (Latência: ${latencyMs}ms)`,
+        durationMs: latencyMs,
+        sandbox: srv.sandbox,
+        errorScreenshot: null,
+        metadata: {
+          serverId: srv.id,
+          httpStatus: result.httpStatus ?? null,
+          creditsRemaining: srv.creditsRemaining,
+          recordsFound: result.recordsFound ?? null,
+          stage: result.stage,
+          usedGemini: Boolean(result.usedGemini),
+          latencyMs,
+        },
+      });
+    } else {
+      srv.status = 'ERROR';
+      srv.updatedAt = new Date().toISOString();
+      srv.lastConnectionStage = result.stage || 'FAILED';
+      srv.lastStageSummary = result.message || 'Falha ao conectar via Modo Avançado.';
+      persistStore();
+
+      addIntegrationLog({
+        tenantId: srv.tenantId,
+        action: 'TEST_CONNECTION',
+        engine: result.stage || 'ADVANCED_AI',
+        status: 'ERROR',
+        summary: srv.lastStageSummary,
+        durationMs: latencyMs,
+        sandbox: false,
+        errorScreenshot: null,
+        metadata: {
+          serverId: srv.id,
+          httpStatus: result.httpStatus ?? null,
+          stage: result.stage,
+          latencyMs,
+        },
+      });
+    }
+
+    return {
+      ...result,
+      latencyMs,
+    };
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    const msg = err instanceof Error ? err.message : 'Erro inesperado na conexão do Modo Avançado.';
+    const db = getDb();
+    const target = db.servers.find((s) => s.id === server.id && (tenantId ? s.tenantId === tenantId : true));
+    const srv = target || server;
+    srv.status = 'ERROR';
+    srv.updatedAt = new Date().toISOString();
+    srv.lastLatencyMs = latencyMs;
+    srv.lastConnectionStage = 'FAILED';
+    srv.lastStageSummary = msg;
+    persistStore();
+
+    addIntegrationLog({
+      tenantId: srv.tenantId,
+      action: 'TEST_CONNECTION',
+      engine: 'ADVANCED_AI',
+      status: 'ERROR',
+      summary: msg,
+      durationMs: latencyMs,
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: { serverId: srv.id, latencyMs },
+    });
+
+    return {
+      ok: false,
+      stage: 'FAILED',
+      stageLabel: 'Erro na cascata IA',
+      httpStatus: 500,
+      recordsFound: null,
+      detectedFields: [],
+      message: msg,
+      latencyMs,
+    };
+  }
+}
+
 export function startAdvancedConnectionJob(
   server: ServerRecord,
   options?: { forceRefresh?: boolean },
@@ -4073,122 +4435,10 @@ export function startAdvancedConnectionJob(
     return { started: false, alreadyRunning: true };
   }
 
-  server.status = 'CONNECTING';
-  server.lastStageSummary = 'Conectando via IA (Estágios 1/2)...';
-  server.updatedAt = new Date().toISOString();
-  persistStore();
-
-  const startedAt = Date.now();
-  const jobPromise = (async (): Promise<AdvancedConnectionTestResult> => {
-    try {
-      const result = await runAdvancedCascadeConnection(server, options);
-      const db = getDb();
-      const target = db.servers.find((s) => s.id === server.id && s.tenantId === server.tenantId);
-      if (!target) {
-        return result;
-      }
-
-      if (result.ok) {
-        target.status = 'CONNECTED';
-        if (result.creditsRemaining !== undefined) {
-          const keepExistingFraction =
-            result.creditsRemaining % 1 === 0 &&
-            target.creditsRemaining % 1 !== 0 &&
-            Math.floor(target.creditsRemaining) === result.creditsRemaining;
-          if (!keepExistingFraction) {
-            target.creditsRemaining = result.creditsRemaining;
-          }
-          if (target.creditsRemaining > target.creditsTotal) {
-            target.creditsTotal = target.creditsRemaining;
-          }
-        }
-        target.lastSyncAt = new Date().toISOString();
-        target.updatedAt = target.lastSyncAt;
-        target.lastLatencyMs = Math.max(1, Date.now() - startedAt);
-        target.lastConnectionStage = result.stage;
-        target.lastStageSummary = result.stageLabel;
-        persistStore();
-
-        addIntegrationLog({
-          tenantId: target.tenantId,
-          action: 'TEST_CONNECTION',
-          engine: result.stage || 'ADVANCED_AI',
-          status: target.sandbox ? 'SANDBOX' : 'SUCCESS',
-          summary: `${result.stageLabel} — "${target.name}"`,
-          durationMs: Date.now() - startedAt,
-          sandbox: target.sandbox,
-          errorScreenshot: null,
-          metadata: {
-            serverId: target.id,
-            httpStatus: result.httpStatus ?? null,
-            creditsRemaining: target.creditsRemaining,
-            recordsFound: result.recordsFound ?? null,
-            stage: result.stage,
-            usedGemini: Boolean(result.usedGemini),
-          },
-        });
-      } else {
-        target.status = 'ERROR';
-        target.updatedAt = new Date().toISOString();
-        target.lastLatencyMs = Math.max(1, Date.now() - startedAt);
-        target.lastConnectionStage = result.stage || 'FAILED';
-        target.lastStageSummary = result.message || 'Falha ao conectar via Modo Avançado.';
-        persistStore();
-
-        addIntegrationLog({
-          tenantId: target.tenantId,
-          action: 'TEST_CONNECTION',
-          engine: result.stage || 'ADVANCED_AI',
-          status: 'ERROR',
-          summary: target.lastStageSummary,
-          durationMs: Date.now() - startedAt,
-          sandbox: false,
-          errorScreenshot: null,
-          metadata: {
-            serverId: target.id,
-            httpStatus: result.httpStatus ?? null,
-            stage: result.stage,
-          },
-        });
-      }
-
-      return result;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erro inesperado na conexão em segundo plano.';
-      const db = getDb();
-      const target = db.servers.find((s) => s.id === server.id && s.tenantId === server.tenantId);
-      if (target) {
-        target.status = 'ERROR';
-        target.updatedAt = new Date().toISOString();
-        target.lastConnectionStage = 'FAILED';
-        target.lastStageSummary = msg;
-        persistStore();
-
-        addIntegrationLog({
-          tenantId: target.tenantId,
-          action: 'TEST_CONNECTION',
-          engine: 'ADVANCED_AI',
-          status: 'ERROR',
-          summary: msg,
-          durationMs: Date.now() - startedAt,
-          sandbox: false,
-          errorScreenshot: null,
-          metadata: { serverId: target.id },
-        });
-      }
-      return {
-        ok: false,
-        stage: 'FAILED',
-        stageLabel: 'Erro na cascata IA',
-        httpStatus: 500,
-        recordsFound: null,
-        detectedFields: [],
-        message: msg,
-      };
-    } finally {
+  const jobPromise = connectAndLearn(server, server.tenantId, options)
+    .finally(() => {
       activeAdvancedConnectionJobs.delete(server.id);
-    }
-  })();
+    });
 
   activeAdvancedConnectionJobs.set(server.id, jobPromise);
   return { started: true, alreadyRunning: false };

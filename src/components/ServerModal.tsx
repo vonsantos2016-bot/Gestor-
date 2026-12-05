@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Cpu,
+  ExternalLink,
   Loader2,
   Plug,
   Server,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { ServerConnectionMode, ServerConnectionStage, ServerItem } from '../types';
+import { BridgeLoginModal } from './BridgeLoginModal';
 
 interface ServerModalProps {
   open: boolean;
@@ -48,6 +50,54 @@ export function ServerModal({
   const [errorStageLabel, setErrorStageLabel] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [successStage, setSuccessStage] = useState<ServerConnectionStage | null>(null);
+  const [bridgeTargetServer, setBridgeTargetServer] = useState<ServerItem | null>(null);
+  const [savingDraftForBridge, setSavingDraftForBridge] = useState(false);
+
+  const handleOpenBridge = async () => {
+    setError(null);
+    if (server) {
+      setBridgeTargetServer(server);
+      return;
+    }
+    const cleanUrl = url.trim();
+    if (!cleanUrl) {
+      setError('Informe a URL do painel para abrir a Janela de Login Direto.');
+      return;
+    }
+    if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
+      setError('A URL deve começar com https:// ou http://');
+      return;
+    }
+    setSavingDraftForBridge(true);
+    try {
+      const serverName = name.trim() || extractDomainName(cleanUrl);
+      const created = await api.createServer({
+        name: serverName,
+        type: 'CUSTOM',
+        url: cleanUrl,
+        clientsPath: normalizeRoutePathInput(clientsPath),
+        configPath: normalizeRoutePathInput(configPath),
+        integrationMode: 'WEB_SESSION',
+        connectionMode: 'ADVANCED_AI',
+        sandbox,
+        creditsTotal: 500,
+        creditsRemaining: 500,
+        credentials: {
+          username: username.trim() || 'operador',
+          password: password.trim() || 'temporario',
+          apiKey: '',
+          proxy: '',
+          ...(antiBlockEndpoint.trim() ? { antiBlockEndpoint: antiBlockEndpoint.trim() } : {}),
+          ...(manualSessionCookie.trim() ? { manualSessionCookie: manualSessionCookie.trim() } : {}),
+        },
+      });
+      setBridgeTargetServer(created.item);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha ao preparar servidor para o login direto.');
+    } finally {
+      setSavingDraftForBridge(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -389,6 +439,33 @@ export function ServerModal({
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 transition-colors"
                 />
               </div>
+
+              <div className="p-3.5 rounded-xl border border-indigo-200 bg-gradient-to-br from-indigo-50/70 via-white to-indigo-50/30 space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+                      <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                      <span>Janela de Login Conectada (Ponte 1-Clique)</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      Faça login no painel externo pelo seu próprio navegador (contornando 100% qualquer Cloudflare) e sincronize instantaneamente.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleOpenBridge}
+                    disabled={savingDraftForBridge || !url.trim()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    {savingDraftForBridge ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    )}
+                    Abrir Painel para Login Direto
+                  </button>
+                </div>
+              </div>
             </>
           )}
 
@@ -602,6 +679,23 @@ export function ServerModal({
           </div>
         </form>
       </div>
+
+      {bridgeTargetServer && (
+        <BridgeLoginModal
+          open={Boolean(bridgeTargetServer)}
+          server={bridgeTargetServer}
+          onClose={() => setBridgeTargetServer(null)}
+          onConnected={() => {
+            setSuccessStage('STAGE_2_BROWSER_AI');
+            setSuccessMessage('Sessão conectada e sincronizada com sucesso!');
+            setBridgeTargetServer(null);
+            setTimeout(() => {
+              onSaved();
+              onClose();
+            }, 1000);
+          }}
+        />
+      )}
     </div>
   );
 }

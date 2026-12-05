@@ -3,6 +3,7 @@ import test from 'node:test';
 import { executeServerQuickTest, resolveTrialCandidateServers } from './quickTestService.ts';
 import {
   buildRemoteBrowserWsCandidates,
+  connectAndLearn,
   runAdvancedCascadeConnection,
 } from './advancedPanelEngine.ts';
 import { processWhatsappChatbotMessage } from './chatbot.ts';
@@ -341,6 +342,51 @@ test('runAdvancedCascadeConnection escala para Estágio 2 em HTTP 403 e expõe e
       result.stageLabel.includes('WebSocket'),
       `Esperado rótulo do Estágio 2, mas recebeu: "${result.stageLabel}"`,
     );
+  } finally {
+    globalThis.fetch = originalFetch;
+    db.servers = db.servers.filter((s) => s.id !== server.id);
+  }
+});
+
+test('connectAndLearn executa o fluxo síncrono, atualiza status do servidor e retorna latência > 0ms', async () => {
+  const db = getDb();
+  const tenantId = newId('tnt');
+  const now = new Date().toISOString();
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async () => {
+    return new Response('<html><head><title>Attention Required! | Cloudflare</title></head><body>cf-browser-verification</body></html>', {
+      status: 403,
+      headers: { 'cf-ray': 'ray_123456', server: 'cloudflare' },
+    });
+  }) as typeof fetch;
+
+  const server = makeAdvancedServer({
+    id: newId('srv'),
+    tenantId,
+    name: 'Power Teste',
+    url: 'https://93.184.216.34',
+    connectionMode: 'ADVANCED_AI',
+    status: 'UNVERIFIED',
+    credentials: {
+      usernameEnc: encryptSecret('operador_power'),
+      passwordEnc: encryptSecret('senha_power_123'),
+      apiKeyEnc: '',
+      proxyEnc: '',
+      remoteBrowserWsEnc: encryptSecret('wss://production-sfo.browserless.io/chromium?token=bad_token_test'),
+    },
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.servers.push(server);
+
+  try {
+    const result = await connectAndLearn(server, tenantId, { forceRefresh: true });
+    assert.ok(typeof result.latencyMs === 'number');
+    assert.ok(result.latencyMs >= 1, `Latência deve ser >= 1ms, obteve: ${result.latencyMs}`);
+    assert.equal(server.status, 'ERROR');
+    assert.equal(server.lastLatencyMs, result.latencyMs);
+    assert.ok((server.lastStageSummary?.length ?? 0) > 0);
   } finally {
     globalThis.fetch = originalFetch;
     db.servers = db.servers.filter((s) => s.id !== server.id);

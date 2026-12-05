@@ -44,9 +44,16 @@ import {
   resolveServerIntegrationMode,
 } from './adapters/PanelAdapter.ts';
 import {
+  applyBridgeSessionToServer,
+  buildBridgeBookmarkletScript,
+  connectAndLearn,
+  createBridgeToken,
+  getBridgeTokenRecord,
+  getLatestBridgeTokenForServer,
   parseManualSessionInput,
   startAdvancedConnectionJob,
   testRemoteBrowserWsConnection,
+  type BridgeTokenRecord,
 } from './advancedPanelEngine.ts';
 import {
   reconcilePaidPixAndRenew,
@@ -1744,6 +1751,70 @@ export function createApiRouter(): express.Router {
     void handlePagBankOAuthCallback(req, res);
   });
 
+  // OPTIONS & POST /api/servers/bridge-connect (CORS aberto para comunicação da Janela Popup Externa)
+  router.options('/servers/bridge-connect', (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    res.status(204).end();
+  });
+
+  router.post('/servers/bridge-connect', (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+
+    const body = req.body || {};
+    const bridgeToken = typeof body.bridgeToken === 'string' ? body.bridgeToken.trim() : '';
+    if (!bridgeToken) {
+      res.status(400).json({ ok: false, error: 'Token da ponte (bridgeToken) ausente.' });
+      return;
+    }
+
+    const tokenRecord = getBridgeTokenRecord(bridgeToken);
+    if (!tokenRecord) {
+      res.status(400).json({
+        ok: false,
+        error: 'Token da ponte inválido ou expirado (limite de 15 minutos). Gere um novo no PainelSync.',
+      });
+      return;
+    }
+
+    const db = getDb();
+    const server = db.servers.find((s) => s.id === tokenRecord.serverId && s.tenantId === tokenRecord.tenantId);
+    if (!server) {
+      res.status(404).json({ ok: false, error: 'Servidor vinculado à ponte não encontrado.' });
+      return;
+    }
+
+    try {
+      const result = applyBridgeSessionToServer(server, {
+        originUrl: typeof body.originUrl === 'string' ? body.originUrl : undefined,
+        cookies: body.cookies,
+        cookieHeader: typeof body.cookieHeader === 'string' ? body.cookieHeader : undefined,
+        localStorage: body.localStorage && typeof body.localStorage === 'object' ? body.localStorage : undefined,
+        sessionStorage: body.sessionStorage && typeof body.sessionStorage === 'object' ? body.sessionStorage : undefined,
+        userAgent: typeof body.userAgent === 'string' ? body.userAgent : undefined,
+        bearerToken: typeof body.bearerToken === 'string' ? body.bearerToken : undefined,
+      });
+
+      tokenRecord.connected = true;
+      tokenRecord.connectedAt = Date.now();
+
+      res.json({
+        ok: true,
+        success: true,
+        message: 'Sessão conectada e criptografada com sucesso no PainelSync!',
+        serverId: server.id,
+        cookiesCount: result.cookiesCount,
+        hasToken: Boolean(result.extractedToken),
+      });
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : 'Falha ao processar sessão recebida pela ponte.';
+      res.status(500).json({ ok: false, error: errorMsg });
+    }
+  });
+
   // All routes below require valid Bearer JWT
   router.use(requireAuth);
 
@@ -2322,8 +2393,8 @@ export function createApiRouter(): express.Router {
     res.json({ deleted: true });
   });
 
-  // POST /api/servers/:id/test-connection
-  router.post('/servers/:id/test-connection', async (req: AuthenticatedRequest, res) => {
+  // POST /api/servers/:id/test-connection & /api/servers/:id/test
+  router.post(['/servers/:id/test-connection', '/servers/:id/test'], async (req: AuthenticatedRequest, res) => {
     const start = Date.now();
     const tenantId = req.auth!.tenantId;
     const db = getDb();
@@ -2380,19 +2451,38 @@ export function createApiRouter(): express.Router {
         return;
       }
 
-      // Modo Avançado: executa sempre em segundo plano para nunca estourar timeout (502) do proxy
+      // Modo Avançado: executa o motor autônomo completo connectAndLearn
       if (isAdvancedAi) {
         clearStealthRpaCache(server.id);
-        startAdvancedConnectionJob(server, { forceRefresh: true });
-        res.status(200).json({
-          ok: true,
-          success: true,
-          async: true,
+        const result = await connectAndLearn(server, tenantId, { forceRefresh: true });
+        if (result.ok) {
+          res.json({
+            ok: true,
+            success: true,
+            server: sanitizeServer(server),
+            latencyMs: result.latencyMs,
+            recordsFound: result.recordsFound,
+            detectedFields: result.detectedFields,
+            stage: result.stage,
+            stageLabel: result.stageLabel,
+            usedGemini: result.usedGemini,
+            ramStatus: result.ramStatus,
+            message: result.message,
+          });
+          return;
+        }
+
+        res.status(400).json({
+          ok: false,
+          success: false,
           server: sanitizeServer(server),
-          recordsFound: null,
-          detectedFields: [],
-          stage: server.lastConnectionStage,
-          stageLabel: 'Conectando via IA (Estágios 1/2)...',
+          latencyMs: result.latencyMs,
+          error: result.message,
+          message: result.message,
+          stage: result.stage,
+          stageLabel: result.stageLabel,
+          usedGemini: result.usedGemini,
+          ramStatus: result.ramStatus,
         });
         return;
       }
@@ -2530,6 +2620,70 @@ export function createApiRouter(): express.Router {
         log,
       });
     }
+  });
+
+  // POST /api/servers/:id/bridge-token
+  router.post('/servers/:id/bridge-token', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const server = db.servers.find((s) => s.id === req.params.id && s.tenantId === tenantId);
+    if (!server) {
+      res.status(404).json({ ok: false, error: 'Servidor não encontrado.' });
+      return;
+    }
+
+    const tokenInfo = createBridgeToken(server.id, tenantId);
+    const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+    const host = req.get('host') || 'localhost:3000';
+    const bridgeUrl = `${protocol}://${host}/api/servers/bridge-connect`;
+    const bookmarkletScript = buildBridgeBookmarkletScript(bridgeUrl, tokenInfo.token);
+
+    res.json({
+      ok: true,
+      bridgeToken: tokenInfo.token,
+      expiresAt: tokenInfo.expiresAt,
+      expiresInSeconds: tokenInfo.expiresInSeconds,
+      serverUrl: server.url,
+      bridgeUrl,
+      bookmarkletScript,
+    });
+  });
+
+  // GET /api/servers/:id/bridge-status
+  router.get('/servers/:id/bridge-status', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const server = db.servers.find((s) => s.id === req.params.id && s.tenantId === tenantId);
+    if (!server) {
+      res.status(404).json({ ok: false, error: 'Servidor não encontrado.' });
+      return;
+    }
+
+    const tokenParam = String(req.query.bridgeToken || '').trim();
+    let isConnected = false;
+    if (tokenParam) {
+      const tokenRecord = getBridgeTokenRecord(tokenParam);
+      if (tokenRecord && tokenRecord.connected) {
+        isConnected = true;
+      }
+    } else {
+      const latest = getLatestBridgeTokenForServer(server.id, tenantId);
+      if (latest && latest.connected) {
+        isConnected = true;
+      }
+    }
+
+    if (server.status === 'CONNECTED' && Boolean(server.advancedSessionEnc)) {
+      isConnected = true;
+    }
+
+    res.json({
+      ok: true,
+      connected: isConnected,
+      server: sanitizeServer(server),
+      stage: server.lastConnectionStage,
+      stageLabel: server.lastStageSummary,
+    });
   });
 
   // POST /api/servers/:id/quick-test

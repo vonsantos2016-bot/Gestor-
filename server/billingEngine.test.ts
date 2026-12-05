@@ -1275,7 +1275,7 @@ test('Option 5 recognizes Admin/Owner via fromMe, sock.user.id device suffix + 9
   });
   assert.equal(clientDenied.action, 'AI_SUPPORT_DENIED');
 
-  // 2. msg.key.fromMe === true automatically recognizes Owner and activates Option 5
+  // 2. msg.key.fromMe === true MUST NEVER be processed by the chatbot (Priority Zero anti-loop/personal chat protection)
   const fromMeRes = await processWhatsappChatbotMessage({
     tenantId,
     remoteJid: '5571988881111@s.whatsapp.net',
@@ -1283,8 +1283,8 @@ test('Option 5 recognizes Admin/Owner via fromMe, sock.user.id device suffix + 9
     fromMe: true,
     sockUserId: '5571999999999:14@s.whatsapp.net',
   });
-  assert.equal(fromMeRes.action, 'AI_SUPPORT_START');
-  assert.equal(fromMeRes.replyText, 'Em que posso te ajudar hoje?');
+  assert.equal(fromMeRes.ignored, true);
+  assert.ok(fromMeRes.reason?.startsWith('FROM_ME_BLOCKED'));
 
   // 3. remoteJid without 9th digit & with :device suffix matches sock.user.id with 9th digit & :14 suffix
   const sockMatchRes = await processWhatsappChatbotMessage({
@@ -2877,7 +2877,7 @@ test('Invoice Canceled message includes clickable WhatsApp support link without 
   assert.ok(msgCustom.includes('https://wa.me/5511988887777?text=Ol%C3%A1!'));
 });
 
-test('Baileys messages.upsert anti-loop ignores only tracked sentBotMessageIds and processes manual fromMe messages via anti-ban queue', async (t) => {
+test('Baileys messages.upsert enforces Priority Zero fromMe block with 2h human handoff pause, ignores groups/non-notify, and obeys all botTriggerRule modes', async (t) => {
   const { handleBaileysMessagesUpsert, sentBotMessageIds } = await import('./baileysManager.ts');
   const db = getDb();
   const tenantId = newId('tnt_loop');
@@ -2906,17 +2906,14 @@ test('Baileys messages.upsert anti-loop ignores only tracked sentBotMessageIds a
   const wpp = ensureTenantWhatsappConfig(tenantId);
   wpp.active = true;
   wpp.antiBanLevel = 'MODERATE';
+  wpp.botTriggerRule = 'AFTER_COLLECTION_ONLY';
+  wpp.botAiEnabled = true;
 
-  const events: string[] = [];
   const sentMessages: Array<{ jid: string; text?: string; messageId?: string }> = [];
   const fakeSock = {
     user: { id: '5571999999999:1@s.whatsapp.net', lid: '999999999@lid' },
-    readMessages: async () => {
-      events.push('read');
-    },
-    sendPresenceUpdate: async (state: string) => {
-      events.push(`presence:${state}`);
-    },
+    readMessages: async () => undefined,
+    sendPresenceUpdate: async () => undefined,
     sendMessage: async (
       jid: string,
       payload: { text?: string },
@@ -2924,12 +2921,11 @@ test('Baileys messages.upsert anti-loop ignores only tracked sentBotMessageIds a
     ) => {
       const id = opts?.messageId || `FAKE_BOT_${sentMessages.length + 1}`;
       sentMessages.push({ jid, text: payload.text, messageId: id });
-      events.push(`send:${id}`);
       return { key: { id, remoteJid: jid, fromMe: true } };
     },
   };
 
-  // 1. Tracked bot message echoed back with fromMe=true MUST be ignored (no loop)
+  // 1. Tracked bot message echoed back with fromMe=true MUST be ignored without creating handoff pause
   sentBotMessageIds.add('BOT_TRACKED_ECHO_1');
   await handleBaileysMessagesUpsert({
     tenantId,
@@ -2949,8 +2945,14 @@ test('Baileys messages.upsert anti-loop ignores only tracked sentBotMessageIds a
     },
   });
   assert.equal(sentMessages.length, 0);
+  assert.equal(
+    db.whatsappBotSessions.some(
+      (s) => s.tenantId === tenantId && s.whatsappNormalized === '5511988887777',
+    ),
+    false,
+  );
 
-  // 2. Manual owner message in Anotações (@lid without matching ownLidBase) with fromMe=true and untracked ID MUST be processed via anti-ban queue
+  // 2. Manual owner message (fromMe=true, untracked ID) MUST NEVER reply AND must activate 2h humanHandoffUntil pause
   await handleBaileysMessagesUpsert({
     tenantId,
     sock: fakeSock as any,
@@ -2965,45 +2967,6 @@ test('Baileys messages.upsert anti-loop ignores only tracked sentBotMessageIds a
           },
           message: { conversation: 'Oi' },
         },
-      ],
-    },
-  });
-  assert.equal(sentMessages.length, 1);
-  assert.equal(sentMessages[0].jid, '12345678901234@lid');
-  assert.ok(sentMessages[0].text?.includes('1 — Renovar Assinatura'));
-  assert.ok(events.includes('read'));
-  assert.ok(events.includes('presence:composing'));
-  assert.ok(events.includes('presence:paused'));
-
-  // 3. The bot's own reply ID was automatically registered in sentBotMessageIds -> echoing it does NOT loop
-  const botReplyId = sentMessages[0].messageId!;
-  assert.ok(sentBotMessageIds.has(botReplyId));
-  await handleBaileysMessagesUpsert({
-    tenantId,
-    sock: fakeSock as any,
-    upsert: {
-      type: 'notify',
-      messages: [
-        {
-          key: {
-            id: botReplyId,
-            fromMe: true,
-            remoteJid: '12345678901234@lid',
-          },
-          message: { conversation: sentMessages[0].text },
-        },
-      ],
-    },
-  });
-  assert.equal(sentMessages.length, 1);
-
-  // 4. Manual owner message in another chat (fromMe=true, untracked ID, command "1") MUST also process
-  await handleBaileysMessagesUpsert({
-    tenantId,
-    sock: fakeSock as any,
-    upsert: {
-      type: 'notify',
-      messages: [
         {
           key: {
             id: '3EB0_MANUAL_CHAT_02',
@@ -3015,8 +2978,130 @@ test('Baileys messages.upsert anti-loop ignores only tracked sentBotMessageIds a
       ],
     },
   });
-  assert.equal(sentMessages.length, 2);
-  assert.equal(sentMessages[1].jid, '5511977776666@s.whatsapp.net');
+  assert.equal(sentMessages.length, 0);
+
+  const manualSession = db.whatsappBotSessions.find(
+    (s) => s.tenantId === tenantId && s.whatsappNormalized === '5511977776666',
+  );
+  assert.ok(manualSession?.humanHandoffUntil);
+  assert.ok(
+    new Date(manualSession!.humanHandoffUntil!).getTime() > Date.now() + 110 * 60 * 1000,
+  );
+
+  // 3. Even if ALWAYS_ACTIVE is enabled, contact under manual human handoff stays silenced
+  wpp.botTriggerRule = 'ALWAYS_ACTIVE';
+  await handleBaileysMessagesUpsert({
+    tenantId,
+    sock: fakeSock as any,
+    upsert: {
+      type: 'notify',
+      messages: [
+        {
+          key: {
+            id: 'INCOMING_DURING_HANDOFF_1',
+            fromMe: false,
+            remoteJid: '5511977776666@s.whatsapp.net',
+          },
+          message: { conversation: 'Oi, ainda está aí?' },
+        },
+      ],
+    },
+  });
+  assert.equal(sentMessages.length, 0);
+
+  // 4. Groups, status@broadcast, and non-notify events are ignored
+  await handleBaileysMessagesUpsert({
+    tenantId,
+    sock: fakeSock as any,
+    upsert: {
+      type: 'append',
+      messages: [
+        {
+          key: { id: 'OLD_EVENT', fromMe: false, remoteJid: '5511911112222@s.whatsapp.net' },
+          message: { conversation: 'oi' },
+        },
+      ],
+    },
+  });
+  await handleBaileysMessagesUpsert({
+    tenantId,
+    sock: fakeSock as any,
+    upsert: {
+      type: 'notify',
+      messages: [
+        {
+          key: { id: 'GRP_1', fromMe: false, remoteJid: '120363000000@g.us' },
+          message: { conversation: 'oi' },
+        },
+        {
+          key: { id: 'STATUS_1', fromMe: false, remoteJid: 'status@broadcast' },
+          message: { conversation: 'oi' },
+        },
+      ],
+    },
+  });
+  assert.equal(sentMessages.length, 0);
+
+  // 5. AFTER_COLLECTION_ONLY enforces silence for contacts without active collection (even with AI enabled & exact keyword)
+  wpp.botTriggerRule = 'AFTER_COLLECTION_ONLY';
+  await handleBaileysMessagesUpsert({
+    tenantId,
+    sock: fakeSock as any,
+    upsert: {
+      type: 'notify',
+      messages: [
+        {
+          key: { id: 'NO_BILLING_1', fromMe: false, remoteJid: '5511955554444@s.whatsapp.net' },
+          message: { conversation: 'oi' },
+        },
+        {
+          key: { id: 'NO_BILLING_5', fromMe: false, remoteJid: '5571999999999@s.whatsapp.net' },
+          message: { conversation: '5' },
+        },
+      ],
+    },
+  });
+  assert.equal(sentMessages.length, 0);
+
+  // 6. AFTER_COLLECTION_OR_EXACT_MATCH ignores conversational phrases starting with digits ("1 minuto", "2 reais")
+  wpp.botTriggerRule = 'AFTER_COLLECTION_OR_EXACT_MATCH';
+  await handleBaileysMessagesUpsert({
+    tenantId,
+    sock: fakeSock as any,
+    upsert: {
+      type: 'notify',
+      messages: [
+        {
+          key: { id: 'PHRASE_DIGIT_1', fromMe: false, remoteJid: '5511955554444@s.whatsapp.net' },
+          message: { conversation: '1 minuto já te retorno' },
+        },
+        {
+          key: { id: 'PHRASE_DIGIT_2', fromMe: false, remoteJid: '5511955554444@s.whatsapp.net' },
+          message: { conversation: '2 reais de desconto' },
+        },
+      ],
+    },
+  });
+  assert.equal(sentMessages.length, 0);
+
+  // 7. ALWAYS_ACTIVE replies to normal incoming non-fromMe message without handoff pause
+  wpp.botTriggerRule = 'ALWAYS_ACTIVE';
+  await handleBaileysMessagesUpsert({
+    tenantId,
+    sock: fakeSock as any,
+    upsert: {
+      type: 'notify',
+      messages: [
+        {
+          key: { id: 'ALWAYS_ACTIVE_1', fromMe: false, remoteJid: '5511955554444@s.whatsapp.net' },
+          message: { conversation: 'Tudo bem por aí?' },
+        },
+      ],
+    },
+  });
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].jid, '5511955554444@s.whatsapp.net');
+  assert.ok(sentMessages[0].text?.includes('1 — Renovar Assinatura'));
 });
 
 test('Option 0 activates human-agent pause and sending a new invoice (Cobrar no WhatsApp or Billing Rule) clears pause and resets session immediately', async (t) => {

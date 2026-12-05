@@ -5568,6 +5568,7 @@ export function createApiRouter(): express.Router {
     );
     if (session && req.body?.resumeBot) {
       session.pausedUntil = null;
+      session.humanHandoffUntil = null;
     }
     persistStore();
     res.json({ item: alert });

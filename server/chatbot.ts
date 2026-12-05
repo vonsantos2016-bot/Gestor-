@@ -24,7 +24,15 @@ import {
   persistStore,
 } from './store.ts';
 import { getPaymentGatewayStrategy } from './strategies/PaymentGatewayStrategy.ts';
-import type { Customer, OperatorNotification, PixCharge, ServerRecord, Tenant, WhatsappConfig } from './types.ts';
+import type {
+  BotTriggerRule,
+  Customer,
+  OperatorNotification,
+  PixCharge,
+  ServerRecord,
+  Tenant,
+  WhatsappConfig,
+} from './types.ts';
 import { buildPublicPayUrl, formatBrl } from './whatsapp.ts';
 
 function formatBotTemplate(
@@ -301,6 +309,12 @@ export function isChatInAiSupportMode(tenantId: string, remoteJid: string): bool
   if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > Date.now()) {
     return false;
   }
+  if (
+    botSession.humanHandoffUntil &&
+    new Date(botSession.humanHandoffUntil).getTime() > Date.now()
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -314,7 +328,7 @@ function isSenderAdminOwner(params: {
   fromMe?: boolean;
   isFromMeSelfChat?: boolean;
 }): boolean {
-  if (params.fromMe || params.isFromMeSelfChat) return true;
+  if (params.fromMe || params.isFromMeSelfChat) return false;
 
   const db = getDb();
   const senderCandidates = [
@@ -509,6 +523,13 @@ export async function processWhatsappChatbotMessage(
     return { ignored: true, reason: 'Tenant não encontrado.' };
   }
 
+  if (params.fromMe) {
+    return {
+      ignored: true,
+      reason: 'FROM_ME_BLOCKED: Mensagens enviadas pelo próprio aparelho nunca são processadas.',
+    };
+  }
+
   if (
     !remoteJid ||
     remoteJid.includes('@g.us') ||
@@ -572,36 +593,49 @@ export async function processWhatsappChatbotMessage(
   }
 
   const sanitizedText = cleanText.replace(/[\u200B-\u200F\uFEFF]/g, '').trim();
-  const rawCommand = sanitizedText.split(/\s+/)[0] || '';
-  const command = rawCommand.replace(/[^\da-zA-Z]/g, '') || rawCommand;
+  const explicitNumericMatch = sanitizedText.match(
+    /^(?:(?:op[çc][aã]o|opc|n[uú]mero|num)\s*)?([012359])(?:[\s\p{P}\p{S}\p{M}]*)$/iu,
+  );
+  const explicitDigit = explicitNumericMatch?.[1] || '';
   const resolveDirectNumericOption = (
-    text: string,
     aiActive: boolean,
   ): '0' | '1' | '2' | '3' | '5' | '9' | null => {
-    const cleaned = text.replace(/[\u200B-\u200F\uFEFF]/g, '').trim();
-    if (!cleaned) return null;
-    const explicitMatch = cleaned.match(
-      /^(?:(?:op[çc][aã]o|opc|n[uú]mero|num)\s*)?([012359])(?:[\s\p{P}\p{S}\p{M}]*)$/iu,
-    );
-    const candidate = explicitMatch?.[1] || (['0', '1', '2', '3', '5', '9'].includes(command) ? command : '');
-    if (!candidate) return null;
-    if (candidate === '5') {
+    if (!explicitDigit) return null;
+    if (explicitDigit === '5') {
       return aiActive ? '5' : null;
     }
-    if (candidate === '0' || candidate === '1' || candidate === '2' || candidate === '3' || candidate === '9') {
-      return candidate;
+    if (
+      explicitDigit === '0' ||
+      explicitDigit === '1' ||
+      explicitDigit === '2' ||
+      explicitDigit === '3' ||
+      explicitDigit === '9'
+    ) {
+      return explicitDigit;
     }
     return null;
   };
   const isOption5Trigger =
     isAiOption5Enabled &&
-    (command === '5' ||
+    (explicitDigit === '5' ||
       /^5(\s*✨.*)?$/i.test(sanitizedText) ||
       /^(ia|ajuda\s+painel|integrar\s+painel|suporte\s*ia|assistente\s*ia|ajuda\s+gateway|integrar\s+gateway)(\s*✨.*)?$/i.test(
         sanitizedText,
       ));
 
-  if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > nowMs) {
+  const handoffUntilMs = botSession.humanHandoffUntil
+    ? new Date(botSession.humanHandoffUntil).getTime()
+    : 0;
+  const pausedUntilMs = botSession.pausedUntil ? new Date(botSession.pausedUntil).getTime() : 0;
+  const hasActiveHumanHandoff = Number.isFinite(handoffUntilMs) && handoffUntilMs > nowMs;
+  const hasActiveBotPause = Number.isFinite(pausedUntilMs) && pausedUntilMs > nowMs;
+
+  if (hasActiveHumanHandoff) {
+    persistStore();
+    return { ignored: true, reason: 'BOT_PAUSED', whatsappNormalized };
+  }
+
+  if (hasActiveBotPause) {
     if (isOption5Trigger) {
       botSession.pausedUntil = null;
     } else {
@@ -619,7 +653,11 @@ export async function processWhatsappChatbotMessage(
 
   const sentPendingInvoices = customer
     ? db.invoices.filter(
-        (inv) => inv.customerId === customer.id && inv.whatsappSent && inv.status === 'PENDING',
+        (inv) =>
+          inv.tenantId === tenantId &&
+          inv.customerId === customer.id &&
+          inv.whatsappSent &&
+          inv.status === 'PENDING',
       )
     : [];
 
@@ -631,12 +669,19 @@ export async function processWhatsappChatbotMessage(
         participant: params.participant,
         connectedPhoneNumber: params.connectedPhoneNumber,
         sockUserId: params.sockUserId,
-        fromMe: params.fromMe,
-        isFromMeSelfChat: params.isFromMeSelfChat,
+        fromMe: false,
+        isFromMeSelfChat: false,
       })
     : false;
 
-  const triggerRule = wpp.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH';
+  const rawTriggerRule = String(wpp.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH');
+  const triggerRule: BotTriggerRule =
+    rawTriggerRule === 'AFTER_COLLECTION_ONLY' || rawTriggerRule === 'AFTER_BILLING_ONLY'
+      ? 'AFTER_COLLECTION_ONLY'
+      : rawTriggerRule === 'ALWAYS_ACTIVE'
+        ? 'ALWAYS_ACTIVE'
+        : 'AFTER_COLLECTION_OR_EXACT_MATCH';
+
   const hasActiveCollection = Boolean(customer && sentPendingInvoices.length > 0);
   const isInActiveAiMode = Boolean(isAiOption5Enabled && botSession.aiSupportMode);
   const configuredExactKeywords = (
@@ -649,19 +694,17 @@ export async function processWhatsappChatbotMessage(
     .filter(Boolean);
   const normalizedIncomingLower = cleanText.trim().toLowerCase();
   const isCustomExactMatch = configuredExactKeywords.includes(normalizedIncomingLower);
-  const directNumericOption = resolveDirectNumericOption(cleanText, isAiOption5Enabled);
-  const isKnownMenuCommand =
-    Boolean(directNumericOption) || ['1', '2', '3', '0', '9', '5'].includes(command);
+  const directNumericOption = resolveDirectNumericOption(isAiOption5Enabled);
+  const isKnownMenuCommand = Boolean(explicitDigit);
   const isExactMatchTrigger =
     isCustomExactMatch || isKnownMenuCommand || isOption5Trigger;
 
-  if (!params.isFromMeSelfChat && !params.fromMe && !isInActiveAiMode) {
+  if (!isInActiveAiMode) {
     if (triggerRule === 'AFTER_COLLECTION_ONLY') {
-      const allowedByAi = isAiOption5Enabled && (isOption5Trigger || isAdminOwner);
-      if (!hasActiveCollection && !allowedByAi) {
+      if (!hasActiveCollection) {
         return {
           ignored: true,
-          reason: 'COLLECTION_NOT_SENT_YET: Aguardando disparo da mensagem automática de cobrança.',
+          reason: 'AFTER_COLLECTION_ONLY: Silêncio absoluto para contato sem cobrança ativa recente.',
           whatsappNormalized,
         };
       }
@@ -670,7 +713,7 @@ export async function processWhatsappChatbotMessage(
         return {
           ignored: true,
           reason:
-            'TRIGGER_RULE_NO_MATCH: Aguardando cobrança enviada ou palavra-chave exata do menu.',
+            'AFTER_COLLECTION_OR_EXACT_MATCH: Silêncio absoluto pois não há cobrança ativa nem match exato/comando.',
           whatsappNormalized,
         };
       }
@@ -687,12 +730,12 @@ export async function processWhatsappChatbotMessage(
       triggerRule !== 'AFTER_COLLECTION_ONLY' &&
       (isCustomExactMatch ||
         (Boolean(directNumericOption) && directNumericOption !== '9') ||
-        ['1', '2', '3', '0', '5'].includes(command) ||
         isOption5Trigger ||
         triggerRule === 'ALWAYS_ACTIVE');
     const canReopenByAi =
-      isAiOption5Enabled &&
-      (Boolean(botSession.aiSupportMode) || isOption5Trigger || isAdminOwner);
+      triggerRule === 'AFTER_COLLECTION_ONLY'
+        ? isInActiveAiMode
+        : isAiOption5Enabled && (Boolean(botSession.aiSupportMode) || isOption5Trigger || isAdminOwner);
     if (!hasNewerCollection && !canReopenByRule && !canReopenByAi) {
       return {
         ignored: true,
@@ -751,8 +794,7 @@ export async function processWhatsappChatbotMessage(
 
   const isFarewellOrPostponement =
     directNumericOption === '9' ||
-    command === '9' ||
-    /^(9|obrigad|valeu|tchau|pode encerrar|depois eu pago|ja paguei|já paguei|tudo certo|só vou ter|so vou ter|agradec)/i.test(
+    /^(obrigad|valeu|tchau|pode encerrar|depois eu pago|ja paguei|já paguei|tudo certo|só vou ter|so vou ter|agradec)/i.test(
       sanitizedText,
     );
 
@@ -873,7 +915,7 @@ export async function processWhatsappChatbotMessage(
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
-  } else if (directNumericOption === '0' || command === '0') {
+  } else if (directNumericOption === '0') {
     actionTaken = 'HANDOFF_OPERATOR';
     botSession.aiSupportMode = false;
     botSession.aiHistory = [];
@@ -944,7 +986,7 @@ export async function processWhatsappChatbotMessage(
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
-  } else if (directNumericOption === '1' || command === '1') {
+  } else if (directNumericOption === '1') {
     botSession.mainMenuShown = true;
     if (!customer) {
       actionTaken = 'RENEW_PIX_NO_CUSTOMER';
@@ -1050,7 +1092,7 @@ export async function processWhatsappChatbotMessage(
         }
       }
     }
-  } else if (directNumericOption === '2' || command === '2') {
+  } else if (directNumericOption === '2') {
     botSession.mainMenuShown = true;
     if (!customer) {
       actionTaken = 'ACCESS_DATA_NO_CUSTOMER';
@@ -1068,7 +1110,7 @@ export async function processWhatsappChatbotMessage(
       mediaType = resTpl.mediaType;
       mediaUrl = resTpl.mediaUrl;
     }
-  } else if (directNumericOption === '3' || command === '3') {
+  } else if (directNumericOption === '3') {
     botSession.mainMenuShown = true;
     actionTaken = 'FREE_TRIAL';
     const blockDays = Math.max(1, Number(wpp.botTrialBlockDays) || 30);

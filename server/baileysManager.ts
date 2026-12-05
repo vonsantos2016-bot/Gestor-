@@ -11,15 +11,15 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
+import { normalizeBrWhatsapp, whatsappNumbersMatch } from './nameExtractor.ts';
 import {
   extractJidPhoneDigits,
   isChatInAiSupportMode,
   logChatbotInteraction,
   processWhatsappChatbotMessage,
   resolveEffectiveAiConfig,
-  whatsappNumbersMatch,
 } from './chatbot.ts';
-import { addIntegrationLog, ensureTenantWhatsappConfig, getDb, persistStore } from './store.ts';
+import { addIntegrationLog, ensureTenantWhatsappConfig, getDb, newId, persistStore } from './store.ts';
 
 export type BaileysConnectionStatus =
   | 'DISCONNECTED'
@@ -79,6 +79,70 @@ function trackSentMessage(sent: unknown): void {
     const oldest = sentBotMessageIds.values().next().value;
     if (oldest) sentBotMessageIds.delete(oldest);
   }
+}
+
+const MANUAL_HUMAN_HANDOFF_MS = 2 * 60 * 60 * 1000;
+
+function findSessionForJid(tenantId: string, phoneSourceJid: string, replyJid: string) {
+  const db = getDb();
+  const rawDigits = extractJidPhoneDigits(phoneSourceJid) || extractJidPhoneDigits(replyJid);
+  const whatsappNormalized = normalizeBrWhatsapp(rawDigits) || replyJid;
+  if (!whatsappNormalized) return { session: undefined, whatsappNormalized: '' };
+
+  const session = db.whatsappBotSessions.find(
+    (s) =>
+      s.tenantId === tenantId &&
+      (whatsappNumbersMatch(s.whatsappNormalized, whatsappNormalized) ||
+        s.whatsappNormalized === replyJid),
+  );
+  return { session, whatsappNormalized };
+}
+
+function activateHumanHandoffPause(
+  tenantId: string,
+  phoneSourceJid: string,
+  replyJid: string,
+): void {
+  const db = getDb();
+  const { session, whatsappNormalized } = findSessionForJid(tenantId, phoneSourceJid, replyJid);
+  if (!whatsappNormalized) return;
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const handoffIso = new Date(nowMs + MANUAL_HUMAN_HANDOFF_MS).toISOString();
+
+  if (!session) {
+    db.whatsappBotSessions.push({
+      id: newId('bot'),
+      tenantId,
+      whatsappNormalized,
+      pausedUntil: handoffIso,
+      humanHandoffUntil: handoffIso,
+      lastTestCreatedAt: null,
+      sessionClosedAt: null,
+      lastInteractionAt: nowIso,
+      mainMenuShown: false,
+      aiSupportMode: false,
+      aiHistory: [],
+    });
+  } else {
+    session.pausedUntil = handoffIso;
+    session.humanHandoffUntil = handoffIso;
+    session.aiSupportMode = false;
+    session.lastInteractionAt = nowIso;
+  }
+  persistStore();
+}
+
+function isManualHumanHandoffActive(
+  tenantId: string,
+  phoneSourceJid: string,
+  replyJid: string,
+): boolean {
+  const { session } = findSessionForJid(tenantId, phoneSourceJid, replyJid);
+  if (!session?.humanHandoffUntil) return false;
+  const handoffMs = new Date(session.humanHandoffUntil).getTime();
+  return Number.isFinite(handoffMs) && handoffMs > Date.now();
 }
 
 function sanitizeTenantId(tenantId: string): string {
@@ -680,14 +744,6 @@ export async function handleBaileysMessagesUpsert(params: {
   for (const msg of upsert.messages || []) {
     if (!msg?.key) continue;
     const msgId = String(msg.key.id || '');
-    if (msg.key.fromMe) {
-      if (msgId && (sentBotMessageIds.has(msgId) || msgId.startsWith('BOT_'))) {
-        continue;
-      }
-    } else if (msgId && sentBotMessageIds.has(msgId)) {
-      continue;
-    }
-
     const replyJid = msg.key.remoteJid || '';
     const phoneSourceJid =
       (msg.key as { remoteJidAlt?: string }).remoteJidAlt || replyJid;
@@ -701,31 +757,30 @@ export async function handleBaileysMessagesUpsert(params: {
       continue;
     }
 
-    const ownLidBase = String(sock.user?.lid || '').split('@')[0].split(':')[0];
+    // Prioridade Zero: bloqueio absoluto de mensagens próprias (fromMe: true) e grupos/broadcast
+    if (msg.key.fromMe === true) {
+      if (msgId && (sentBotMessageIds.has(msgId) || msgId.startsWith('BOT_'))) {
+        continue;
+      }
+      activateHumanHandoffPause(tenantId, phoneSourceJid, replyJid);
+      continue;
+    }
+
+    if (msgId && (sentBotMessageIds.has(msgId) || msgId.startsWith('BOT_'))) {
+      continue;
+    }
+
+    if (isManualHumanHandoffActive(tenantId, phoneSourceJid, replyJid)) {
+      continue;
+    }
+
     const sockUserDigits = extractJidPhoneDigits(sock.user?.id);
     const connectedOwnerPhone = rt.phoneNumber || sockUserDigits || null;
-    const replyJidBase = replyJid.split('@')[0].split(':')[0];
-    const phoneSourceDigits = extractJidPhoneDigits(phoneSourceJid);
     const participantJid =
       msg.key.participant ||
       (msg.key as { participantAlt?: string }).participantAlt ||
       null;
-    const participantDigits = extractJidPhoneDigits(participantJid);
-    const isFromMeSelfChat = Boolean(
-      msg.key.fromMe &&
-        ((connectedOwnerPhone &&
-          phoneSourceDigits &&
-          whatsappNumbersMatch(phoneSourceDigits, connectedOwnerPhone)) ||
-          (connectedOwnerPhone &&
-            participantDigits &&
-            whatsappNumbersMatch(participantDigits, connectedOwnerPhone)) ||
-          (ownLidBase && replyJid.endsWith('@lid') && replyJidBase === ownLidBase)),
-    );
-
-    const effectiveRemoteJid =
-      isFromMeSelfChat && !phoneSourceJid.includes('@s.whatsapp.net') && connectedOwnerPhone
-        ? `${connectedOwnerPhone}@s.whatsapp.net`
-        : phoneSourceJid;
+    const effectiveRemoteJid = phoneSourceJid;
 
     const m = msg.message;
     const incomingText =
@@ -744,39 +799,46 @@ export async function handleBaileysMessagesUpsert(params: {
     const hasImage = Boolean(m?.imageMessage);
 
     const trimmedIncoming = incomingText.trim().toLowerCase();
-    if (!chatInAiMode && !msg.key.fromMe && trimmedIncoming) {
+    if (!chatInAiMode && trimmedIncoming) {
       const db = getDb();
       const cleanPhone = extractJidPhoneDigits(effectiveRemoteJid) || effectiveRemoteJid.replace(/\D/g, '');
 
       if (trimmedIncoming === 'sair' || trimmedIncoming === 'parar') {
-        if (!db.contactOptOuts) db.contactOptOuts = [];
-        if (!db.contactOptOuts.some((o) => o.tenantId === tenantId && whatsappNumbersMatch(o.telefone, cleanPhone))) {
-          db.contactOptOuts.push({
-            tenantId,
-            telefone: cleanPhone,
-            createdAt: new Date().toISOString(),
-          });
-        }
-        if (db.campaignRecipients) {
-          for (const r of db.campaignRecipients) {
-            if (r.tenantId === tenantId && whatsappNumbersMatch(r.telefone, cleanPhone)) {
-              r.status = 'opt_out';
+        const isCampaignTarget = Boolean(
+          db.campaignRecipients?.some(
+            (r) => r.tenantId === tenantId && whatsappNumbersMatch(r.telefone, cleanPhone),
+          ),
+        );
+        if (isCampaignTarget) {
+          if (!db.contactOptOuts) db.contactOptOuts = [];
+          if (!db.contactOptOuts.some((o) => o.tenantId === tenantId && whatsappNumbersMatch(o.telefone, cleanPhone))) {
+            db.contactOptOuts.push({
+              tenantId,
+              telefone: cleanPhone,
+              createdAt: new Date().toISOString(),
+            });
+          }
+          if (db.campaignRecipients) {
+            for (const r of db.campaignRecipients) {
+              if (r.tenantId === tenantId && whatsappNumbersMatch(r.telefone, cleanPhone)) {
+                r.status = 'opt_out';
+              }
             }
           }
+          persistStore();
+          const botMsgId = generateBotMessageId();
+          const sent = await sock
+            .sendMessage(
+              replyJid,
+              {
+                text: 'Tudo certo! Você foi removido da nossa lista de promoções e não receberá mais campanhas.',
+              },
+              { messageId: botMsgId },
+            )
+            .catch(() => undefined);
+          trackSentMessage(sent);
+          continue;
         }
-        persistStore();
-        const botMsgId = generateBotMessageId();
-        const sent = await sock
-          .sendMessage(
-            replyJid,
-            {
-              text: 'Tudo certo! Você foi removido da nossa lista de promoções e não receberá mais campanhas.',
-            },
-            { messageId: botMsgId },
-          )
-          .catch(() => undefined);
-        trackSentMessage(sent);
-        continue;
       }
 
       if (
@@ -862,8 +924,8 @@ export async function handleBaileysMessagesUpsert(params: {
           connectedPhoneNumber: connectedOwnerPhone,
           sockUserId: sock.user?.id || null,
           participant: participantJid,
-          fromMe: Boolean(msg.key.fromMe),
-          isFromMeSelfChat,
+          fromMe: false,
+          isFromMeSelfChat: false,
           imageBuffer,
           imageMimeType,
         });

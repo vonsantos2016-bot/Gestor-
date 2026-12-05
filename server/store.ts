@@ -1364,6 +1364,7 @@ export function resetBotSessionForNewCharge(tenantId: string, rawWhatsapp: strin
     if (session.tenantId !== tenantId) continue;
     if (!whatsappNumbersMatch(session.whatsappNormalized, normalized)) continue;
     session.pausedUntil = null;
+    session.humanHandoffUntil = null;
     session.sessionClosedAt = null;
     session.mainMenuShown = false;
     session.aiSupportMode = false;

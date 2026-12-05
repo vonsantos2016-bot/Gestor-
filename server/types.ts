@@ -366,6 +366,7 @@ export interface WhatsappBotSession {
   tenantId: string;
   whatsappNormalized: string;
   pausedUntil: string | null;
+  humanHandoffUntil?: string | null;
   lastTestCreatedAt: string | null;
   sessionClosedAt?: string | null;
   lastInteractionAt: string;

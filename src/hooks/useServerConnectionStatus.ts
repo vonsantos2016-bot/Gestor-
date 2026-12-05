@@ -65,6 +65,9 @@ export function useServerConnectionStatus(
       recordsFound: number | null;
       detectedFields: string[];
       latencyMs: number;
+      stage?: import('../types').ServerConnectionStage;
+      stageLabel?: string;
+      ramStatus?: { totalGb: number; freeMb: number; allowed: boolean };
     }> => {
       if (!serverId || !mountedRef.current) {
         return {
@@ -95,10 +98,19 @@ export function useServerConnectionStatus(
         const latencyMs = Math.round(performance.now() - started);
         const recordsFound = res?.recordsFound ?? null;
         const detectedFields = res?.detectedFields || [];
-        const summaryMsg = res?.log?.summary || 'Conexão validada.';
+        const summaryMsg = res?.stageLabel || res?.log?.summary || 'Conexão validada.';
 
         if (!mountedRef.current) {
-          return { ok: true, message: summaryMsg, recordsFound, detectedFields, latencyMs };
+          return {
+            ok: true,
+            message: summaryMsg,
+            recordsFound,
+            detectedFields,
+            latencyMs,
+            stage: res?.stage,
+            stageLabel: res?.stageLabel,
+            ramStatus: res?.ramStatus,
+          };
         }
 
         if (res?.server?.id) {
@@ -130,12 +142,35 @@ export function useServerConnectionStatus(
           }));
         }
 
-        return { ok: true, message: summaryMsg, recordsFound, detectedFields, latencyMs };
+        return {
+          ok: true,
+          message: summaryMsg,
+          recordsFound,
+          detectedFields,
+          latencyMs,
+          stage: res?.stage,
+          stageLabel: res?.stageLabel,
+          ramStatus: res?.ramStatus,
+        };
       } catch (err) {
         const latencyMs = Math.round(performance.now() - started);
         const msg = err instanceof Error ? err.message : 'Falha na conexão.';
+        const errMeta = err as {
+          stage?: import('../types').ServerConnectionStage;
+          stageLabel?: string;
+          ramStatus?: { totalGb: number; freeMb: number; allowed: boolean };
+        };
         if (!mountedRef.current) {
-          return { ok: false, message: msg, recordsFound: null, detectedFields: [], latencyMs };
+          return {
+            ok: false,
+            message: msg,
+            recordsFound: null,
+            detectedFields: [],
+            latencyMs,
+            stage: errMeta.stage,
+            stageLabel: errMeta.stageLabel,
+            ramStatus: errMeta.ramStatus,
+          };
         }
 
         setStatuses((prev) => ({
@@ -150,7 +185,16 @@ export function useServerConnectionStatus(
             error: msg,
           },
         }));
-        return { ok: false, message: msg, recordsFound: null, detectedFields: [], latencyMs };
+        return {
+          ok: false,
+          message: msg,
+          recordsFound: null,
+          detectedFields: [],
+          latencyMs,
+          stage: errMeta.stage,
+          stageLabel: errMeta.stageLabel,
+          ramStatus: errMeta.ramStatus,
+        };
       }
     },
     [onServerSynced],

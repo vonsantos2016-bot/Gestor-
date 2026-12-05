@@ -38,6 +38,7 @@ import {
 import type { RpaTechnicalLog } from './rpaHttp.ts';
 import { probeServerUrl, validatePublicHttpsUrl } from '../ssrf.ts';
 import type { ServerRecord } from '../types.ts';
+import { AdvancedAiPanelAdapter } from '../advancedPanelEngine.ts';
 
 export {
   clearRpaSessionCache,
@@ -1841,9 +1842,11 @@ const restAdapter = new RestApiPanelAdapter();
 const sandboxAdapter = new SandboxPanelAdapter();
 const webSessionAdapter = new WebSessionPanelAdapter('WEB_SESSION');
 const webhookAdapter = new WebSessionPanelAdapter('CUSTOM_WEBHOOK');
+const advancedAiAdapter = new AdvancedAiPanelAdapter();
 
 export function getPanelAdapter(server: ServerRecord): PanelAdapter {
   if (server.sandbox) return sandboxAdapter;
+  if (server.connectionMode === 'ADVANCED_AI') return advancedAiAdapter;
   if (server.integrationMode === 'REST_API') return restAdapter;
   if (server.integrationMode === 'WEB_SESSION') return webSessionAdapter;
   return webhookAdapter;

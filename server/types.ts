@@ -6,6 +6,16 @@ export type SubscriptionStatus = 'ACTIVE' | 'TRIAL' | 'PAST_DUE' | 'SUSPENDED';
 
 export type IntegrationMode = 'REST_API' | 'WEB_SESSION' | 'CUSTOM_WEBHOOK';
 
+export type ServerConnectionMode = 'STANDARD' | 'ADVANCED_AI';
+
+export type ServerConnectionStage =
+  | 'STAGE_1_HTTP'
+  | 'STAGE_2_BROWSER_AI'
+  | 'STAGE_3_CACHED'
+  | 'RAM_GUARD'
+  | 'SANDBOX'
+  | 'FAILED';
+
 export type ServerType = 'XTREAM_UI' | 'XUI_ONE' | 'UNIPLAY' | 'SIGMA' | 'CUSTOM';
 
 export type CustomerStatus = 'ACTIVE' | 'EXPIRING' | 'EXPIRED' | 'BLOCKED';
@@ -98,6 +108,7 @@ export interface ServerRecord {
   clientsPath?: string;
   configPath?: string;
   integrationMode: IntegrationMode;
+  connectionMode?: ServerConnectionMode;
   sandbox: boolean;
   creditsTotal: number;
   creditsRemaining: number;
@@ -105,6 +116,10 @@ export interface ServerRecord {
   lastSyncAt: string | null;
   credentials: ServerCredentialsEncrypted;
   sessionCookie?: string;
+  advancedSessionEnc?: string;
+  learnedRecipeEnc?: string;
+  lastConnectionStage?: ServerConnectionStage;
+  lastStageSummary?: string;
   customActions?: ServerCustomActions;
   fieldMapping?: ServerJsonFieldMapping;
   rpaConfig?: ServerRpaConfig;

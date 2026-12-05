@@ -24,6 +24,8 @@ import type {
   PublicSupportInfo,
   Quote,
   QuoteItem,
+  ServerConnectionMode,
+  ServerConnectionStage,
   ServerItem,
   ServerType,
   StoreItem,
@@ -93,12 +95,21 @@ async function request<T>(path: string, options: RequestInit = {}, retryOn401 = 
   const data = (await res.json().catch(() => ({}))) as {
     error?: string;
     canForceLocal?: boolean;
+    stage?: ServerConnectionStage;
+    stageLabel?: string;
+    ramStatus?: { totalGb: number; freeMb: number; allowed: boolean };
   } & T;
   if (!res.ok) {
     const err = new Error(data.error || `Erro na requisição (${res.status})`) as Error & {
       canForceLocal?: boolean;
+      stage?: ServerConnectionStage;
+      stageLabel?: string;
+      ramStatus?: { totalGb: number; freeMb: number; allowed: boolean };
     };
     if (data.canForceLocal) err.canForceLocal = true;
+    if (data.stage) err.stage = data.stage;
+    if (data.stageLabel) err.stageLabel = data.stageLabel;
+    if (data.ramStatus) err.ramStatus = data.ramStatus;
     throw err;
   }
   return data;
@@ -162,6 +173,7 @@ export const api = {
     clientsPath?: string;
     configPath?: string;
     integrationMode: IntegrationMode;
+    connectionMode?: ServerConnectionMode;
     sandbox: boolean;
     creditsTotal: number;
     creditsRemaining: number;
@@ -183,6 +195,7 @@ export const api = {
       clientsPath?: string;
       configPath?: string;
       integrationMode?: IntegrationMode;
+      connectionMode?: ServerConnectionMode;
       sandbox?: boolean;
       creditsTotal?: number;
       creditsRemaining?: number;
@@ -204,6 +217,10 @@ export const api = {
       server: ServerItem;
       recordsFound?: number | null;
       detectedFields?: string[];
+      stage?: ServerConnectionStage;
+      stageLabel?: string;
+      usedGemini?: boolean;
+      ramStatus?: { totalGb: number; freeMb: number; allowed: boolean };
       log: IntegrationLog;
     }>(`/api/servers/${id}/test-connection`, { method: 'POST' }),
   syncServer: (id: string) =>

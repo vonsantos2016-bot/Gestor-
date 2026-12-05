@@ -11,13 +11,21 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  Server,
+  Sparkles,
   Trash2,
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useServerConnectionStatus } from '../hooks/useServerConnectionStatus';
 import type { ConnectionCheckState } from '../hooks/useServerConnectionStatus';
-import type { ServerItem, ServerSyncResult, SyncJobProgress } from '../types';
+import type {
+  ServerConnectionMode,
+  ServerConnectionStage,
+  ServerItem,
+  ServerSyncResult,
+  SyncJobProgress,
+} from '../types';
 import { ServerModal } from '../components/ServerModal';
 import { SupportBanner } from '../components/SupportBanner';
 import { formatDateTimePtBr } from '../components/StatusLabel';
@@ -77,6 +85,7 @@ export function ServersPage({ onNotify }: ServersPageProps) {
   const [servers, setServers] = useState<ServerItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalInitialMode, setModalInitialMode] = useState<ServerConnectionMode>('STANDARD');
   const [editingServer, setEditingServer] = useState<ServerItem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncReport, setSyncReport] = useState<ServerSyncResult | null>(null);
@@ -86,6 +95,9 @@ export function ServersPage({ onNotify }: ServersPageProps) {
     serverName: string;
     ok: boolean;
     message: string;
+    stage?: ServerConnectionStage;
+    stageLabel?: string;
+    ramStatus?: { totalGb: number; freeMb: number; allowed: boolean };
     recordsFound: number | null;
     detectedFields: string[];
     latencyMs: number;
@@ -156,11 +168,14 @@ export function ServersPage({ onNotify }: ServersPageProps) {
         serverName: server.name || 'Servidor',
         ok: result.ok,
         message: result.message,
+        stage: result.stage,
+        stageLabel: result.stageLabel,
+        ramStatus: result.ramStatus,
         recordsFound: result.recordsFound,
         detectedFields: result.detectedFields,
         latencyMs: result.latencyMs,
       });
-      onNotify(result.ok ? 'success' : 'error', result.message);
+      onNotify(result.ok ? 'success' : 'error', result.stageLabel || result.message);
     } finally {
       setBusyId(null);
     }
@@ -281,6 +296,7 @@ export function ServersPage({ onNotify }: ServersPageProps) {
             type="button"
             onClick={() => {
               setEditingServer(null);
+              setModalInitialMode('STANDARD');
               setModalOpen(true);
             }}
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
@@ -289,6 +305,57 @@ export function ServersPage({ onNotify }: ServersPageProps) {
             Adicionar Servidor
           </button>
         </div>
+      </div>
+
+      {/* Cards de Seleção Rápida de Modalidade */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <button
+          type="button"
+          onClick={() => {
+            setEditingServer(null);
+            setModalInitialMode('STANDARD');
+            setModalOpen(true);
+          }}
+          className="text-left p-4 rounded-xl bg-white border border-slate-200 hover:border-blue-300 transition-all flex items-start justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Server className="w-4 h-4 text-blue-700 shrink-0" />
+              <h3 className="font-display text-sm font-bold text-slate-900">Modo Padrão</h3>
+            </div>
+            <p className="text-xs text-slate-600">
+              Conexão tradicional por API REST ou Sessão Web com configuração opcional de rotas.
+            </p>
+          </div>
+          <span className="text-xs font-semibold text-blue-700 shrink-0">Conectar &rarr;</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setEditingServer(null);
+            setModalInitialMode('ADVANCED_AI');
+            setModalOpen(true);
+          }}
+          className="text-left p-4 rounded-xl bg-gradient-to-br from-indigo-50 via-white to-white border border-indigo-200 hover:border-indigo-400 shadow-sm transition-all flex items-start justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Sparkles className="w-4 h-4 text-indigo-700 shrink-0" />
+              <h3 className="font-display text-sm font-bold text-slate-900">
+                Modo Avançado (Auto-IA &amp; Anti-Bloqueio)
+              </h3>
+              <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-indigo-600 text-white">
+                Zero-Config
+              </span>
+            </div>
+            <p className="text-xs text-slate-600">
+              Informe apenas URL, Usuário e Senha. Executa em cascata: HTTP Stealth &rarr;
+              Navegador + Gemini 3.1 &rarr; Cache criptografado.
+            </p>
+          </div>
+          <span className="text-xs font-semibold text-indigo-700 shrink-0">Conectar &rarr;</span>
+        </button>
       </div>
 
       <SupportBanner kind="server" />
@@ -307,9 +374,24 @@ export function ServersPage({ onNotify }: ServersPageProps) {
                 <XCircle className="w-4 h-4 text-red-600 mt-0.5 shrink-0" />
               )}
               <div>
-                <p className="text-sm font-semibold text-slate-900">
-                  Teste de Conexão — {connectionFeedback.serverName}
-                </p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-sm font-semibold text-slate-900">
+                    Teste de Conexão — {connectionFeedback.serverName}
+                  </p>
+                  {connectionFeedback.stageLabel && (
+                    <span
+                      className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                        connectionFeedback.ok
+                          ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                          : connectionFeedback.stage === 'RAM_GUARD'
+                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                            : 'bg-red-50 text-red-800 border border-red-200'
+                      }`}
+                    >
+                      {connectionFeedback.stageLabel}
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-slate-600 mt-0.5">{connectionFeedback.message}</p>
               </div>
             </div>
@@ -341,6 +423,17 @@ export function ServersPage({ onNotify }: ServersPageProps) {
                   : 'N/A (modo sem listagem)'}
               </strong>
             </span>
+            {connectionFeedback.ramStatus && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  RAM Container:{' '}
+                  <strong className="font-mono text-slate-900">
+                    {connectionFeedback.ramStatus.totalGb.toFixed(2)} GB ({connectionFeedback.ramStatus.freeMb} MB livres)
+                  </strong>
+                </span>
+              </>
+            )}
           </div>
           {connectionFeedback.detectedFields.length > 0 && (
             <p className="text-[11px] font-mono text-slate-600 pl-6">
@@ -570,13 +663,15 @@ export function ServersPage({ onNotify }: ServersPageProps) {
               srv.fieldMapping && Object.values(srv.fieldMapping).some(Boolean),
             );
             const modeSummary =
-              srv.integrationMode === 'WEB_SESSION'
-                ? 'Automação Web (RPA)'
-                : srv.integrationMode === 'CUSTOM_WEBHOOK'
-                  ? 'Webhook'
-                  : hasFieldMapping
-                    ? 'API REST + Mapeamento JSON'
-                    : 'API REST';
+              srv.connectionMode === 'ADVANCED_AI'
+                ? 'Modo Avançado (Auto-IA)'
+                : srv.integrationMode === 'WEB_SESSION'
+                  ? 'Automação Web (RPA)'
+                  : srv.integrationMode === 'CUSTOM_WEBHOOK'
+                    ? 'Webhook'
+                    : hasFieldMapping
+                      ? 'API REST + Mapeamento JSON'
+                      : 'API REST';
 
             return (
               <article
@@ -586,9 +681,16 @@ export function ServersPage({ onNotify }: ServersPageProps) {
                 <div className="space-y-4">
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0">
-                      <h3 className="font-display text-base font-semibold text-slate-900 truncate">
-                        {srv.name}
-                      </h3>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-display text-base font-semibold text-slate-900 truncate">
+                          {srv.name}
+                        </h3>
+                        {srv.connectionMode === 'ADVANCED_AI' && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            Zero-Config IA
+                          </span>
+                        )}
+                      </div>
                       <p className="mt-0.5 text-xs text-slate-500 truncate">
                         {srv.type} · {modeSummary} · {srv.sandbox ? 'Sandbox Ativo' : 'Produção'}
                       </p>
@@ -598,7 +700,12 @@ export function ServersPage({ onNotify }: ServersPageProps) {
 
                   <div className="space-y-1">
                     <p className="text-xs font-mono text-slate-600 truncate">{srv.url}</p>
-                    {(srv.clientsPath || srv.configPath) && (
+                    {srv.connectionMode === 'ADVANCED_AI' && srv.lastStageSummary && (
+                      <p className="text-[11px] text-indigo-700 font-medium truncate">
+                        {srv.lastStageSummary}
+                      </p>
+                    )}
+                    {srv.connectionMode !== 'ADVANCED_AI' && (srv.clientsPath || srv.configPath) && (
                       <p className="text-[11px] font-mono text-slate-500 truncate">
                         Clientes: {srv.clientsPath || '/iptv/clients'} · Planos/Config:{' '}
                         {srv.configPath || '/store/config'}
@@ -717,6 +824,7 @@ export function ServersPage({ onNotify }: ServersPageProps) {
       <ServerModal
         open={modalOpen}
         server={editingServer}
+        initialConnectionMode={modalInitialMode}
         onClose={() => setModalOpen(false)}
         onSaved={() => {
           if (editingServer?.id) {

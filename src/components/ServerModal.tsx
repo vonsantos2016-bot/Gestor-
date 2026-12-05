@@ -1,17 +1,34 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { CheckCircle2, Loader2, Plug, ShieldAlert, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Cpu,
+  Loader2,
+  Plug,
+  Server,
+  ShieldAlert,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { api } from '../lib/api';
-import type { ServerItem } from '../types';
+import type { ServerConnectionMode, ServerConnectionStage, ServerItem } from '../types';
 
 interface ServerModalProps {
   open: boolean;
   server: ServerItem | null;
+  initialConnectionMode?: ServerConnectionMode;
   onClose: () => void;
   onSaved: () => void;
 }
 
-export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps) {
+export function ServerModal({
+  open,
+  server,
+  initialConnectionMode = 'STANDARD',
+  onClose,
+  onSaved,
+}: ServerModalProps) {
+  const [connectionMode, setConnectionMode] = useState<ServerConnectionMode>('STANDARD');
   const [url, setUrl] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -22,14 +39,19 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
 
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorStageLabel, setErrorStageLabel] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [successStage, setSuccessStage] = useState<ServerConnectionStage | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setErrorStageLabel(null);
     setSuccessMessage(null);
+    setSuccessStage(null);
 
     if (server) {
+      setConnectionMode(server.connectionMode === 'ADVANCED_AI' ? 'ADVANCED_AI' : 'STANDARD');
       setName(server.name);
       setUrl(server.url);
       setClientsPath(server.clientsPath || '');
@@ -38,6 +60,7 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
       setPassword(server.credentials.hasPassword ? '••••••••' : '');
       setSandbox(server.sandbox);
     } else {
+      setConnectionMode(initialConnectionMode);
       setName('');
       setUrl('');
       setClientsPath('');
@@ -46,9 +69,11 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
       setPassword('');
       setSandbox(false);
     }
-  }, [open, server]);
+  }, [open, server, initialConnectionMode]);
 
   if (!open) return null;
+
+  const isAdvanced = connectionMode === 'ADVANCED_AI';
 
   // Deriva o nome do servidor automaticamente da URL se o usuário não preencher
   const extractDomainName = (rawUrl: string): string => {
@@ -70,15 +95,23 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
   const handleConnect = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setErrorStageLabel(null);
     setSuccessMessage(null);
+    setSuccessStage(null);
 
     const cleanUrl = url.trim();
     const cleanUser = username.trim();
-    const normalizedClientsPath = normalizeRoutePathInput(clientsPath);
-    const normalizedConfigPath = normalizeRoutePathInput(configPath);
-    setClientsPath(normalizedClientsPath);
-    setConfigPath(normalizedConfigPath);
+    const normalizedClientsPath = isAdvanced ? '' : normalizeRoutePathInput(clientsPath);
+    const normalizedConfigPath = isAdvanced ? '' : normalizeRoutePathInput(configPath);
+    if (!isAdvanced) {
+      setClientsPath(normalizedClientsPath);
+      setConfigPath(normalizedConfigPath);
+    }
 
+    if (isAdvanced && !name.trim()) {
+      setError('Informe o nome do servidor.');
+      return;
+    }
     if (!cleanUrl) {
       setError('Informe a URL do painel.');
       return;
@@ -99,10 +132,10 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
       let targetServerId = server?.id;
 
       if (server) {
-        // Atualiza servidor existente
         const updatePayload: Parameters<typeof api.updateServer>[1] = {
           name: serverName,
           url: cleanUrl,
+          connectionMode,
           clientsPath: normalizedClientsPath,
           configPath: normalizedConfigPath,
           sandbox,
@@ -116,14 +149,14 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
         const updated = await api.updateServer(server.id, updatePayload);
         targetServerId = updated.item.id;
       } else {
-        // Cadastra novo servidor
         const created = await api.createServer({
           name: serverName,
           type: 'CUSTOM',
           url: cleanUrl,
           clientsPath: normalizedClientsPath,
           configPath: normalizedConfigPath,
-          integrationMode: 'REST_API',
+          integrationMode: isAdvanced ? 'WEB_SESSION' : 'REST_API',
+          connectionMode,
           sandbox,
           creditsTotal: 500,
           creditsRemaining: 500,
@@ -137,20 +170,35 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
         targetServerId = created.item.id;
       }
 
-      // Testa a conexão imediatamente
       const testRes = await api.testServerConnection(targetServerId);
       if (testRes.ok) {
-        setSuccessMessage('Conexão realizada com sucesso!');
+        if (isAdvanced) {
+          setSuccessStage(testRes.stage || 'STAGE_1_HTTP');
+          setSuccessMessage(testRes.stageLabel || 'Conectado via Modo Avançado!');
+        } else {
+          setSuccessMessage('Conexão realizada com sucesso!');
+        }
         setTimeout(() => {
           onSaved();
           onClose();
-        }, 800);
+        }, isAdvanced ? 1300 : 800);
       } else {
-        setError(testRes.server?.status === 'OFFLINE' ? 'Usuário ou senha incorretos.' : 'Painel fora do ar no momento.');
+        setError(
+          testRes.server?.status === 'OFFLINE'
+            ? 'Usuário ou senha incorretos.'
+            : 'Painel fora do ar no momento.',
+        );
       }
     } catch (err) {
+      const errMeta = err as Error & {
+        stage?: ServerConnectionStage;
+        stageLabel?: string;
+      };
       const msg = err instanceof Error ? err.message : 'Falha ao conectar no painel.';
-      if (msg.includes('Cloudflare')) {
+      if (isAdvanced) {
+        setErrorStageLabel(errMeta.stageLabel || null);
+        setError(msg);
+      } else if (msg.includes('Cloudflare')) {
         setError(msg);
       } else if (msg.includes('AUTH_FAILED') || msg.includes('401') || msg.includes('403')) {
         setError('Usuário ou senha incorretos.');
@@ -171,7 +219,7 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-md max-h-[92vh] overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-xl"
+        className="w-full max-w-lg max-h-[92vh] overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-xl"
       >
         {/* Cabeçalho */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
@@ -180,7 +228,7 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
               {server ? 'Editar Conexão' : 'Conectar Painel'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Conexão automática informando apenas URL, Usuário e Senha.
+              Escolha o modo de conexão e informe as credenciais do painel externo.
             </p>
           </div>
           <button
@@ -193,16 +241,103 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
           </button>
         </div>
 
-        {/* Formulário com apenas os 3 campos principais */}
         <form onSubmit={handleConnect} className="p-6 space-y-4">
+          {/* Cards de Seleção de Modo */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setConnectionMode('STANDARD');
+                setError(null);
+                setErrorStageLabel(null);
+              }}
+              className={`text-left p-3.5 rounded-xl border transition-all ${
+                connectionMode === 'STANDARD'
+                  ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600'
+                  : 'border-slate-200 bg-white hover:border-slate-300'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <Server
+                  className={`w-4 h-4 shrink-0 ${
+                    connectionMode === 'STANDARD' ? 'text-blue-700' : 'text-slate-500'
+                  }`}
+                />
+                <span className="text-xs font-bold text-slate-900">Modo Padrão</span>
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-600 leading-relaxed">
+                Conexão tradicional com rotas opcionais de API/clientes.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setConnectionMode('ADVANCED_AI');
+                setError(null);
+                setErrorStageLabel(null);
+              }}
+              className={`text-left p-3.5 rounded-xl border transition-all ${
+                connectionMode === 'ADVANCED_AI'
+                  ? 'border-indigo-600 bg-indigo-50/80 ring-1 ring-indigo-600 shadow-sm'
+                  : 'border-indigo-200 bg-gradient-to-br from-indigo-50/40 to-white hover:border-indigo-300'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5">
+                  <Sparkles
+                    className={`w-4 h-4 shrink-0 ${
+                      connectionMode === 'ADVANCED_AI' ? 'text-indigo-700' : 'text-indigo-500'
+                    }`}
+                  />
+                  <span className="text-xs font-bold text-slate-900">Modo Avançado</span>
+                </div>
+                <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-indigo-600 text-white">
+                  Zero-Config
+                </span>
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-600 leading-relaxed">
+                Auto-IA &amp; Anti-Bloqueio em cascata (HTTP Stealth + Gemini 3.1 + Cache).
+              </p>
+            </button>
+          </div>
+
+          {isAdvanced && (
+            <>
+              <div className="p-3 rounded-lg bg-indigo-50/70 border border-indigo-200 text-[11px] text-indigo-900 flex items-start gap-2">
+                <Cpu className="w-4 h-4 shrink-0 text-indigo-700 mt-0.5" />
+                <span>
+                  Informe apenas Nome, URL HTTPS, Usuário e Senha. O motor executa Estágio 1 (HTTP
+                  Stealth), Estágio 2 (Navegador + Gemini 3.1 com trava de RAM) e Estágio 3
+                  (Receita em Cache criptografada).
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Nome do Servidor
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Ex: Painel Principal Alpha"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 transition-colors"
+                />
+              </div>
+            </>
+          )}
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              URL do Painel
+              URL do Painel {isAdvanced ? '(HTTPS)' : ''}
             </label>
             <input
               type="url"
               required
-              autoFocus
+              autoFocus={!isAdvanced}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://painel.exemplo.com"
@@ -214,9 +349,7 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Usuário
-            </label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Usuário</label>
             <input
               type="text"
               required
@@ -228,9 +361,7 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Senha
-            </label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Senha</label>
             <input
               type="password"
               required={!server}
@@ -241,34 +372,37 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Rota de Clientes (opcional)
-              </label>
-              <input
-                type="text"
-                value={clientsPath}
-                onChange={(e) => setClientsPath(e.target.value)}
-                onBlur={() => setClientsPath((prev) => normalizeRoutePathInput(prev))}
-                placeholder="Padrão: /iptv/clients"
-                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 transition-colors"
-              />
+          {/* Campos extras exibidos APENAS no Modo Padrão */}
+          {!isAdvanced && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Rota de Clientes (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={clientsPath}
+                  onChange={(e) => setClientsPath(e.target.value)}
+                  onBlur={() => setClientsPath((prev) => normalizeRoutePathInput(prev))}
+                  placeholder="Padrão: /iptv/clients"
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 transition-colors"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Rota de Planos/Config (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={configPath}
+                  onChange={(e) => setConfigPath(e.target.value)}
+                  onBlur={() => setConfigPath((prev) => normalizeRoutePathInput(prev))}
+                  placeholder="Padrão: /store/config"
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 transition-colors"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Rota de Planos/Config (opcional)
-              </label>
-              <input
-                type="text"
-                value={configPath}
-                onChange={(e) => setConfigPath(e.target.value)}
-                onBlur={() => setConfigPath((prev) => normalizeRoutePathInput(prev))}
-                placeholder="Padrão: /store/config"
-                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 transition-colors"
-              />
-            </div>
-          </div>
+          )}
 
           <div className="pt-1">
             <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-600">
@@ -286,7 +420,12 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
           {error && (
             <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
               <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+              <div className="space-y-1">
+                {errorStageLabel && (
+                  <p className="font-semibold text-red-900">{errorStageLabel}</p>
+                )}
+                <p>{error}</p>
+              </div>
             </div>
           )}
 
@@ -294,7 +433,14 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
           {successMessage && (
             <div className="flex items-center gap-2 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium">
               <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-              <span>{successMessage}</span>
+              <div>
+                <p>{successMessage}</p>
+                {successStage && (
+                  <p className="text-[11px] text-emerald-700 font-normal mt-0.5">
+                    Sessão criptografada e salva com segurança ({successStage}).
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
@@ -311,17 +457,19 @@ export function ServerModal({ open, server, onClose, onSaved }: ServerModalProps
             <button
               type="submit"
               disabled={connecting}
-              className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50 shadow-sm"
+              className={`inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold text-white rounded-lg transition-colors disabled:opacity-50 shadow-sm ${
+                isAdvanced ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-blue-700 hover:bg-blue-800'
+              }`}
             >
               {connecting ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Conectando...
+                  {isAdvanced ? 'Executando Cascata IA...' : 'Conectando...'}
                 </>
               ) : (
                 <>
-                  <Plug className="w-3.5 h-3.5" />
-                  Conectar
+                  {isAdvanced ? <Sparkles className="w-3.5 h-3.5" /> : <Plug className="w-3.5 h-3.5" />}
+                  {isAdvanced ? 'Conectar Modo Avançado' : 'Conectar'}
                 </>
               )}
             </button>

@@ -91,6 +91,7 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
   const servers = Array.isArray(parsed.servers)
     ? parsed.servers.map((srv) => ({
         ...srv,
+        connectionMode: (srv.connectionMode === 'ADVANCED_AI' ? 'ADVANCED_AI' : 'STANDARD') as ServerRecord['connectionMode'],
         clientsPath: normalizeOptionalRoutePath(srv.clientsPath),
         configPath: normalizeOptionalRoutePath(srv.configPath),
       }))

@@ -325,6 +325,25 @@ export interface WhatsappConfig {
   botOption5DeniedMessage?: BotMessageTemplate;
   botAiWelcomeMessage?: BotMessageTemplate;
   botAiSystemContext?: string;
+  botAntiBanAiMutation?: boolean;
+  updatedAt: string;
+}
+
+export type TrialFollowupStatus = 'PENDING' | 'SENT' | 'SKIPPED' | 'FAILED';
+
+export interface TrialFollowupRecord {
+  id: string;
+  tenantId: string;
+  whatsappNormalized: string;
+  customerName?: string | null;
+  serverId?: string | null;
+  trialUsername: string;
+  scheduledFor: string;
+  status: TrialFollowupStatus;
+  attempts: number;
+  sentAt?: string | null;
+  lastError?: string | null;
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -509,6 +528,7 @@ export interface DatabaseState {
   campaigns?: CampaignRecord[];
   campaignRecipients?: CampaignRecipientRecord[];
   contactOptOuts?: ContactOptOutRecord[];
+  trialFollowups?: TrialFollowupRecord[];
 }
 
 export type CampaignType = 'indique_ganhe' | 'responde_ganhe' | 'aviso';

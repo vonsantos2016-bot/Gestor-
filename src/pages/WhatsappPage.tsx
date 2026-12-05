@@ -100,6 +100,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [invoiceCanceledTemplate, setInvoiceCanceledTemplate] = useState('');
   const [reminderDaysBefore, setReminderDaysBefore] = useState(3);
   const [antiBanLevel, setAntiBanLevel] = useState<'MODERATE' | 'REINFORCED' | 'MAX_SECURITY'>('REINFORCED');
+  const [botAntiBanAiMutation, setBotAntiBanAiMutation] = useState(false);
   const [botWelcomeMessage, setBotWelcomeMessage] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botOption1Renew, setBotOption1Renew] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botOption2Data, setBotOption2Data] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
@@ -249,6 +250,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         setInvoiceCanceledTemplate(c.invoiceCanceledTemplate || '');
         setReminderDaysBefore(c.reminderDaysBefore);
         setAntiBanLevel(c.antiBanLevel || 'REINFORCED');
+        setBotAntiBanAiMutation(Boolean(c.botAntiBanAiMutation));
         if (c.botWelcomeMessage) {
           setBotWelcomeMessage({
             ...c.botWelcomeMessage,
@@ -463,6 +465,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         botOption5DeniedMessage,
         botAiWelcomeMessage,
         botAiSystemContext,
+        botAntiBanAiMutation,
       });
       if (res.config.baileys) {
         setBaileysSession(res.config.baileys);
@@ -1132,6 +1135,27 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                   );
                 })}
               </div>
+            </div>
+
+            {/* Mutação Anti-Ban por IA */}
+            <div className="p-4 rounded-xl bg-purple-50/75 border border-purple-200 space-y-2">
+              <label className="flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={botAntiBanAiMutation}
+                  onChange={(e) => setBotAntiBanAiMutation(e.target.checked)}
+                  className="w-4 h-4 mt-0.5 rounded border-slate-300 text-purple-700 focus:ring-purple-600 shrink-0"
+                />
+                <div>
+                  <span className="text-xs font-bold text-purple-950 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-purple-700" />
+                    Mutação Anti-Ban por IA (Variação automática de texto)
+                  </span>
+                  <p className="text-[11px] text-purple-800 mt-0.5">
+                    Utiliza o Gemini 3.1 Flash Lite para reescrever sutilmente cada mensagem da régua de cobrança, variando a introdução e o vocabulário enquanto mantém 100% intactos e verbatim o nome do cliente, valor, data de vencimento e URL de pagamento Pix, blindando seu chip contra banimentos.
+                  </p>
+                </div>
+              </label>
             </div>
           </div>
 

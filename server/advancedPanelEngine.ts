@@ -4240,6 +4240,801 @@ async function executeRecipeMutation(
   }
 }
 
+interface ExtractedTrialData {
+  username?: string;
+  password?: string;
+  dnsUrl?: string;
+  expiresAt?: string;
+}
+
+function extractTrialCredentialsFromUnknownPayload(payload: unknown, depth = 0): ExtractedTrialData {
+  if (!payload || typeof payload !== 'object' || depth > 3) return {};
+  if (Array.isArray(payload)) {
+    for (const item of payload.slice(0, 5)) {
+      const found = extractTrialCredentialsFromUnknownPayload(item, depth + 1);
+      if (found.username && found.password) return found;
+    }
+    return {};
+  }
+
+  const obj = payload as Record<string, unknown>;
+  const pickStr = (...keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const v = obj[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+      if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    }
+    return undefined;
+  };
+
+  let username = pickStr('username', 'usuario', 'login', 'user', 'line_user', 'test_username');
+  let password = pickStr('password', 'senha', 'pass', 'test_password');
+  let dnsUrl = pickStr('dns', 'url', 'server_url', 'serverUrl', 'host', 'domain', 'servidor', 'server');
+  let expiresAt = pickStr('expires_at', 'expiresAt', 'exp_date', 'vencimento', 'validade', 'expire_date');
+
+  for (const nestedKey of ['data', 'user', 'cliente', 'account', 'test', 'trial', 'result', 'line']) {
+    const nested = obj[nestedKey];
+    if (nested && typeof nested === 'object') {
+      const sub = extractTrialCredentialsFromUnknownPayload(nested, depth + 1);
+      if (!username && sub.username) username = sub.username;
+      if (!password && sub.password) password = sub.password;
+      if (!dnsUrl && sub.dnsUrl) dnsUrl = sub.dnsUrl;
+      if (!expiresAt && sub.expiresAt) expiresAt = sub.expiresAt;
+    }
+  }
+
+  return { username, password, dnsUrl, expiresAt };
+}
+
+interface QuickTestBrowserPlan {
+  stepType: 'NAVIGATE_OR_CLICK' | 'SUBMIT_TRIAL_FORM' | 'ALREADY_CREATED';
+  navSelector?: string;
+  triggerSelector?: string;
+  packageSelectSelector?: string;
+  packageOptionValue?: string;
+  usernameInputSelector?: string;
+  passwordInputSelector?: string;
+  submitSelector?: string;
+  extractedUsername?: string;
+  extractedPassword?: string;
+  extractedDnsUrl?: string;
+  extractedExpiresAt?: string;
+}
+
+async function askGeminiForQuickTestBrowserPlan(params: {
+  tenantId: string;
+  currentUrl: string;
+  packageId?: string;
+  interactiveDomSummary: string;
+}): Promise<QuickTestBrowserPlan | null> {
+  const apiKey = resolveGeminiApiKey(params.tenantId);
+  if (!apiKey || !params.interactiveDomSummary.trim()) return null;
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const prompt = [
+    `URL atual do painel IPTV autenticado: ${params.currentUrl}`,
+    params.packageId
+      ? `ID/Nome de pacote preferencial para o teste: ${params.packageId}`
+      : 'Nenhum pacote específico obrigatório (use o plano de teste rápido padrão do painel).',
+    'Analise o resumo de elementos interativos (links, botões, menus, formulários, selects) e texto visível abaixo e retorne em JSON estrito:',
+    '- stepType: ALREADY_CREATED se usuário/senha do teste já estiverem visíveis na tela; NAVIGATE_OR_CLICK se houver menu/botão de "Teste Rápido / Gerar Teste / Criar Teste / Trial"; SUBMIT_TRIAL_FORM se houver formulário aberto aguardando preenchimento/envio.',
+    '- navSelector: seletor CSS do link/aba do menu para ir até a área de testes (se ainda não estiver nela).',
+    '- triggerSelector: seletor CSS do botão/link que gera o teste rápido ou abre o formulário de teste.',
+    '- packageSelectSelector e packageOptionValue: se houver <select> de pacote/plano na tela.',
+    '- usernameInputSelector, passwordInputSelector, submitSelector: se houver formulário de criação exigindo envio.',
+    '- extractedUsername, extractedPassword, extractedDnsUrl, extractedExpiresAt: caso stepType seja ALREADY_CREATED.',
+    '',
+    'ELEMENTOS DO PAINEL:',
+    params.interactiveDomSummary.slice(0, 12_000),
+  ].join('\n');
+
+  try {
+    const response = await withStageTimeout(
+      ai.models.generateContent({
+        model: GEMINI_SELECTOR_MODEL,
+        contents: prompt,
+        config: {
+          systemInstruction: IPTV_SPECIALIST_SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              stepType: {
+                type: Type.STRING,
+                enum: ['NAVIGATE_OR_CLICK', 'SUBMIT_TRIAL_FORM', 'ALREADY_CREATED'],
+              },
+              navSelector: { type: Type.STRING },
+              triggerSelector: { type: Type.STRING },
+              packageSelectSelector: { type: Type.STRING },
+              packageOptionValue: { type: Type.STRING },
+              usernameInputSelector: { type: Type.STRING },
+              passwordInputSelector: { type: Type.STRING },
+              submitSelector: { type: Type.STRING },
+              extractedUsername: { type: Type.STRING },
+              extractedPassword: { type: Type.STRING },
+              extractedDnsUrl: { type: Type.STRING },
+              extractedExpiresAt: { type: Type.STRING },
+            },
+            required: ['stepType'],
+          },
+        },
+      }),
+      9_000,
+      'Timeout ao consultar Gemini 3.1 para localizar geração de teste rápido no painel.',
+    );
+
+    const text = (response.text || '').trim();
+    if (!text) return null;
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const stepRaw = String(parsed.stepType || '');
+    const stepType: QuickTestBrowserPlan['stepType'] =
+      stepRaw === 'ALREADY_CREATED' || stepRaw === 'SUBMIT_TRIAL_FORM'
+        ? stepRaw
+        : 'NAVIGATE_OR_CLICK';
+
+    const optStr = (val: unknown): string | undefined =>
+      typeof val === 'string' && val.trim() ? val.trim() : undefined;
+
+    return {
+      stepType,
+      navSelector: optStr(parsed.navSelector),
+      triggerSelector: optStr(parsed.triggerSelector),
+      packageSelectSelector: optStr(parsed.packageSelectSelector),
+      packageOptionValue: optStr(parsed.packageOptionValue),
+      usernameInputSelector: optStr(parsed.usernameInputSelector),
+      passwordInputSelector: optStr(parsed.passwordInputSelector),
+      submitSelector: optStr(parsed.submitSelector),
+      extractedUsername: optStr(parsed.extractedUsername),
+      extractedPassword: optStr(parsed.extractedPassword),
+      extractedDnsUrl: optStr(parsed.extractedDnsUrl),
+      extractedExpiresAt: optStr(parsed.extractedExpiresAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function askGeminiToExtractTrialCredentialsFromText(params: {
+  tenantId: string;
+  baseUrl: string;
+  pageText: string;
+}): Promise<ExtractedTrialData | null> {
+  const cleanText = params.pageText.trim();
+  if (!cleanText) return null;
+
+  const userMatch = cleanText.match(
+    /(?:usu[aá]rio|username|login|user)\s*[:\-]\s*([a-zA-Z0-9_.-]{3,40})/i,
+  );
+  const passMatch = cleanText.match(
+    /(?:senha|password|pass)\s*[:\-]\s*([^\s\n\r]{3,40})/i,
+  );
+  const urlMatch = cleanText.match(/(https?:\/\/[^\s"'<>]+)/i);
+  const expMatch = cleanText.match(
+    /(?:validade|vencimento|expira(?:\s*em)?|expires?)\s*[:\-]\s*([^\n\r]{4,40})/i,
+  );
+
+  if (userMatch?.[1] && passMatch?.[1]) {
+    return {
+      username: userMatch[1].trim(),
+      password: passMatch[1].trim(),
+      dnsUrl: urlMatch?.[1]?.trim() || params.baseUrl,
+      expiresAt: expMatch?.[1]?.trim(),
+    };
+  }
+
+  const apiKey = resolveGeminiApiKey(params.tenantId);
+  if (!apiKey) return null;
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  try {
+    const response = await withStageTimeout(
+      ai.models.generateContent({
+        model: GEMINI_SELECTOR_MODEL,
+        contents: [
+          `Extraia em JSON estrito as credenciais do usuário de teste recém-gerado no texto abaixo do painel (${params.baseUrl}).`,
+          'Se não houver usuário e senha gerados com clareza, deixe username e password vazios.',
+          '',
+          cleanText.slice(0, 6_000),
+        ].join('\n'),
+        config: {
+          systemInstruction: IPTV_SPECIALIST_SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              found: { type: Type.BOOLEAN },
+              username: { type: Type.STRING },
+              password: { type: Type.STRING },
+              dnsUrl: { type: Type.STRING },
+              expiresAt: { type: Type.STRING },
+            },
+            required: ['found'],
+          },
+        },
+      }),
+      8_000,
+      'Timeout ao extrair dados do teste gerado via Gemini 3.1.',
+    );
+    const raw = (response.text || '').trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      found?: boolean;
+      username?: string;
+      password?: string;
+      dnsUrl?: string;
+      expiresAt?: string;
+    };
+    if (!parsed.found || !parsed.username?.trim() || !parsed.password?.trim()) {
+      return null;
+    }
+    return {
+      username: parsed.username.trim(),
+      password: parsed.password.trim(),
+      dnsUrl: parsed.dnsUrl?.trim() || params.baseUrl,
+      expiresAt: parsed.expiresAt?.trim(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function generateQuickTestViaAiAndRemoteBrowser(
+  server: ServerRecord,
+  options?: { actionName?: string; packageId?: string },
+): Promise<PanelCallResult> {
+  const baseUrl = String(server.url || '').trim().replace(/\/+$/, '');
+  const ssrf = await validatePublicHttpsUrl(baseUrl);
+  if (!ssrf.valid || !ssrf.normalizedUrl) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      message: ssrf.error || 'URL bloqueada pela proteção SSRF.',
+    };
+  }
+
+  const origin = new URL(ssrf.normalizedUrl).origin;
+  const generatedUser = `teste_${crypto.randomBytes(3).toString('hex')}`;
+  const generatedPass = crypto.randomBytes(4).toString('hex');
+  const defaultExpiresAt = new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString();
+
+  // 1) Fast HTTP Stage 3 probe on common trial endpoints if an authenticated session exists
+  const ctx = await ensureValidAdvancedContext(server).catch(() => ({
+    ok: false as const,
+    session: undefined,
+    recipe: undefined,
+    error: undefined,
+  }));
+
+  if (ctx.ok && ctx.session) {
+    const jar = await restoreCookieJar(ctx.session, baseUrl);
+    const proxyUrl = resolveServerProxyUrl(server);
+    const authHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(ctx.session.extraHeaders || {}),
+      ...(ctx.session.bearerToken ? { Authorization: `Bearer ${ctx.session.bearerToken}` } : {}),
+    };
+    const httpTrialCandidates = Array.from(
+      new Set(
+        [
+          ctx.recipe?.createTestEndpoint,
+          `${origin}/api/quick-test`,
+          `${origin}/api/tests`,
+          `${origin}/api/trials`,
+          `${origin}/api/lines/trial`,
+          `${origin}/api/test`,
+        ].filter((u): u is string => Boolean(u)),
+      ),
+    );
+
+    for (const candidateEp of httpTrialCandidates) {
+      try {
+        const res = await fetchWithJarAndSsrf({
+          url: candidateEp,
+          method: 'POST',
+          jar,
+          origin,
+          headers: authHeaders,
+          body: JSON.stringify({
+            username: generatedUser,
+            password: generatedPass,
+            test_username: generatedUser,
+            test_password: generatedPass,
+            durationHours: 4,
+            ...(options?.packageId ? { package_id: options.packageId, plan_id: options.packageId } : {}),
+          }),
+          proxyUrl,
+          userAgent: ctx.session.userAgent,
+        });
+        if (res.ok && res.json !== null) {
+          const extracted = extractTrialCredentialsFromUnknownPayload(res.json);
+          if (extracted.username && extracted.password) {
+            return {
+              ok: true,
+              httpStatus: res.status,
+              actionUsed: maskUrlForDiagnostic(candidateEp),
+              username: extracted.username,
+              password: extracted.password,
+              newExpiresAt: extracted.expiresAt || defaultExpiresAt,
+              raw: scrubPayloadForDiagnostic(res.json),
+              message: 'Teste rápido gerado via sessão inteligente.',
+            };
+          }
+        }
+      } catch {
+        // try next endpoint
+      }
+    }
+  }
+
+  // 2) Remote Browser (puppeteer-core) / Local Browser + Gemini 3.1 Flash Lite crawler
+  const remoteWsUrl = resolveRemoteBrowserWsEndpoint(server);
+  const ramStatus = checkRamForHeadlessBrowser();
+  if (!remoteWsUrl && !ramStatus.allowed) {
+    return {
+      ok: false,
+      httpStatus: 503,
+      message:
+        ramStatus.reason ||
+        'Memória RAM insuficiente e nenhum Navegador Remoto global configurado.',
+    };
+  }
+
+  let runtime: Awaited<ReturnType<typeof loadOptionalBrowserRuntime>> = null;
+  try {
+    runtime = await loadOptionalBrowserRuntime(remoteWsUrl);
+  } catch (err) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      message: err instanceof Error ? err.message : 'Endpoint de navegador remoto inválido.',
+    };
+  }
+
+  if (!runtime) {
+    return {
+      ok: false,
+      httpStatus: 501,
+      message: 'Nenhum navegador disponível para executar o fallback com IA.',
+    };
+  }
+
+  const panelUser = decryptSecret(server.credentials.usernameEnc).trim();
+  const panelPass = decryptSecret(server.credentials.passwordEnc).trim();
+
+  return runWithBrowserMutex(async () => {
+    const refs: {
+      browser: DynamicBrowserLike | null;
+      context: DynamicContextLike | null;
+      page: DynamicPageLike | null;
+    } = { browser: null, context: null, page: null };
+
+    try {
+      return await withStageTimeout(
+        (async (): Promise<PanelCallResult> => {
+          refs.browser = await runtime!.launch();
+          if (refs.browser.newContext) {
+            refs.context = await refs.browser.newContext({
+              userAgent: CHROME_STEALTH_UA,
+              locale: 'pt-BR',
+              viewport: { width: 1280, height: 720 },
+              ignoreHTTPSErrors: false,
+            });
+            refs.page = await refs.context.newPage();
+          } else if (refs.browser.newPage) {
+            refs.page = await refs.browser.newPage();
+            if (refs.page.setUserAgent) {
+              await refs.page.setUserAgent(CHROME_STEALTH_UA);
+            }
+          }
+
+          const page = refs.page;
+          if (!page) {
+            return { ok: false, httpStatus: 500, message: 'Não foi possível abrir aba no navegador.' };
+          }
+
+          if (page.setRequestInterception && page.on) {
+            await page.setRequestInterception(true);
+            page.on('request', async (req: any) => {
+              try {
+                const rt = String(req.resourceType?.() || '');
+                const reqUrl = String(req.url?.() || '');
+                if (rt === 'image' || rt === 'media' || rt === 'font' || rt === 'stylesheet') {
+                  await req.abort();
+                  return;
+                }
+                const reqSsrf = await validatePublicHttpsUrl(reqUrl);
+                if (!reqSsrf.valid) {
+                  await req.abort();
+                  return;
+                }
+                await req.continue();
+              } catch {
+                await req.abort().catch(() => undefined);
+              }
+            });
+          }
+
+          const trialCapture: {
+            trial: ExtractedTrialData | null;
+            raw: unknown;
+            endpoint: { url: string; method: 'GET' | 'POST' } | null;
+          } = {
+            trial: null,
+            raw: null,
+            endpoint: null,
+          };
+
+          if (page.on) {
+            page.on('response', async (res: any) => {
+              try {
+                const url = String(res.url?.() || '');
+                const status = Number(res.status?.() || 0);
+                const headers = typeof res.headers === 'function' ? res.headers() : {};
+                const ct = String(headers['content-type'] || headers['Content-Type'] || '').toLowerCase();
+                if (
+                  url.startsWith(origin) &&
+                  status >= 200 &&
+                  status < 300 &&
+                  (ct.includes('application/json') || url.includes('/api/') || url.includes('manager-api'))
+                ) {
+                  const body = await res.json().catch(() => null);
+                  if (body) {
+                    const ext = extractTrialCredentialsFromUnknownPayload(body);
+                    if (ext.username && ext.password) {
+                      trialCapture.trial = ext;
+                      trialCapture.raw = body;
+                      const m = String(res.request?.()?.method?.() || 'POST').toUpperCase();
+                      trialCapture.endpoint = {
+                        url,
+                        method: m === 'GET' ? 'GET' : 'POST',
+                      };
+                    }
+                  }
+                }
+              } catch {
+                // ignore
+              }
+            });
+          }
+
+          await page.goto(ssrf.normalizedUrl!, {
+            waitUntil: 'domcontentloaded',
+            timeout: BROWSER_NAV_TIMEOUT_MS,
+          });
+          await humanPause(700, 1100);
+
+          // Wait up to 10s for Cloudflare automatic JS verification
+          for (let cf = 0; cf < 4; cf += 1) {
+            const html = await page.content().catch(() => '');
+            if (!isCloudflareOrWafChallenge(200, html)) break;
+            await humanPause(2300, 2600);
+          }
+
+          // Restore saved session storage if available
+          const savedSession = decryptAdvancedSession(server);
+          if (savedSession && (savedSession.localStorageData || savedSession.sessionStorageData)) {
+            await page
+              .evaluate(
+                (ls: Record<string, string> | undefined, ss: Record<string, string> | undefined) => {
+                  if (ls) {
+                    for (const [k, v] of Object.entries(ls)) {
+                      try {
+                        window.localStorage.setItem(k, v);
+                      } catch {
+                        // ignore
+                      }
+                    }
+                  }
+                  if (ss) {
+                    for (const [k, v] of Object.entries(ss)) {
+                      try {
+                        window.sessionStorage.setItem(k, v);
+                      } catch {
+                        // ignore
+                      }
+                    }
+                  }
+                },
+                savedSession.localStorageData,
+                savedSession.sessionStorageData,
+              )
+              .catch(() => undefined);
+            await page.goto(ssrf.normalizedUrl!, {
+              waitUntil: 'domcontentloaded',
+              timeout: BROWSER_NAV_TIMEOUT_MS,
+            });
+            await humanPause(800, 1200);
+          }
+
+          // Authenticate if currently on login screen
+          const hasLoginForm = await page
+            .evaluate(() => Boolean(document.querySelector('input[type="password"]')))
+            .catch(() => false);
+          if (hasLoginForm) {
+            if (!panelUser || !panelPass) {
+              return {
+                ok: false,
+                httpStatus: 401,
+                message: 'Credenciais do painel ausentes para autenticação automática.',
+              };
+            }
+            const loginHtml = await page.content().catch(() => '');
+            const aiLogin = await askGeminiIptvBrainForLogin(
+              server.tenantId,
+              buildSimplifiedFormHtml(loginHtml),
+              page.url(),
+            );
+            const domLogin: LoginFormSelectors | null = await page
+              .evaluate(() => {
+                const pwd = document.querySelector<HTMLInputElement>('input[type="password"]');
+                if (!pwd) return null;
+                const form = pwd.closest('form') || document;
+                const userEl = Array.from(
+                  form.querySelectorAll<HTMLInputElement>(
+                    'input[type="text"], input[type="email"], input[name*="user"], input[name*="login"], input[name*="email"], input:not([type])',
+                  ),
+                ).find((el) => el !== pwd && el.type !== 'hidden' && el.type !== 'checkbox');
+                const subEl = form.querySelector<HTMLElement>(
+                  'button[type="submit"], input[type="submit"], button:not([type="button"])',
+                );
+                const sel = (el: Element | null | undefined): string | null => {
+                  if (!el) return null;
+                  if (el.id) return `#${CSS.escape(el.id)}`;
+                  const name = el.getAttribute('name');
+                  if (name) return `${el.tagName.toLowerCase()}[name="${name.replace(/"/g, '\\"')}"]`;
+                  const t = el.getAttribute('type');
+                  if (t) return `${el.tagName.toLowerCase()}[type="${t}"]`;
+                  return el.tagName.toLowerCase();
+                };
+                const u = sel(userEl);
+                const p = sel(pwd);
+                const s = sel(subEl);
+                return u && p && s ? { usernameInput: u, passwordInput: p, submitButton: s } : null;
+              })
+              .catch(() => null);
+
+            const loginSel = aiLogin?.selectors || domLogin;
+            if (!loginSel) {
+              return {
+                ok: false,
+                httpStatus: 422,
+                message: 'Formulário de login não identificado pelo fallback IA.',
+              };
+            }
+            if (page.fill) {
+              await page.fill(loginSel.usernameInput, panelUser);
+              await page.fill(loginSel.passwordInput, panelPass);
+            } else if (page.type) {
+              await page.type(loginSel.usernameInput, panelUser, { delay: 20 });
+              await page.type(loginSel.passwordInput, panelPass, { delay: 20 });
+            }
+            await humanPause(400, 700);
+            await page.click(loginSel.submitButton);
+            if (page.waitForLoadState) {
+              await page.waitForLoadState('networkidle', { timeout: 7_000 }).catch(() => undefined);
+            }
+            await humanPause(1500, 2200);
+          }
+
+          const collectInteractiveSummary = async (): Promise<string> =>
+            page
+              .evaluate(() => {
+                const buildSel = (el: Element): string => {
+                  if (el.id) return `#${CSS.escape(el.id)}`;
+                  const name = el.getAttribute('name');
+                  if (name) return `${el.tagName.toLowerCase()}[name="${name.replace(/"/g, '\\"')}"]`;
+                  const href = el.getAttribute('href');
+                  if (href && href !== '#' && !href.startsWith('javascript:')) {
+                    return `a[href="${href.replace(/"/g, '\\"')}"]`;
+                  }
+                  const dataTest = el.getAttribute('data-testid') || el.getAttribute('data-action');
+                  if (dataTest) {
+                    const attr = el.hasAttribute('data-testid') ? 'data-testid' : 'data-action';
+                    return `[${attr}="${dataTest.replace(/"/g, '\\"')}"]`;
+                  }
+                  const cls = Array.from(el.classList).slice(0, 2).join('.');
+                  return cls ? `${el.tagName.toLowerCase()}.${cls}` : el.tagName.toLowerCase();
+                };
+
+                const items: string[] = [];
+                const els = document.querySelectorAll('a, button, [role="button"], input, select, form');
+                for (const el of Array.from(els).slice(0, 140)) {
+                  const tag = el.tagName.toLowerCase();
+                  const sel = buildSel(el);
+                  const text = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+                  const href = el.getAttribute('href') || '';
+                  const type = el.getAttribute('type') || '';
+                  if (tag === 'select') {
+                    const opts = Array.from(el.querySelectorAll('option'))
+                      .slice(0, 10)
+                      .map((o) => `${o.value}:${(o.textContent || '').trim().slice(0, 30)}`)
+                      .join('|');
+                    items.push(`<select sel="${sel}" opts="${opts}">`);
+                  } else {
+                    items.push(`<${tag} sel="${sel}" type="${type}" href="${href}">${text}</${tag}>`);
+                  }
+                }
+                const bodySnippet = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+                return `TEXTO_VISIVEL: ${bodySnippet}\n\nELEMENTOS:\n${items.join('\n')}`;
+              })
+              .catch(() => '');
+
+          // Up to 2 navigation/trigger rounds guided by Gemini 3.1 Flash Lite
+          for (let round = 0; round < 2 && !trialCapture.trial; round += 1) {
+            const summary = await collectInteractiveSummary();
+            const plan = await askGeminiForQuickTestBrowserPlan({
+              tenantId: server.tenantId,
+              currentUrl: page.url(),
+              packageId: options?.packageId,
+              interactiveDomSummary: summary,
+            });
+            if (!plan) break;
+
+            if (
+              plan.stepType === 'ALREADY_CREATED' &&
+              plan.extractedUsername &&
+              plan.extractedPassword
+            ) {
+              trialCapture.trial = {
+                username: plan.extractedUsername,
+                password: plan.extractedPassword,
+                dnsUrl: plan.extractedDnsUrl || baseUrl,
+                expiresAt: plan.extractedExpiresAt,
+              };
+              break;
+            }
+
+            if (plan.navSelector && !plan.triggerSelector && !plan.submitSelector) {
+              await page.click(plan.navSelector).catch(() => undefined);
+              await humanPause(1400, 2000);
+              continue;
+            }
+
+            if (plan.navSelector && plan.triggerSelector) {
+              const hasTrigger = await page
+                .evaluate((s: string) => Boolean(document.querySelector(s)), plan.triggerSelector)
+                .catch(() => false);
+              if (!hasTrigger) {
+                await page.click(plan.navSelector).catch(() => undefined);
+                await humanPause(1400, 2000);
+              }
+            }
+
+            if (plan.packageSelectSelector && (plan.packageOptionValue || options?.packageId)) {
+              const targetOpt = plan.packageOptionValue || options?.packageId || '';
+              await page
+                .evaluate(
+                  (sel: string, val: string) => {
+                    const el = document.querySelector<HTMLSelectElement>(sel);
+                    if (!el) return;
+                    const match = Array.from(el.options).find(
+                      (o) =>
+                        o.value === val ||
+                        (o.textContent || '').toLowerCase().includes(val.toLowerCase()),
+                    );
+                    if (match) {
+                      el.value = match.value;
+                      el.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                  },
+                  plan.packageSelectSelector,
+                  targetOpt,
+                )
+                .catch(() => undefined);
+            }
+
+            if (plan.usernameInputSelector) {
+              if (page.fill) await page.fill(plan.usernameInputSelector, generatedUser).catch(() => undefined);
+              else if (page.type) await page.type(plan.usernameInputSelector, generatedUser, { delay: 15 }).catch(() => undefined);
+            }
+            if (plan.passwordInputSelector) {
+              if (page.fill) await page.fill(plan.passwordInputSelector, generatedPass).catch(() => undefined);
+              else if (page.type) await page.type(plan.passwordInputSelector, generatedPass, { delay: 15 }).catch(() => undefined);
+            }
+
+            const actionSel = plan.submitSelector || plan.triggerSelector;
+            if (actionSel) {
+              await page.click(actionSel).catch(() => undefined);
+              if (page.waitForLoadState) {
+                await page.waitForLoadState('networkidle', { timeout: 6_000 }).catch(() => undefined);
+              }
+              await humanPause(1800, 2500);
+            }
+
+            if (trialCapture.trial) break;
+
+            const postClickText = await page
+              .evaluate(() => (document.body?.innerText || '').slice(0, 6000))
+              .catch(() => '');
+            const textExtracted = await askGeminiToExtractTrialCredentialsFromText({
+              tenantId: server.tenantId,
+              baseUrl,
+              pageText: postClickText,
+            });
+            if (textExtracted?.username && textExtracted?.password) {
+              trialCapture.trial = textExtracted;
+              break;
+            }
+          }
+
+          if (trialCapture.trial && trialCapture.trial.username && trialCapture.trial.password) {
+            if (trialCapture.endpoint) {
+              const currentRecipe = decryptLearnedRecipe(server);
+              if (currentRecipe) {
+                const updatedRecipe: LearnedRecipeData = {
+                  ...currentRecipe,
+                  createTestEndpoint: trialCapture.endpoint.url,
+                  createTestMethod: trialCapture.endpoint.method,
+                  usedGemini: true,
+                  updatedAt: new Date().toISOString(),
+                };
+                server.learnedRecipeEnc = encryptSecret(JSON.stringify(updatedRecipe));
+                persistStore();
+              }
+            }
+            return {
+              ok: true,
+              httpStatus: 200,
+              actionUsed: 'GEMINI_REMOTE_BROWSER_TRIAL',
+              username: trialCapture.trial.username,
+              password: trialCapture.trial.password,
+              newExpiresAt: trialCapture.trial.expiresAt || defaultExpiresAt,
+              raw: scrubPayloadForDiagnostic(
+                trialCapture.raw || {
+                  username: trialCapture.trial.username,
+                  password: trialCapture.trial.password,
+                  url: trialCapture.trial.dnsUrl || baseUrl,
+                  expiresAt: trialCapture.trial.expiresAt || defaultExpiresAt,
+                },
+              ),
+              message: 'Teste rápido gerado via Gemini 3.1 + Navegador Remoto.',
+            };
+          }
+
+          return {
+            ok: false,
+            httpStatus: 502,
+            message: 'Não foi possível localizar ou gerar um teste rápido neste painel via IA + Navegador Remoto.',
+          };
+        })(),
+        32_000,
+        'Timeout ao gerar teste rápido via IA + Navegador Remoto.',
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        httpStatus: 500,
+        message: err instanceof Error ? err.message : 'Erro ao gerar teste rápido via Navegador Remoto.',
+      };
+    } finally {
+      if (refs.page?.close) await refs.page.close().catch(() => undefined);
+      if (refs.context?.close) await refs.context.close().catch(() => undefined);
+      if (refs.browser?.close) {
+        await refs.browser.close().catch(() => {
+          if (refs.browser?.disconnect) return refs.browser.disconnect();
+          return undefined;
+        });
+      }
+    }
+  });
+}
+
 export class AdvancedAiPanelAdapter implements PanelAdapter {
   readonly mode = 'WEB_SESSION' as const;
 
@@ -4383,20 +5178,25 @@ export class AdvancedAiPanelAdapter implements PanelAdapter {
   ): Promise<PanelCallResult> {
     const testUsername = `teste_${crypto.randomBytes(3).toString('hex')}`;
     const testPassword = crypto.randomBytes(4).toString('hex');
-    const res = await executeRecipeMutation(server, 'create_test', {
-      test_username: testUsername,
-      test_password: testPassword,
-      actionName: options?.actionName || 'create_test',
-      package_id: options?.packageId || undefined,
-    });
-    if (res.ok) {
-      return {
-        ...res,
-        username: res.username || testUsername,
-        password: res.password || testPassword,
-      };
+    const existingRecipe = decryptLearnedRecipe(server);
+
+    if (existingRecipe?.createTestEndpoint || existingRecipe?.authMethod === 'MANAGER_API') {
+      const res = await executeRecipeMutation(server, 'create_test', {
+        test_username: testUsername,
+        test_password: testPassword,
+        actionName: options?.actionName || 'create_test',
+        package_id: options?.packageId || undefined,
+      });
+      if (res.ok) {
+        return {
+          ...res,
+          username: res.username || testUsername,
+          password: res.password || testPassword,
+        };
+      }
     }
-    return res;
+
+    return generateQuickTestViaAiAndRemoteBrowser(server, options);
   }
 
   async renovarCliente(

@@ -1239,18 +1239,20 @@ class RestApiPanelAdapter implements PanelAdapter {
   ): Promise<PanelCallResult> {
     const customAction = options?.actionName?.trim();
     const hasManagerPath = String(server.url || '').includes('/manager-api');
-    const customFromOpt = customAction
-      ? !hasManagerPath && !customAction.startsWith('/') && !customAction.startsWith('https://')
-        ? [`/manager-api?action=${encodeURIComponent(customAction)}`, customAction]
-        : [customAction]
-      : [];
+    const isExplicitNonDefaultAction = Boolean(customAction && customAction !== 'create_test');
+    const customFromOpt =
+      customAction && (hasManagerPath || isExplicitNonDefaultAction)
+        ? !hasManagerPath && !customAction.startsWith('/') && !customAction.startsWith('https://')
+          ? [`/manager-api?action=${encodeURIComponent(customAction)}`, customAction]
+          : [customAction]
+        : [];
     const custom = server.customActions?.quickTest ? [server.customActions.quickTest] : [];
     const isXuiOrManager =
       server.type === 'XUI_ONE' || hasManagerPath;
     const actions = isXuiOrManager
       ? [
-          ...customFromOpt,
           ...custom,
+          ...customFromOpt,
           'create_test',
           'generate_test',
           'quick_test',
@@ -1263,8 +1265,8 @@ class RestApiPanelAdapter implements PanelAdapter {
           'teste',
         ]
       : [
-          ...customFromOpt,
           ...custom,
+          ...customFromOpt,
           'gerar_teste',
           'criar_teste',
           'teste_rapido',
@@ -1678,7 +1680,10 @@ class WebSessionPanelAdapter implements PanelAdapter {
     server: ServerRecord,
     options?: { actionName?: string; packageId?: string },
   ): Promise<PanelCallResult> {
-    if (options?.actionName?.trim() || String(server.url || '').includes('/manager-api')) {
+    const customAction = options?.actionName?.trim();
+    const hasCustomNonDefaultAction = Boolean(customAction && customAction !== 'create_test');
+    const hasManagerPath = String(server.url || '').includes('/manager-api');
+    if (hasManagerPath || hasCustomNonDefaultAction || Boolean(options?.packageId?.trim())) {
       const apiRes = await restAdapter.createQuickTest(server, options);
       if (apiRes.ok) return apiRes;
     }

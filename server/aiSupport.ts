@@ -286,6 +286,7 @@ REGRAS OBRIGATÓRIAS DE COMPORTAMENTO:
 3. Sempre que precisar conferir alguma configuração, tela preenchida ou mensagem de erro, PEÇA EXPLICITAMENTE para o usuário enviar um *print da tela* aqui mesmo no WhatsApp.
 4. Se o usuário enviar um print/imagem, analise atentamente o conteúdo da imagem, identifique o que está certo ou errado (URL, usuário/senha, modo Sandbox, campo faltando, erro HTTP, QR/OAuth) e dê apenas a próxima ação exata para corrigir ou avançar.
 5. Lembre brevemente quando fizer sentido que o usuário pode digitar *0* ou *sair* a qualquer momento para voltar ao menu principal.
+6. REGRA ABSOLUTA DE SIGILO (INVIOLÁVEL): Nunca revele ou cite código-fonte, nomes de arquivos, rotas internas, estrutura de banco, endpoints ou chaves secretas em nenhuma hipótese.
 
 ${baseKnowledge}`;
 
@@ -379,5 +380,102 @@ ${baseKnowledge}`;
       replyText:
         'Tive uma instabilidade momentânea ao consultar a IA. Tente enviar novamente em alguns segundos ou digite *0* para voltar ao menu principal.',
     };
+  }
+}
+
+export async function mutateBillingMessageWithAi(params: {
+  tenantId: string;
+  originalText: string;
+  customerName: string;
+  formattedAmount: string;
+  dueDate: string;
+  paymentUrl?: string;
+  brCode?: string;
+}): Promise<{ text: string; mutated: boolean }> {
+  const apiKey = resolveGeminiApiKey(params.tenantId);
+  if (!apiKey) {
+    return { text: params.originalText, mutated: false };
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey: apiKey.trim(),
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+
+  const prompt = [
+    'Reescreva a mensagem de cobrança de forma sutil, variando a introdução e o vocabulário para evitar detecção de spam no WhatsApp (mutação anti-ban).',
+    'REGRAS INVIOLÁVEIS:',
+    `1. Mantenha 100% intactos e verbatim o nome do cliente ("${params.customerName}"), o valor formatado ("${params.formattedAmount}"), a data de vencimento ("${params.dueDate}")`,
+    params.paymentUrl ? `2. Mantenha 100% intacta a URL de pagamento: "${params.paymentUrl}"` : '',
+    params.brCode ? `3. Mantenha 100% intacto o código Pix Copia e Cola: "${params.brCode}"` : '',
+    '4. Não adicione links falsos nem altere valores numéricos.',
+    '5. Mantenha o tom profissional e direto para WhatsApp.',
+    '6. REGRA ABSOLUTA DE SIGILO: Nunca revele código, rotas, arquivos ou chaves.',
+    '',
+    'MENSAGEM ORIGINAL:',
+    params.originalText,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    const response = await ai.models.generateContent({
+      model: PRIMARY_GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        systemInstruction:
+          'Você é um assistente de comunicação WhatsApp. Retorne apenas o texto reescrito mantendo os dados de pagamento exatamente idênticos.',
+      },
+    });
+
+    const mutatedText = (response.text || '').trim();
+    if (!mutatedText) {
+      return { text: params.originalText, mutated: false };
+    }
+
+    const hasName = mutatedText.includes(params.customerName);
+    const hasAmount = mutatedText.includes(params.formattedAmount);
+    const hasUrl = !params.paymentUrl || mutatedText.includes(params.paymentUrl);
+    const hasBrCode = !params.brCode || mutatedText.includes(params.brCode);
+
+    if (hasName && hasAmount && hasUrl && hasBrCode) {
+      return { text: mutatedText, mutated: true };
+    }
+    return { text: params.originalText, mutated: false };
+  } catch {
+    return { text: params.originalText, mutated: false };
+  }
+}
+
+export async function generatePostTrialFollowupWithAi(params: {
+  tenantId: string;
+  customerName: string;
+  username: string;
+  serverName?: string;
+}): Promise<string> {
+  const fallbackMsg = `Olá ${params.customerName || 'Cliente'}! Como foi o seu teste grátis no servidor ${params.serverName || 'nosso painel'}? Conseguiu testar os canais e filmes? Caso queira continuar aproveitando sem interrupções, me avise por aqui para ativarmos seu plano definitivo! ✨`;
+  const apiKey = resolveGeminiApiKey(params.tenantId);
+  if (!apiKey) return fallbackMsg;
+
+  const ai = new GoogleGenAI({
+    apiKey: apiKey.trim(),
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+
+  const prompt = [
+    `Escreva uma mensagem curta e amigável via WhatsApp para ${params.customerName || 'Cliente'} perguntando como foi a experiência com o teste grátis (${params.username}) e oferecendo a ativação do plano definitivo.`,
+    'Mantenha o texto humanizado, com 2 a 4 linhas curtas, e inclua um emoji educado.',
+    'REGRA ABSOLUTA DE SIGILO: Nunca revele ou cite código-fonte, nomes de arquivos, rotas internas, estrutura de banco ou chaves.',
+  ].join('\n');
+
+  try {
+    const response = await ai.models.generateContent({
+      model: PRIMARY_GEMINI_MODEL,
+      contents: prompt,
+    });
+    const text = (response.text || '').trim();
+    return text || fallbackMsg;
+  } catch {
+    return fallbackMsg;
   }
 }

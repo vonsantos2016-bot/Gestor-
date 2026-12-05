@@ -16,6 +16,7 @@ import { restoreBaileysSessions } from './server/baileysManager.ts';
 import { startCampaignWorker } from './server/campaignWorker.ts';
 import { refreshExpiringGatewayTokens } from './server/gatewayOAuth.ts';
 import { initStore, startDatabaseKeepAliveScheduler } from './server/store.ts';
+import { startTrialFollowupWorker } from './server/trialFollowupWorker.ts';
 
 process.on('uncaughtException', (err) => {
   console.error('[Process][uncaughtException] Erro não capturado (processo mantido ativo):', err);
@@ -77,6 +78,7 @@ async function startServer() {
     console.log(`PainelSync server listening on http://0.0.0.0:${PORT}`);
     void restoreBaileysSessions();
     startCampaignWorker();
+    startTrialFollowupWorker();
     void refreshExpiringGatewayTokens();
     setInterval(() => {
       void refreshExpiringGatewayTokens();

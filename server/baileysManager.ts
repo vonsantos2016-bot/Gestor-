@@ -341,10 +341,23 @@ export interface HumanizedResponseParams {
   mediaType?: 'text' | 'image' | 'audio';
   mediaUrl?: string;
   antiBanLevel?: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY';
+  minTotalDelayMs?: number;
+  maxTotalDelayMs?: number;
 }
 
 export async function enviarRespostaHumanizada(params: HumanizedResponseParams): Promise<void> {
-  const { sock, remoteJid, msgKey, text, mediaType = 'text', mediaUrl, antiBanLevel = 'REINFORCED' } = params;
+  const startedAt = Date.now();
+  const {
+    sock,
+    remoteJid,
+    msgKey,
+    text,
+    mediaType = 'text',
+    mediaUrl,
+    antiBanLevel = 'REINFORCED',
+    minTotalDelayMs,
+    maxTotalDelayMs,
+  } = params;
 
   if (msgKey) {
     try {
@@ -430,6 +443,15 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
 
   await sock.sendPresenceUpdate('composing', remoteJid);
   await new Promise((r) => setTimeout(r, typingMs));
+  if (minTotalDelayMs && minTotalDelayMs > 0) {
+    const maxBound = Math.max(minTotalDelayMs, maxTotalDelayMs ?? minTotalDelayMs);
+    const targetTotalMs =
+      minTotalDelayMs + Math.floor(Math.random() * Math.max(1, maxBound - minTotalDelayMs));
+    const remainingMs = targetTotalMs - (Date.now() - startedAt);
+    if (remainingMs > 0) {
+      await new Promise((r) => setTimeout(r, remainingMs));
+    }
+  }
   await sock.sendPresenceUpdate('paused', remoteJid);
 
   const botMsgId = generateBotMessageId();
@@ -857,6 +879,9 @@ export async function handleBaileysMessagesUpsert(params: {
           mediaType: result.mediaType || 'text',
           mediaUrl: result.mediaUrl || undefined,
           antiBanLevel: wpp.antiBanLevel || 'REINFORCED',
+          ...(result.action === 'FREE_TRIAL'
+            ? { minTotalDelayMs: 8000, maxTotalDelayMs: 18000 }
+            : {}),
         });
 
         logChatbotInteraction({

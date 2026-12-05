@@ -550,6 +550,7 @@ export const api = {
     botOption5DeniedMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botAiWelcomeMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botAiSystemContext?: string;
+    botAntiBanAiMutation?: boolean;
   }) =>
     request<{ config: WhatsappConfig }>('/api/whatsapp/config', {
       method: 'PUT',

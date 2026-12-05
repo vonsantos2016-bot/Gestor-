@@ -87,6 +87,7 @@ import {
   sanitizeTutorialUrl,
 } from './supportBanner.ts';
 import { CLOUDFLARE_FRIENDLY_MESSAGE } from './panelConnector.ts';
+import { executeServerQuickTest } from './quickTestService.ts';
 import {
   DEFAULT_AI_SYSTEM_CONTEXT,
   DEFAULT_BILLING_MESSAGE_TEMPLATE,
@@ -2542,31 +2543,27 @@ export function createApiRouter(): express.Router {
     }
 
     const start = Date.now();
-    let testUser = `teste_${crypto.randomBytes(3).toString('hex')}`;
-    let testPass = crypto.randomBytes(4).toString('hex');
-    const expiresAt = new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString();
+    const result = await executeServerQuickTest(server, { allowAiBrowserFallback: false });
 
-    if (!server.sandbox) {
-      const adapter = getPanelAdapter(server);
-      const result = await adapter.createQuickTest(server);
-      if (!result.ok) {
-        const log = addIntegrationLog({
-          tenantId,
-          action: 'QUICK_TEST_USER',
-          engine: server.integrationMode,
-          status: 'ERROR',
-          summary: `Erro ao gerar teste no painel "${server.name}": ${result.message}`,
-          durationMs: Date.now() - start,
-          sandbox: false,
-          errorScreenshot: null,
-          metadata: { serverId: server.id, httpStatus: result.httpStatus ?? null },
-        });
-        res.status(502).json({ error: result.message, log });
-        return;
-      }
-      if (result.username) testUser = result.username;
-      if (result.password) testPass = result.password;
+    if (!result.ok) {
+      const log = addIntegrationLog({
+        tenantId,
+        action: 'QUICK_TEST_USER',
+        engine: server.integrationMode,
+        status: 'ERROR',
+        summary: `Erro ao gerar teste no painel "${server.name}": ${result.message}`,
+        durationMs: Date.now() - start,
+        sandbox: false,
+        errorScreenshot: null,
+        metadata: { serverId: server.id, httpStatus: result.httpStatus ?? null },
+      });
+      res.status(502).json({ error: result.message, log });
+      return;
     }
+
+    const testUser = result.username || `teste_${crypto.randomBytes(3).toString('hex')}`;
+    const testPass = result.password || crypto.randomBytes(4).toString('hex');
+    const expiresAt = result.expiresAt || new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString();
 
     const log = addIntegrationLog({
       tenantId,
@@ -2577,7 +2574,12 @@ export function createApiRouter(): express.Router {
       durationMs: Math.max(38, Date.now() - start),
       sandbox: server.sandbox,
       errorScreenshot: null,
-      metadata: { serverId: server.id, testUser, expiresAt },
+      metadata: {
+        serverId: server.id,
+        testUser,
+        expiresAt,
+        usedAiFallback: result.usedAiFallback,
+      },
     });
 
     res.json({
@@ -5133,6 +5135,7 @@ export function createApiRouter(): express.Router {
           mediaType: 'text',
         },
         botAiSystemContext: config.botAiSystemContext || DEFAULT_AI_SYSTEM_CONTEXT,
+        botAntiBanAiMutation: Boolean(config.botAntiBanAiMutation),
         defaultAiSystemContext: DEFAULT_AI_SYSTEM_CONTEXT,
         updatedAt: config.updatedAt,
         baileys: getBaileysSessionStatus(tenantId),
@@ -5291,6 +5294,9 @@ export function createApiRouter(): express.Router {
     if (req.body?.botAiSystemContext !== undefined) {
       const ctx = String(req.body.botAiSystemContext || '').trim();
       config.botAiSystemContext = ctx || DEFAULT_AI_SYSTEM_CONTEXT;
+    }
+    if (req.body?.botAntiBanAiMutation !== undefined) {
+      config.botAntiBanAiMutation = Boolean(req.body.botAntiBanAiMutation);
     }
 
     config.updatedAt = new Date().toISOString();

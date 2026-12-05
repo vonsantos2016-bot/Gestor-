@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { PIX_PROVIDER_META } from './pix.ts';
 import { decryptSecret } from './crypto.ts';
 import { getExternalPanelAdapter } from './adapters/PanelAdapter.ts';
+import { mutateBillingMessageWithAi } from './aiSupport.ts';
 import {
   addIntegrationLog,
   ensureTenantWhatsappConfig,
@@ -790,7 +791,7 @@ export async function runBillingCollectionSequence(options?: {
         db.pixCharges.unshift(charge);
 
         const paymentUrl = buildPublicPayUrl(chargeToken, options?.baseHostUrl);
-        const msgText = formatBillingMessage({
+        let msgText = formatBillingMessage({
           template: wpp.billingMessageTemplate,
           customerName: customer.name,
           username: customer.username,
@@ -805,6 +806,23 @@ export async function runBillingCollectionSequence(options?: {
           paymentUrl,
           stage,
         });
+
+        if (wpp.botAntiBanAiMutation) {
+          const mutated = await mutateBillingMessageWithAi({
+            tenantId: tenant.id,
+            originalText: msgText,
+            customerName: customer.name,
+            formattedAmount: formatBrl(amountCents),
+            dueDate: new Date(customer.expiresAt).toLocaleDateString('pt-BR', {
+              timeZone: 'America/Sao_Paulo',
+            }),
+            paymentUrl,
+            brCode: generated.brCode,
+          });
+          if (mutated.mutated) {
+            msgText = mutated.text;
+          }
+        }
 
         resetBotSessionForNewCharge(tenant.id, customer.whatsapp);
 

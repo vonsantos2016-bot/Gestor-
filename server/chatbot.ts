@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
-import { getPanelAdapter, type PanelCallResult } from './adapters/PanelAdapter.ts';
+import type { PanelCallResult } from './adapters/PanelAdapter.ts';
 import { generatePainelSyncAiReply } from './aiSupport.ts';
 import { upsertInvoiceForCharge } from './billingEngine.ts';
 import { decryptSecret } from './crypto.ts';
 import { normalizeBrWhatsapp, whatsappNumbersMatch } from './nameExtractor.ts';
+import { executeServerQuickTest, resolveTrialCandidateServers } from './quickTestService.ts';
+import { scheduleTrialFollowup } from './trialFollowupWorker.ts';
 import {
   DEFAULT_ACCESS_DELIVERY_TEMPLATE,
   DEFAULT_BOT_AI_WELCOME_TEMPLATE,
@@ -78,6 +80,7 @@ function extractTrialDetailsFromApiResult(
   plano: string;
   vencimento: string;
   servidor: string;
+  urlDns: string;
 } {
   const rawObj =
     apiRes.raw && typeof apiRes.raw === 'object' && !Array.isArray(apiRes.raw)
@@ -149,17 +152,30 @@ function extractTrialDetailsFromApiResult(
   if (!vencimento) {
     const rawExp = pick(
       rawObj.vencimento,
+      rawObj.validade,
       rawObj.exp_date,
       rawObj.expires_at,
       rawObj.expiresAt,
       rawObj.data_expiracao,
+      rawObj.expire_date,
       subObj.vencimento,
+      subObj.validade,
       subObj.exp_date,
       subObj.expires_at,
       subObj.expiresAt,
     );
     if (rawExp) {
-      vencimento = rawExp;
+      const parsedRawDate = new Date(rawExp);
+      vencimento = !Number.isNaN(parsedRawDate.getTime())
+        ? parsedRawDate.toLocaleString('pt-BR', {
+            timeZone: 'America/Sao_Paulo',
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : rawExp;
     } else {
       vencimento = new Date(Date.now() + 4 * 60 * 60 * 1000).toLocaleString('pt-BR', {
         timeZone: 'America/Sao_Paulo',
@@ -172,31 +188,53 @@ function extractTrialDetailsFromApiResult(
     }
   }
 
+  let fallbackOrigin = String(trialServer.url || '').trim();
   let fallbackHost = trialServer.name || 'Principal';
   try {
-    const u = new URL(String(trialServer.url || '').trim());
+    const u = new URL(fallbackOrigin);
     if (u.hostname) fallbackHost = u.hostname;
+    if (u.origin) fallbackOrigin = u.origin;
   } catch {
-    // keep trialServer.name
+    // keep fallbackHost
   }
 
-  const servidor =
-    pick(
-      rawObj.servidor,
-      rawObj.server,
-      rawObj.server_name,
-      rawObj.dns,
-      rawObj.host,
-      rawObj.domain,
-      subObj.servidor,
-      subObj.server,
-      subObj.server_name,
-      subObj.dns,
-      subObj.host,
-      subObj.domain,
-    ) || fallbackHost;
+  const rawServerOrDns = pick(
+    rawObj.servidor,
+    rawObj.server,
+    rawObj.server_name,
+    rawObj.dns,
+    rawObj.host,
+    rawObj.domain,
+    rawObj.url,
+    rawObj.server_url,
+    rawObj.serverUrl,
+    subObj.servidor,
+    subObj.server,
+    subObj.server_name,
+    subObj.dns,
+    subObj.host,
+    subObj.domain,
+    subObj.url,
+    subObj.server_url,
+  );
 
-  return { usuario, senha, plano, vencimento, servidor };
+  let servidor = fallbackHost;
+  let urlDns = fallbackOrigin || fallbackHost;
+  if (rawServerOrDns) {
+    urlDns = rawServerOrDns;
+    try {
+      const parsedDns = new URL(
+        rawServerOrDns.startsWith('http://') || rawServerOrDns.startsWith('https://')
+          ? rawServerOrDns
+          : `https://${rawServerOrDns}`,
+      );
+      servidor = parsedDns.hostname || rawServerOrDns;
+    } catch {
+      servidor = rawServerOrDns.replace(/^https?:\/\//i, '').split('/')[0] || fallbackHost;
+    }
+  }
+
+  return { usuario, senha, plano, vencimento, servidor, urlDns };
 }
 
 export { whatsappNumbersMatch };
@@ -1065,105 +1103,127 @@ export async function processWhatsappChatbotMessage(
       mediaType = resTpl.mediaType;
       mediaUrl = resTpl.mediaUrl;
     } else {
-      const trialServer =
-        server ||
-        db.servers.find((s) => s.tenantId === tenantId && s.status === 'ONLINE') ||
-        db.servers.find((s) => s.tenantId === tenantId);
+      const candidateServers = resolveTrialCandidateServers(tenantId, server);
 
-      if (!trialServer) {
+      if (candidateServers.length === 0) {
         console.error('[Chatbot Opção 3] Nenhum servidor configurado para gerar teste grátis.', {
           tenantId,
           whatsappNormalized,
         });
         replyText =
-          'No momento nenhum servidor está configurado para liberar o teste grátis. Digite 0 para falar com um atendente.';
+          'No momento nenhum servidor está configurado para liberar o teste grátis. Digite *0* para falar com um atendente.';
       } else {
         const trialStartedAt = Date.now();
         const actionName = wpp.botTrialActionName?.trim() || 'create_test';
         const packageId = wpp.botTrialPackageId?.trim() || undefined;
-        try {
-          const adapter = getPanelAdapter(trialServer);
-          const apiRes = await adapter.createQuickTest(trialServer, {
-            actionName,
-            packageId,
-          });
+        let succeededServer: ServerRecord | null = null;
+        let succeededRes: Awaited<ReturnType<typeof executeServerQuickTest>> | null = null;
+        let lastFailedServer: ServerRecord = candidateServers[0];
+        let lastFailedMessage = 'Falha ao gerar teste no servidor ativo.';
+        let lastFailedHttpStatus: number | null = null;
 
-          if (!apiRes.ok) {
-            console.error('[Chatbot Opção 3] Erro na manager-api ao gerar teste grátis:', {
-              tenantId,
-              serverId: trialServer.id,
-              serverName: trialServer.name,
+        for (const candidate of candidateServers.slice(0, 3)) {
+          try {
+            const quickRes = await executeServerQuickTest(candidate, {
               actionName,
               packageId,
-              httpStatus: apiRes.httpStatus,
-              message: apiRes.message,
-              raw: apiRes.raw,
+              allowAiBrowserFallback: true,
             });
-            addIntegrationLog({
-              tenantId,
-              action: 'WHATSAPP_BOT_FREE_TRIAL_ERROR',
-              engine: trialServer.integrationMode,
-              status: 'ERROR',
-              summary: `Falha ao gerar teste grátis para ${whatsappNormalized} em "${trialServer.name}": ${apiRes.message}`,
-              durationMs: Date.now() - trialStartedAt,
-              sandbox: trialServer.sandbox,
-              errorScreenshot: null,
-              metadata: {
-                whatsappNormalized,
-                remoteJid,
-                serverId: trialServer.id,
-                actionName,
-                httpStatus: apiRes.httpStatus ?? null,
-              },
-            });
-            replyText =
-              'Não foi possível gerar seu teste grátis no momento. Por favor, digite 0 para falar com um atendente que iremos liberar para você.';
-          } else {
-            const extracted = extractTrialDetailsFromApiResult(apiRes, trialServer, plan?.name);
-            botSession.lastTestCreatedAt = nowIso;
-            addIntegrationLog({
-              tenantId,
-              action: 'WHATSAPP_BOT_FREE_TRIAL',
-              engine: trialServer.integrationMode,
-              status: trialServer.sandbox ? 'SANDBOX' : 'SUCCESS',
-              summary: `Teste grátis "${extracted.usuario}" gerado via chatbot (${apiRes.actionUsed || actionName}) em "${trialServer.name}" para ${whatsappNormalized}.`,
-              durationMs: Date.now() - trialStartedAt,
-              sandbox: trialServer.sandbox,
-              errorScreenshot: null,
-              metadata: {
-                whatsappNormalized,
-                remoteJid,
-                serverId: trialServer.id,
-                username: extracted.usuario,
-                actionUsed: apiRes.actionUsed || actionName,
-              },
-            });
-
-            const resTpl = formatBotTemplate(
-              wpp.botOption3Trial,
-              DEFAULT_ACCESS_DELIVERY_TEMPLATE,
-              {
-                nome: customer?.name || String(pushName || 'Cliente'),
-                usuario: extracted.usuario,
-                senha: extracted.senha,
-                plano: extracted.plano,
-                vencimento: extracted.vencimento,
-                servidor: extracted.servidor,
-              },
-            );
-            replyText = resTpl.text;
-            mediaType = resTpl.mediaType;
-            mediaUrl = resTpl.mediaUrl;
+            if (quickRes.ok) {
+              succeededServer = candidate;
+              succeededRes = quickRes;
+              break;
+            }
+            lastFailedServer = candidate;
+            lastFailedMessage = quickRes.message;
+            lastFailedHttpStatus = quickRes.httpStatus ?? null;
+          } catch (err) {
+            lastFailedServer = candidate;
+            lastFailedMessage = err instanceof Error ? err.message : String(err);
           }
-        } catch (err) {
-          console.error('[Chatbot Opção 3] Exceção ao chamar manager-api para teste grátis:', {
+        }
+
+        if (succeededServer && succeededRes) {
+          const extracted = extractTrialDetailsFromApiResult(
+            succeededRes,
+            succeededServer,
+            plan?.name,
+          );
+          botSession.lastTestCreatedAt = nowIso;
+          scheduleTrialFollowup({
             tenantId,
-            serverId: trialServer.id,
+            whatsappNormalized,
+            customerName: customer?.name || pushName,
+            serverId: succeededServer.id,
+            trialUsername: extracted.usuario,
+            delayMs: 3 * 60 * 60 * 1000,
+          });
+          addIntegrationLog({
+            tenantId,
+            action: 'WHATSAPP_BOT_FREE_TRIAL',
+            engine: succeededServer.integrationMode,
+            status: succeededServer.sandbox ? 'SANDBOX' : 'SUCCESS',
+            summary: `Teste grátis "${extracted.usuario}" gerado via chatbot (${succeededRes.actionUsed || actionName}) em "${succeededServer.name}" para ${whatsappNormalized}.`,
+            durationMs: Date.now() - trialStartedAt,
+            sandbox: succeededServer.sandbox,
+            errorScreenshot: null,
+            metadata: {
+              whatsappNormalized,
+              remoteJid,
+              serverId: succeededServer.id,
+              username: extracted.usuario,
+              actionUsed: succeededRes.actionUsed || actionName,
+              usedAiFallback: succeededRes.usedAiFallback,
+            },
+          });
+
+          const resTpl = formatBotTemplate(
+            wpp.botOption3Trial,
+            DEFAULT_ACCESS_DELIVERY_TEMPLATE,
+            {
+              nome: customer?.name || String(pushName || 'Cliente'),
+              usuario: extracted.usuario,
+              senha: extracted.senha,
+              plano: extracted.plano,
+              vencimento: extracted.vencimento,
+              validade: extracted.vencimento,
+              servidor: extracted.servidor,
+              url: extracted.urlDns,
+              dns: extracted.urlDns,
+            },
+          );
+          replyText = resTpl.text;
+          mediaType = resTpl.mediaType;
+          mediaUrl = resTpl.mediaUrl;
+        } else {
+          console.error('[Chatbot Opção 3] Falha ao gerar teste grátis:', {
+            tenantId,
+            serverId: lastFailedServer.id,
+            serverName: lastFailedServer.name,
             actionName,
-            error: err instanceof Error ? err.message : String(err),
+            packageId,
+            httpStatus: lastFailedHttpStatus,
+            message: lastFailedMessage,
+          });
+          addIntegrationLog({
+            tenantId,
+            action: 'WHATSAPP_BOT_FREE_TRIAL_ERROR',
+            engine: lastFailedServer.integrationMode,
+            status: 'ERROR',
+            summary: `Falha ao gerar teste grátis para ${whatsappNormalized} em "${lastFailedServer.name}": ${lastFailedMessage}`,
+            durationMs: Date.now() - trialStartedAt,
+            sandbox: lastFailedServer.sandbox,
+            errorScreenshot: null,
+            metadata: {
+              whatsappNormalized,
+              remoteJid,
+              serverId: lastFailedServer.id,
+              actionName,
+              httpStatus: lastFailedHttpStatus,
+            },
           });
           replyText =
-            'Ocorreu uma instabilidade ao gerar seu teste grátis. Por favor, digite 0 para falar com um atendente.';
+            'No momento não foi possível gerar seu teste grátis automaticamente. Digite *0* para falar com um atendente que iremos liberar para você.';
         }
       }
     }

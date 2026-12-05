@@ -427,6 +427,7 @@ export interface WhatsappConfig {
   botAiWelcomeMessage?: BotMessageTemplate;
   botAiSystemContext?: string;
   defaultAiSystemContext?: string;
+  botAntiBanAiMutation?: boolean;
   updatedAt: string;
   baileys?: BaileysSessionStatus;
 }

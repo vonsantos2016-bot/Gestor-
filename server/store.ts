@@ -60,6 +60,7 @@ function createEmptyState(): DatabaseState {
     campaigns: [],
     campaignRecipients: [],
     contactOptOuts: [],
+    trialFollowups: [],
   };
 }
 
@@ -157,6 +158,7 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
     campaigns: Array.isArray(parsed.campaigns) ? parsed.campaigns : [],
     campaignRecipients: Array.isArray(parsed.campaignRecipients) ? parsed.campaignRecipients : [],
     contactOptOuts: Array.isArray(parsed.contactOptOuts) ? parsed.contactOptOuts : [],
+    trialFollowups: Array.isArray(parsed.trialFollowups) ? parsed.trialFollowups : [],
   };
 }
 
@@ -947,6 +949,9 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
     }
     if (!existing.botAiSystemContext) {
       existing.botAiSystemContext = DEFAULT_AI_SYSTEM_CONTEXT;
+    }
+    if (existing.botAntiBanAiMutation === undefined) {
+      existing.botAntiBanAiMutation = false;
     }
   }
   return existing;

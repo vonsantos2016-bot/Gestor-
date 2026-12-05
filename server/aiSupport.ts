@@ -1,4 +1,5 @@
 import { GoogleGenAI, type Content, type Part } from '@google/genai';
+import { decryptSecret } from './crypto.ts';
 import { PIX_PROVIDER_META } from './pix.ts';
 import { getDb, resolvePlatformCredentials } from './store.ts';
 import type { AiChatHistoryEntry, PixProvider } from './types.ts';
@@ -78,7 +79,152 @@ Passo 2: Ir em GATEWAYS DE PAGAMENTO -> Gateways PIX -> conectar Mercado Pago ou
 Passo 3: Ir em COMUNICAÇÃO -> Conectar WhatsApp -> conectar o aparelho via QR Code ou Código de Pareamento -> revisar mensagens e clicar em "Salvar Configuração".`;
 }
 
+function safeDecryptOrRaw(encryptedOrPlain?: string): string {
+  if (!encryptedOrPlain) return '';
+  const trimmed = encryptedOrPlain.trim();
+  if (!trimmed) return '';
+  const decrypted = decryptSecret(trimmed);
+  if (decrypted) return decrypted.trim();
+  // Se não tem o padrão iv:authTag:ciphertext (3 partes separadas por dois-pontos), trata como texto puro
+  if (!trimmed.includes(':')) {
+    return trimmed;
+  }
+  return '';
+}
+
+/**
+ * Resolve a Chave API do Google Gemini com a seguinte prioridade estrita:
+ * 1º Chave configurada no Tenant atual (WhatsappConfig ou Tenant.geminiApiKeyEnc)
+ * 2º Chave configurada no Super Admin / platformSupport (db.platformSupport.geminiApiKey)
+ * 3º Variável de ambiente global process.env.GEMINI_API_KEY
+ * Aceita tanto o novo padrão de chaves do Google AI Studio (prefixo AQ.) quanto chaves legadas (AIza).
+ */
+export function resolveGeminiApiKey(tenantId?: string): string {
+  const db = getDb();
+
+  // 1º Chave configurada no Tenant atual
+  if (tenantId) {
+    const waConfig = db.whatsappConfigs?.find((w) => w.tenantId === tenantId);
+    if (waConfig?.geminiApiKeyEnc) {
+      const key = safeDecryptOrRaw(waConfig.geminiApiKeyEnc);
+      if (key) return key;
+    }
+
+    const tenant = db.tenants?.find((t) => t.id === tenantId);
+    if (tenant?.geminiApiKeyEnc) {
+      const key = safeDecryptOrRaw(tenant.geminiApiKeyEnc);
+      if (key) return key;
+    }
+  }
+
+  // 2º Chave configurada no Super Admin / platformSupport
+  const platformCredentials = resolvePlatformCredentials(db);
+  if (platformCredentials.geminiApiKey) {
+    const key = platformCredentials.geminiApiKey.trim();
+    if (key) return key;
+  }
+
+  // Fallback direto no platformSupport caso decrypt já tenha ocorrido ou texto puro
+  const directPlatformKey = safeDecryptOrRaw(db.platformSupport?.geminiApiKey);
+  if (directPlatformKey) return directPlatformKey;
+
+  // 3º Variável de ambiente global process.env.GEMINI_API_KEY
+  const envKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (envKey) return envKey;
+
+  return '';
+}
+
+export interface TestAiResult {
+  success: boolean;
+  model: string;
+  latencyMs?: number;
+  reply?: string;
+  error?: string;
+  status?: number;
+}
+
+/**
+ * Executa teste rápido de conexão com a Gemini API usando o modelo gemini-2.5-flash.
+ */
+export async function testGeminiConnection(
+  apiKeyOverride?: string,
+  tenantId?: string,
+): Promise<TestAiResult> {
+  const start = Date.now();
+  let apiKeyToUse = (apiKeyOverride || '').trim();
+
+  // Se apiKeyOverride for '••••••••' ou vazio, busca na hierarquia
+  if (!apiKeyToUse || apiKeyToUse === '••••••••') {
+    apiKeyToUse = resolveGeminiApiKey(tenantId);
+  }
+
+  if (!apiKeyToUse) {
+    return {
+      success: false,
+      model: 'gemini-2.5-flash',
+      error:
+        'Nenhuma chave API do Gemini configurada. Informe uma chave no Tenant, no painel Super Admin ou defina a variável GEMINI_API_KEY.',
+      status: 400,
+    };
+  }
+
+  try {
+    const ai = new GoogleGenAI({
+      apiKey: apiKeyToUse,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: 'Responda apenas: IA Operacional',
+    });
+
+    const latencyMs = Date.now() - start;
+    const reply = (response.text || '').trim();
+
+    return {
+      success: true,
+      model: 'gemini-2.5-flash',
+      latencyMs,
+      reply: reply || 'IA Operacional',
+    };
+  } catch (err: unknown) {
+    const latencyMs = Date.now() - start;
+    let status = 500;
+    let message = 'Erro desconhecido ao chamar a API do Gemini';
+
+    if (err && typeof err === 'object') {
+      const anyErr = err as Record<string, unknown>;
+      if (typeof anyErr.status === 'number') status = anyErr.status;
+      else if (typeof anyErr.statusCode === 'number') status = anyErr.statusCode;
+      else if (typeof anyErr.code === 'number') status = anyErr.code;
+
+      if (typeof anyErr.message === 'string') {
+        message = anyErr.message;
+      }
+    } else if (typeof err === 'string') {
+      message = err;
+    }
+
+    console.error(`[Gemini IA Error]: status ${status} - ${message}`);
+
+    return {
+      success: false,
+      model: 'gemini-2.5-flash',
+      latencyMs,
+      error: message,
+      status,
+    };
+  }
+}
+
 export interface GenerateAiReplyParams {
+  tenantId?: string;
   systemContext?: string;
   history: AiChatHistoryEntry[];
   userMessage: string;
@@ -91,8 +237,7 @@ export interface GenerateAiReplyParams {
 export async function generatePainelSyncAiReply(
   params: GenerateAiReplyParams,
 ): Promise<{ ok: boolean; replyText: string }> {
-  const db = getDb();
-  const apiKey = resolvePlatformCredentials(db).geminiApiKey;
+  const apiKey = resolveGeminiApiKey(params.tenantId);
   if (!apiKey) {
     return {
       ok: false,
@@ -102,7 +247,7 @@ export async function generatePainelSyncAiReply(
   }
 
   const ai = new GoogleGenAI({
-    apiKey,
+    apiKey: apiKey.trim(),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
@@ -174,9 +319,24 @@ ${baseKnowledge}`;
     }
 
     return { ok: true, replyText: text };
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    console.error('[Chatbot IA Opção 5] Erro na chamada Gemini:', errMsg);
+  } catch (err: unknown) {
+    let status = 500;
+    let message = 'Erro desconhecido ao chamar a API do Gemini';
+
+    if (err && typeof err === 'object') {
+      const anyErr = err as Record<string, unknown>;
+      if (typeof anyErr.status === 'number') status = anyErr.status;
+      else if (typeof anyErr.statusCode === 'number') status = anyErr.statusCode;
+      else if (typeof anyErr.code === 'number') status = anyErr.code;
+
+      if (typeof anyErr.message === 'string') {
+        message = anyErr.message;
+      }
+    } else if (typeof err === 'string') {
+      message = err;
+    }
+
+    console.error(`[Gemini IA Error]: status ${status} - ${message}`);
     return {
       ok: false,
       replyText:

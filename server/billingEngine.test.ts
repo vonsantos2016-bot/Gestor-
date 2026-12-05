@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildDefaultPainelSyncKnowledgeBase } from './aiSupport.ts';
+import {
+  buildDefaultPainelSyncKnowledgeBase,
+  resolveGeminiApiKey,
+  testGeminiConnection,
+} from './aiSupport.ts';
 import {
   determineCollectionStage,
   reconcilePaidPixAndRenew,
@@ -3298,6 +3302,69 @@ test('Database Keep-Alive heartbeat executes safely, handles connections, logs p
 
   // 3. stopDatabaseKeepAliveScheduler cleans up timer cleanly
   stopDatabaseKeepAliveScheduler();
+});
+
+test('resolveGeminiApiKey supports AQ. and AIza keys in strict priority (Tenant -> Super Admin -> env)', async (t) => {
+  const db = getDb();
+  const prevEnvKey = process.env.GEMINI_API_KEY;
+  const prevPlatformKey = db.platformSupport?.geminiApiKey;
+
+  const tenantId = newId('tnt');
+  const now = new Date().toISOString();
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant Gemini Test',
+    slug: `tenant-gemini-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: now,
+    createdAt: now,
+  });
+
+  t.after(() => {
+    if (prevEnvKey === undefined) {
+      delete process.env.GEMINI_API_KEY;
+    } else {
+      process.env.GEMINI_API_KEY = prevEnvKey;
+    }
+    if (db.platformSupport) {
+      db.platformSupport.geminiApiKey = prevPlatformKey || '';
+    }
+    db.whatsappConfigs = db.whatsappConfigs.filter((w) => w.tenantId !== tenantId);
+    db.tenants = db.tenants.filter((ten) => ten.id !== tenantId);
+  });
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.geminiApiKeyEnc = undefined;
+  if (db.platformSupport) db.platformSupport.geminiApiKey = '';
+
+  // 1. Falls back to process.env.GEMINI_API_KEY (including AQ. format)
+  process.env.GEMINI_API_KEY = 'AQ.env-test-key-123';
+  assert.equal(resolveGeminiApiKey(tenantId), 'AQ.env-test-key-123');
+
+  // 2. Super Admin key overrides process.env
+  if (db.platformSupport) {
+    db.platformSupport.geminiApiKey = encryptSecret('AQ.super-admin-key-456');
+  }
+  assert.equal(resolveGeminiApiKey(tenantId), 'AQ.super-admin-key-456');
+
+  // 3. Tenant key overrides Super Admin and process.env (both AQ. and AIza formats)
+  wpp.geminiApiKeyEnc = encryptSecret('AQ.tenant-key-789');
+  assert.equal(resolveGeminiApiKey(tenantId), 'AQ.tenant-key-789');
+
+  wpp.geminiApiKeyEnc = encryptSecret('AIzaSyLegacyTenantKey000');
+  assert.equal(resolveGeminiApiKey(tenantId), 'AIzaSyLegacyTenantKey000');
+
+  // 4. testGeminiConnection returns status 400 when no key is available anywhere
+  wpp.geminiApiKeyEnc = undefined;
+  if (db.platformSupport) db.platformSupport.geminiApiKey = '';
+  delete process.env.GEMINI_API_KEY;
+  const missingKeyRes = await testGeminiConnection(undefined, tenantId);
+  assert.equal(missingKeyRes.success, false);
+  assert.equal(missingKeyRes.model, 'gemini-2.5-flash');
+  assert.equal(missingKeyRes.status, 400);
 });
 
 

@@ -59,6 +59,7 @@ export interface Tenant {
   aiSupportEnabled?: boolean;
   aiSupportMaxNumbers?: number;
   aiSupportNumbers?: string[];
+  geminiApiKeyEnc?: string;
   expiresAt: string;
   createdAt: string;
   counts?: {
@@ -401,6 +402,9 @@ export interface WhatsappConfig {
   botAiPrimaryPhoneNumber?: string;
   botAiAdminNumbers?: string;
   botAiDailyLimit?: number;
+  geminiApiKeyEnc?: string;
+  geminiApiKeyMasked?: string;
+  hasGeminiApiKey?: boolean;
   botOption5DeniedMessage?: BotMessageTemplate;
   botAiWelcomeMessage?: BotMessageTemplate;
   botAiSystemContext?: string;

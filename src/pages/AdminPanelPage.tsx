@@ -1,6 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Edit3, LifeBuoy, Save, ShieldCheck, X, Key, Eye, EyeOff, Copy } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Copy,
+  Edit3,
+  Eye,
+  EyeOff,
+  Key,
+  LifeBuoy,
+  Loader2,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { api } from '../lib/api';
 import type { PlanType, SubscriptionStatus, Tenant } from '../types';
 import { formatDatePtBr } from '../components/StatusLabel';
@@ -41,6 +55,14 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
   const [detectedWhatsappFormatted, setDetectedWhatsappFormatted] = useState('');
   const [loadingSupport, setLoadingSupport] = useState(true);
   const [savingSupport, setSavingSupport] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{
+    success: boolean;
+    model: string;
+    latencyMs?: number;
+    reply?: string;
+    error?: string;
+  } | null>(null);
 
   const loadTenants = useCallback(async () => {
     setLoading(true);
@@ -116,6 +138,31 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao salvar configurações globais.');
     } finally {
       setSavingSupport(false);
+    }
+  };
+
+  const handleTestAiConnection = async () => {
+    setTestingAi(true);
+    setAiTestResult(null);
+    try {
+      const trimmed = geminiApiKey.trim();
+      const keyParam = trimmed && trimmed !== '••••••••' ? trimmed : undefined;
+      const result = await api.testAiConnection(keyParam);
+      setAiTestResult(result);
+      onNotify(
+        'success',
+        `IA Operacional (${result.model}) em ${result.latencyMs ?? 0}ms!`,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Falha ao testar conexão com o Gemini.';
+      setAiTestResult({
+        success: false,
+        model: 'gemini-2.5-flash',
+        error: message,
+      });
+      onNotify('error', message);
+    } finally {
+      setTestingAi(false);
     }
   };
 
@@ -299,30 +346,72 @@ export function AdminPanelPage({ onNotify }: AdminPanelPageProps) {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="md:col-span-2">
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+          <div className="md:col-span-2 space-y-2">
+            <label className="block text-xs font-medium text-slate-700">
               Chave API do Google Gemini (GEMINI_API_KEY)
             </label>
-            <div className="relative">
-              <input
-                type={showGemini ? 'text' : 'password'}
-                value={geminiApiKey}
-                onChange={(e) => setGeminiApiKey(e.target.value)}
-                disabled={loadingSupport}
-                placeholder="Ex: AIzaSy..."
-                className="w-full px-3 py-2 pr-10 text-xs font-mono border border-slate-200 rounded-lg bg-white"
-              />
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <input
+                  type={showGemini ? 'text' : 'password'}
+                  value={geminiApiKey}
+                  onChange={(e) => setGeminiApiKey(e.target.value)}
+                  disabled={loadingSupport}
+                  placeholder="Ex: AQ... ou AIzaSy..."
+                  className="w-full px-3 py-2 pr-10 text-xs font-mono border border-slate-200 rounded-lg bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowGemini(!showGemini)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showGemini ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() => setShowGemini(!showGemini)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                onClick={handleTestAiConnection}
+                disabled={loadingSupport || testingAi}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
               >
-                {showGemini ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {testingAi ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                {testingAi ? 'Testando IA...' : 'Testar Conexão IA'}
               </button>
             </div>
-            <p className="mt-1 text-[11px] text-slate-500">
-              Utilizada pelo assistente de suporte IA no WhatsApp (Opção 5). Se vazio, usa o fallback do servidor (`process.env.GEMINI_API_KEY`).
+            <p className="text-[11px] text-slate-500">
+              Compatível com chaves novas (<code className="font-mono">AQ.</code>) e legadas (<code className="font-mono">AIza</code>). Utilizada pelo assistente de suporte IA no WhatsApp (Opção 5). Se vazio, usa <code className="font-mono">process.env.GEMINI_API_KEY</code>.
             </p>
+            {aiTestResult && (
+              <div
+                className={`p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
+                  aiTestResult.success
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                {aiTestResult.success ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="font-semibold">
+                    {aiTestResult.success
+                      ? `Conexão IA Operacional · Modelo ${aiTestResult.model} (${aiTestResult.latencyMs ?? 0}ms)`
+                      : `Falha na Conexão IA (${aiTestResult.model})`}
+                  </div>
+                  <div className="text-[11px] break-words opacity-90">
+                    {aiTestResult.success
+                      ? `Resposta do modelo: "${aiTestResult.reply}"`
+                      : aiTestResult.error}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="space-y-3 p-3.5 rounded-lg bg-slate-50 border border-slate-200">

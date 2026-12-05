@@ -751,6 +751,7 @@ export async function processWhatsappChatbotMessage(
       } else {
         actionTaken = 'AI_SUPPORT';
         const aiRes = await generatePainelSyncAiReply({
+          tenantId: access.matchedTenant?.id || params.tenantId,
           systemContext: effectiveAiConfig.botAiSystemContext,
           history: botSession.aiHistory || [],
           userMessage: cleanText,

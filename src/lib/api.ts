@@ -506,6 +506,7 @@ export const api = {
     botAiPrimaryPhoneNumber?: string;
     botAiAdminNumbers?: string;
     botAiDailyLimit?: number;
+    geminiApiKey?: string;
     botOption5DeniedMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botAiWelcomeMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botAiSystemContext?: string;
@@ -513,6 +514,18 @@ export const api = {
     request<{ config: WhatsappConfig }>('/api/whatsapp/config', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  testAiConnection: (apiKey?: string) =>
+    request<{
+      success: boolean;
+      model: string;
+      latencyMs?: number;
+      reply?: string;
+      error?: string;
+      status?: number;
+    }>('/api/ai/test', {
+      method: 'POST',
+      body: JSON.stringify(apiKey !== undefined ? { apiKey } : {}),
     }),
   getSupportAlerts: () => request<{ items: OperatorNotification[] }>('/api/whatsapp/support-alerts'),
   resolveSupportAlert: (id: string, resumeBot = true) =>

@@ -6,6 +6,8 @@ import {
   Bot,
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   LogOut,
@@ -116,6 +118,16 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [botAiPrimaryPhoneNumber, setBotAiPrimaryPhoneNumber] = useState('');
   const [botAiAdminNumbers, setBotAiAdminNumbers] = useState('');
   const [botAiDailyLimit, setBotAiDailyLimit] = useState(30);
+  const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{
+    success: boolean;
+    model: string;
+    latencyMs?: number;
+    reply?: string;
+    error?: string;
+  } | null>(null);
   const [botOption5DeniedMessage, setBotOption5DeniedMessage] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botAiWelcomeMessage, setBotAiWelcomeMessage] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botAiSystemContext, setBotAiSystemContext] = useState('');
@@ -266,6 +278,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         setBotAiPrimaryPhoneNumber(c.botAiPrimaryPhoneNumber || '');
         setBotAiAdminNumbers(c.botAiAdminNumbers || '');
         setBotAiDailyLimit(c.botAiDailyLimit ?? 30);
+        setGeminiApiKey(c.geminiApiKeyMasked || (c.hasGeminiApiKey ? '••••••••' : ''));
         if (c.botOption5DeniedMessage) setBotOption5DeniedMessage(c.botOption5DeniedMessage);
         if (c.botAiWelcomeMessage) setBotAiWelcomeMessage(c.botAiWelcomeMessage);
         setBotAiSystemContext(c.botAiSystemContext || c.defaultAiSystemContext || '');
@@ -446,6 +459,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         botAiPrimaryPhoneNumber: botAiPrimaryPhoneNumber.replace(/\D/g, ''),
         botAiAdminNumbers: botAiAdminNumbers.trim(),
         botAiDailyLimit: Math.max(1, Number(botAiDailyLimit) || 30),
+        geminiApiKey: geminiApiKey.trim(),
         botOption5DeniedMessage,
         botAiWelcomeMessage,
         botAiSystemContext,
@@ -459,11 +473,37 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       if (res.config.botAiSystemContext) {
         setBotAiSystemContext(res.config.botAiSystemContext);
       }
+      setGeminiApiKey(res.config.geminiApiKeyMasked || (res.config.hasGeminiApiKey ? '••••••••' : ''));
       onNotify('success', 'Configurações e templates de WhatsApp (Baileys) salvos.');
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Falha ao salvar configuração.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestAiConnection = async () => {
+    setTestingAi(true);
+    setAiTestResult(null);
+    try {
+      const trimmed = geminiApiKey.trim();
+      const keyParam = trimmed && trimmed !== '••••••••' ? trimmed : undefined;
+      const result = await api.testAiConnection(keyParam);
+      setAiTestResult(result);
+      onNotify(
+        'success',
+        `IA Operacional (${result.model}) em ${result.latencyMs ?? 0}ms!`,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Falha ao testar conexão com o Gemini.';
+      setAiTestResult({
+        success: false,
+        model: 'gemini-2.5-flash',
+        error: message,
+      });
+      onNotify('error', message);
+    } finally {
+      setTestingAi(false);
     }
   };
 
@@ -1490,6 +1530,77 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                 className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
               />
             </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-white border border-indigo-200 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+              <div className="flex-1">
+                <label className="block text-[11px] font-semibold text-slate-800 mb-1">
+                  Chave API do Google Gemini (Opcional por Tenant)
+                </label>
+                <div className="relative">
+                  <input
+                    type={showGeminiKey ? 'text' : 'password'}
+                    value={geminiApiKey}
+                    onChange={(e) => setGeminiApiKey(e.target.value)}
+                    placeholder="Ex: AQ... ou AIza... (deixe vazio para usar chave global/Super Admin)"
+                    className="w-full px-3 py-2 pr-10 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowGeminiKey(!showGeminiKey)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    title={showGeminiKey ? 'Ocultar chave' : 'Mostrar chave'}
+                  >
+                    {showGeminiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Compatível com chaves novas do Google AI Studio (<code className="font-mono">AQ.</code>) e legadas (<code className="font-mono">AIza</code>). Prioridade: Tenant → Super Admin → Variável de Ambiente.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleTestAiConnection}
+                disabled={testingAi}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {testingAi ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                {testingAi ? 'Testando IA...' : 'Testar Conexão IA'}
+              </button>
+            </div>
+
+            {aiTestResult && (
+              <div
+                className={`p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
+                  aiTestResult.success
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                {aiTestResult.success ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="font-semibold">
+                    {aiTestResult.success
+                      ? `Conexão IA Operacional · Modelo ${aiTestResult.model} (${aiTestResult.latencyMs ?? 0}ms)`
+                      : `Falha na Conexão IA (${aiTestResult.model})`}
+                  </div>
+                  <div className="text-[11px] break-words opacity-90">
+                    {aiTestResult.success
+                      ? `Resposta do modelo: "${aiTestResult.reply}"`
+                      : aiTestResult.error}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

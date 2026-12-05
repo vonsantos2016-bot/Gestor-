@@ -58,6 +58,7 @@ import {
   listBaileysSessionsSnapshot,
   sendBaileysText,
 } from './baileysManager.ts';
+import { testGeminiConnection } from './aiSupport.ts';
 import {
   buildOption2AccessDataMessage,
   logChatbotInteraction,
@@ -4837,6 +4838,8 @@ export function createApiRouter(): express.Router {
         apiKeyMasked: maskSecret(config.apiKeyEnc),
         hasWebhookSecret: Boolean(config.webhookSecretEnc),
         webhookSecretMasked: maskSecret(config.webhookSecretEnc || ''),
+        hasGeminiApiKey: Boolean(config.geminiApiKeyEnc),
+        geminiApiKeyMasked: maskSecret(config.geminiApiKeyEnc || ''),
         webhookUrl: `/api/webhooks/evolution/${tenantId}`,
         instanceName: config.instanceName,
         active: config.active,
@@ -4908,6 +4911,14 @@ export function createApiRouter(): express.Router {
     }
     if (req.body?.webhookSecret && req.body.webhookSecret !== '••••••••') {
       config.webhookSecretEnc = encryptSecret(String(req.body.webhookSecret));
+    }
+    if (req.body?.geminiApiKey !== undefined) {
+      const incomingGemini = String(req.body.geminiApiKey || '').trim();
+      if (incomingGemini && incomingGemini !== '••••••••') {
+        config.geminiApiKeyEnc = encryptSecret(incomingGemini);
+      } else if (!incomingGemini) {
+        config.geminiApiKeyEnc = undefined;
+      }
     }
     if (req.body?.instanceName !== undefined) {
       config.instanceName = String(req.body.instanceName).trim() || 'principal';
@@ -5059,6 +5070,8 @@ export function createApiRouter(): express.Router {
         apiKeyMasked: maskSecret(config.apiKeyEnc),
         hasWebhookSecret: Boolean(config.webhookSecretEnc),
         webhookSecretMasked: maskSecret(config.webhookSecretEnc || ''),
+        hasGeminiApiKey: Boolean(config.geminiApiKeyEnc),
+        geminiApiKeyMasked: maskSecret(config.geminiApiKeyEnc || ''),
         webhookUrl: `/api/webhooks/evolution/${tenantId}`,
         instanceName: config.instanceName,
         active: config.active,
@@ -5106,6 +5119,18 @@ export function createApiRouter(): express.Router {
         baileys: getBaileysSessionStatus(tenantId),
       },
     });
+  });
+
+  // POST /api/ai/test
+  router.post('/ai/test', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth?.tenantId;
+    const incomingKey = req.body?.apiKey !== undefined ? String(req.body.apiKey).trim() : undefined;
+    const result = await testGeminiConnection(incomingKey, tenantId);
+    if (!result.success) {
+      res.status(result.status || 500).json(result);
+      return;
+    }
+    res.json(result);
   });
 
   // GET /api/whatsapp/support-alerts

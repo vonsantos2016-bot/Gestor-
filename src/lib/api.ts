@@ -251,6 +251,24 @@ export const api = {
       stageLabel?: string;
     }>(`/api/servers/${id}/bridge-status${qs}`);
   },
+  connectBridgeSession: (payload: {
+    serverId: string;
+    bridgeToken?: string;
+    payload: string;
+  }) =>
+    request<{
+      ok: boolean;
+      success?: boolean;
+      message?: string;
+      serverId: string;
+      server?: ServerItem;
+      cookiesCount: number;
+      localStorageKeysCount?: number;
+      hasToken: boolean;
+    }>('/api/servers/bridge-connect', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   testServerConnection: (id: string) =>
     request<{
       ok: boolean;

@@ -13,6 +13,7 @@ import {
   Bookmark,
   AlertCircle,
   HelpCircle,
+  ClipboardPaste,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { ServerItem } from '../types';
@@ -37,12 +38,17 @@ export function BridgeLoginModal({
   const [windowOpened, setWindowOpened] = useState<boolean>(false);
   const [copiedBookmarklet, setCopiedBookmarklet] = useState(false);
   const [copiedConsole, setCopiedConsole] = useState(false);
+  const [pastedPayload, setPastedPayload] = useState('');
+  const [showManualField, setShowManualField] = useState(false);
+  const [submittingPaste, setSubmittingPaste] = useState(false);
+  const [pasteError, setPasteError] = useState<string | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [connectedServer, setConnectedServer] = useState<ServerItem | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pasteInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const openPopupWindow = (targetUrl: string) => {
     try {
@@ -75,6 +81,10 @@ export function BridgeLoginModal({
 
     setLoading(true);
     setError(null);
+    setPasteError(null);
+    setPastedPayload('');
+    setShowManualField(false);
+    setSubmittingPaste(false);
     setIsConnected(false);
     setConnectedServer(null);
     setCopiedBookmarklet(false);
@@ -94,7 +104,7 @@ export function BridgeLoginModal({
         // Tenta abrir automaticamente a janela popup auxiliar
         openPopupWindow(server.url);
 
-        // Inicia polling a cada 2 segundos
+        // Polling opcional caso sessão seja conectada em paralelo
         pollIntervalRef.current = setInterval(async () => {
           if (!active) return;
           try {
@@ -109,9 +119,8 @@ export function BridgeLoginModal({
           } catch {
             // Continua tentando
           }
-        }, 2000);
+        }, 2500);
 
-        // Contador regressivo de expiração
         countdownIntervalRef.current = setInterval(() => {
           if (!active) return;
           setExpiresIn((prev) => {
@@ -146,20 +155,121 @@ export function BridgeLoginModal({
       setCopiedBookmarklet(true);
       setTimeout(() => setCopiedBookmarklet(false), 2500);
     } catch {
-      // Fallback
+      // Fallback via textarea
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = bookmarklet;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        setCopiedBookmarklet(true);
+        setTimeout(() => setCopiedBookmarklet(false), 2500);
+      } catch {
+        // ignore
+      }
     }
   };
 
   const handleCopyConsoleScript = async () => {
     if (!bookmarklet) return;
+    const rawCode = bookmarklet.replace(/^javascript:/i, '');
     try {
-      // Remove prefixo javascript: para colar direto no Console F12
-      const rawCode = bookmarklet.replace(/^javascript:/i, '');
       await navigator.clipboard.writeText(rawCode);
       setCopiedConsole(true);
       setTimeout(() => setCopiedConsole(false), 2500);
     } catch {
-      // Fallback
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = rawCode;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        setCopiedConsole(true);
+        setTimeout(() => setCopiedConsole(false), 2500);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const submitCapturedPayload = async (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      setPasteError('Nenhum texto encontrado. Execute o gatilho no painel externo primeiro e depois cole aqui.');
+      setShowManualField(true);
+      setTimeout(() => pasteInputRef.current?.focus(), 50);
+      return;
+    }
+
+    setSubmittingPaste(true);
+    setPasteError(null);
+    try {
+      const res = await api.connectBridgeSession({
+        serverId: server.id,
+        bridgeToken,
+        payload: trimmed,
+      });
+
+      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+      if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
+
+      const updated = res.server || {
+        ...server,
+        status: 'CONNECTED' as const,
+        lastConnectionStage: 'STAGE_2_BROWSER_AI' as const,
+        lastStageSummary: res.message || 'Conectado via Ponte Anti-CSP (Cookies/Token AES-256)',
+      };
+      setIsConnected(true);
+      setConnectedServer(updated);
+      onConnected?.(updated);
+    } catch (err) {
+      setShowManualField(true);
+      setPasteError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível validar a sessão colada. Verifique se o código começa com PAINELSYNC_BRIDGE::.',
+      );
+    } finally {
+      setSubmittingPaste(false);
+    }
+  };
+
+  const handlePasteAndConnectClick = async () => {
+    setPasteError(null);
+
+    // Se o usuário já colou manualmente no campo, envia direto
+    if (pastedPayload.trim()) {
+      await submitCapturedPayload(pastedPayload);
+      return;
+    }
+
+    // Tenta ler automaticamente da área de transferência
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        const clipText = await navigator.clipboard.readText();
+        if (clipText && clipText.trim()) {
+          setPastedPayload(clipText.trim());
+          await submitCapturedPayload(clipText.trim());
+          return;
+        }
+      }
+      setShowManualField(true);
+      setPasteError(
+        'Área de transferência vazia ou sem sessão PAINELSYNC_BRIDGE::. Execute o script no painel externo e cole no campo abaixo.',
+      );
+      setTimeout(() => pasteInputRef.current?.focus(), 50);
+    } catch {
+      setShowManualField(true);
+      setPasteError(
+        'O navegador solicitou permissão manual para ler a área de transferência. Cole o código (Ctrl+V) no campo abaixo e clique novamente no botão.',
+      );
+      setTimeout(() => pasteInputRef.current?.focus(), 50);
     }
   };
 
@@ -185,9 +295,9 @@ export function BridgeLoginModal({
             </div>
             <div>
               <h2 className="text-sm font-bold tracking-tight text-white flex items-center gap-2">
-                Janela de Login Conectada
+                Conectar Painel — Assistente Direto
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                  Anti-Cloudflare 100%
+                  Imune a CSP &amp; Cloudflare
                 </span>
               </h2>
               <p className="text-[11px] text-slate-300">
@@ -206,7 +316,7 @@ export function BridgeLoginModal({
         </div>
 
         {/* Corpo */}
-        <div className="p-6 overflow-y-auto space-y-5 flex-1">
+        <div className="p-6 overflow-y-auto space-y-4 flex-1">
           {loading ? (
             <div className="py-12 flex flex-col items-center justify-center gap-3 text-center">
               <Loader2 className="w-8 h-8 animate-spin text-indigo-600" />
@@ -214,7 +324,7 @@ export function BridgeLoginModal({
                 Gerando ponte segura temporária...
               </p>
               <p className="text-[11px] text-slate-500">
-                Preparando credenciais criptografadas de sessão.
+                Preparando captura de sessão imune a bloqueios CSP.
               </p>
             </div>
           ) : error ? (
@@ -242,7 +352,7 @@ export function BridgeLoginModal({
                   Painel Conectado com Sucesso!
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Os cookies e chaves de sessão foram capturados, criptografados com AES-256 e salvos no PainelSync.
+                  Os cookies e tokens de sessão foram validados, criptografados com AES-256 e salvos no PainelSync.
                 </p>
               </div>
 
@@ -253,11 +363,11 @@ export function BridgeLoginModal({
                     Status da Conexão
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-emerald-200/80 text-emerald-900 text-[10px] font-bold uppercase tracking-wider">
-                    ONLINE / CONECTADO
+                    CONNECTED
                   </span>
                 </div>
                 <p className="text-[11px] text-emerald-800">
-                  {connectedServer?.lastStageSummary || 'Conectado via Janela de Login Auxiliar (Ponte 1-Clique)'}
+                  {connectedServer?.lastStageSummary || 'Conectado via Ponte Anti-CSP (Cookies/Token AES-256)'}
                 </p>
               </div>
 
@@ -270,163 +380,213 @@ export function BridgeLoginModal({
               </button>
             </div>
           ) : (
-            <div className="space-y-5">
-              {/* Alerta de status / polling */}
-              <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-3 text-xs text-indigo-950">
-                <div className="flex items-center gap-2.5">
-                  <span className="relative flex h-2.5 w-2.5">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-indigo-600"></span>
-                  </span>
-                  <span className="font-semibold">
-                    Aguardando envio da sessão... (detectado automaticamente)
-                  </span>
-                </div>
-                <div className="inline-flex items-center gap-1 text-[11px] font-mono text-indigo-700 bg-indigo-100/70 px-2 py-0.5 rounded-md">
+            <div className="space-y-4">
+              {/* Banner informativo + Timer */}
+              <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-3 text-xs text-indigo-950">
+                <span className="font-medium text-[11px]">
+                  Captura local via área de transferência (sem bloqueio de CSP do painel externo)
+                </span>
+                <div className="inline-flex items-center gap-1 text-[11px] font-mono text-indigo-700 bg-indigo-100/70 px-2 py-0.5 rounded-md shrink-0">
                   <Clock className="w-3 h-3" />
                   {timeFormatted}
                 </div>
               </div>
 
-              {/* Passo a Passo Visual */}
-              <div className="space-y-3">
-                {/* Passo 1 */}
-                <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-slate-900 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
-                        1
-                      </span>
-                      <h4 className="text-xs font-bold text-slate-900">
-                        Abrir o Painel Externo
-                      </h4>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => openPopupWindow(server.url)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 rounded-lg transition-colors"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      {windowOpened ? 'Reabrir Janela' : 'Abrir Janela'}
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-600 leading-relaxed">
-                    A janela do seu painel externo é aberta diretamente no seu navegador, contornando qualquer bloqueio de IP ou Captcha da Cloudflare.
-                  </p>
-                  {!windowOpened && (
-                    <div className="text-[11px] text-amber-800 bg-amber-50 p-2 rounded-lg border border-amber-200 flex items-start gap-1.5">
-                      <HelpCircle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
-                      <span>
-                        Se a janela popup foi bloqueada pelo navegador,{' '}
-                        <a
-                          href={server.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-bold underline text-amber-900"
-                        >
-                          clique aqui para abrir em nova aba
-                        </a>
-                        .
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Passo 2 */}
-                <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1.5">
+              {/* Passo 1 */}
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className="w-5 h-5 rounded-full bg-slate-900 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                      1
+                    </span>
+                    <h4 className="text-xs font-bold text-slate-900">
+                      Abrir e Logar no Painel Externo
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openPopupWindow(server.url)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 rounded-lg transition-colors"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    {windowOpened ? 'Reabrir Janela' : 'Abrir Janela'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Entre com usuário e senha na janela do painel externo até visualizar a dashboard logada.
+                </p>
+                {!windowOpened && (
+                  <div className="text-[11px] text-amber-800 bg-amber-50 p-2 rounded-lg border border-amber-200 flex items-start gap-1.5">
+                    <HelpCircle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                    <span>
+                      Popup bloqueado?{' '}
+                      <a
+                        href={server.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-bold underline text-amber-900"
+                      >
+                        Clique aqui para abrir em nova aba
+                      </a>
+                      .
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Passo 2 */}
+              <div className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/40 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
                       2
                     </span>
                     <h4 className="text-xs font-bold text-slate-900">
-                      Faça Login no Painel Externo
+                      Capturar Sessão no Painel (Sem fetch externo)
                     </h4>
                   </div>
-                  <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Na janela que se abriu, preencha normalmente seu usuário e senha até ver a dashboard do painel.
-                  </p>
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded">
+                    Anti-CSP
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Arraste o botão para os favoritos (ou cole no Console F12) e execute dentro do painel logado. Ele copiará sua sessão automaticamente para a área de transferência.
+                </p>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyBookmarklet}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm transition-colors"
+                    title="Copiar código javascript:... para salvar nos favoritos"
+                  >
+                    {copiedBookmarklet ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-300" />
+                        <span>Favorito Copiado!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copiar Script de Favorito</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleCopyConsoleScript}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                    title="Copiar código para colar no Console do Navegador (F12)"
+                  >
+                    {copiedConsole ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Código F12 Copiado!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Terminal className="w-3.5 h-3.5 text-slate-600" />
+                        <span>Copiar para Console (F12)</span>
+                      </>
+                    )}
+                  </button>
                 </div>
 
-                {/* Passo 3 */}
-                <div className="p-3.5 rounded-xl border-2 border-indigo-200 bg-indigo-50/40 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
-                        3
-                      </span>
-                      <h4 className="text-xs font-bold text-slate-900">
-                        Sincronizar em 1-Clique
-                      </h4>
-                    </div>
-                    <span className="text-[10px] font-bold uppercase tracking-wide text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded">
-                      Gatilho Instantâneo
+                <div className="pt-2 border-t border-indigo-200/60 flex items-center justify-between text-[11px] text-slate-500">
+                  <span className="flex items-center gap-1">
+                    <Bookmark className="w-3.5 h-3.5 text-indigo-500" />
+                    Ou arraste para sua barra de favoritos:
+                  </span>
+                  <a
+                    href={bookmarklet}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void handleCopyBookmarklet();
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 rounded-md cursor-grab active:cursor-grabbing border border-indigo-300 transition-colors"
+                    title="Arraste para a barra de favoritos do navegador"
+                  >
+                    ⚡ PainelSync Capturar
+                  </a>
+                </div>
+              </div>
+
+              {/* Passo 3: Botão grande e visível Colar Sessão Capturada e Conectar */}
+              <div className="p-4 rounded-xl border-2 border-emerald-300 bg-emerald-50/50 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                      3
                     </span>
+                    <h4 className="text-xs font-bold text-slate-900">
+                      Finalizar Conexão no PainelSync
+                    </h4>
                   </div>
-                  <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Após entrar no painel, use uma das opções abaixo para enviar a sessão ao PainelSync e fechar a janela auxiliar:
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowManualField((prev) => !prev);
+                      setTimeout(() => pasteInputRef.current?.focus(), 50);
+                    }}
+                    className="text-[11px] font-semibold text-emerald-800 hover:text-emerald-950 underline"
+                  >
+                    {showManualField ? 'Ocultar campo manual' : 'Colar manualmente'}
+                  </button>
+                </div>
 
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
-                    {/* Botão Copiar Gatilho */}
-                    <button
-                      type="button"
-                      onClick={handleCopyBookmarklet}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm transition-colors"
-                      title="Copiar código javascript:... para colar na barra de endereços ou salvar nos favoritos"
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Após ver o alerta <strong>&ldquo;Sessão capturada! Volte agora para o PainelSync.&rdquo;</strong>, clique no botão abaixo para importar cookies e tokens com segurança:
+                </p>
+
+                <button
+                  type="button"
+                  disabled={submittingPaste}
+                  onClick={() => void handlePasteAndConnectClick()}
+                  className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 rounded-xl shadow-md transition-all disabled:opacity-60 cursor-pointer"
+                >
+                  {submittingPaste ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Validando e Criptografando Sessão...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ClipboardPaste className="w-4 h-4" />
+                      <span>Colar Sessão Capturada e Conectar</span>
+                    </>
+                  )}
+                </button>
+
+                {(showManualField || pastedPayload.length > 0) && (
+                  <div className="space-y-1.5 pt-1">
+                    <label
+                      htmlFor="bridge-manual-paste"
+                      className="block text-[11px] font-semibold text-slate-700"
                     >
-                      {copiedBookmarklet ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-300" />
-                          <span>Gatilho Copiado!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>Copiar Gatilho de Sincronização</span>
-                        </>
-                      )}
-                    </button>
-
-                    {/* Botão Copiar para Console */}
-                    <button
-                      type="button"
-                      onClick={handleCopyConsoleScript}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
-                      title="Copiar código para colar no Console do Navegador (F12)"
-                    >
-                      {copiedConsole ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Código F12 Copiado!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Terminal className="w-3.5 h-3.5 text-slate-600" />
-                          <span>Copiar para Console (F12)</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-
-                  {/* Botão arrastável para a barra de favoritos */}
-                  <div className="pt-2 border-t border-indigo-200/60 flex items-center justify-between text-[11px] text-slate-500">
-                    <span className="flex items-center gap-1">
-                      <Bookmark className="w-3.5 h-3.5 text-indigo-500" />
-                      Ou arraste este botão para sua barra de favoritos:
-                    </span>
-                    <a
-                      href={bookmarklet}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        handleCopyBookmarklet();
+                      Código da Sessão Capturada (`PAINELSYNC_BRIDGE::...`)
+                    </label>
+                    <textarea
+                      id="bridge-manual-paste"
+                      ref={pasteInputRef}
+                      rows={3}
+                      value={pastedPayload}
+                      onChange={(e) => {
+                        setPastedPayload(e.target.value);
+                        if (pasteError) setPasteError(null);
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 rounded-md cursor-grab active:cursor-grabbing border border-indigo-300 transition-colors"
-                      title="Arraste para a barra de favoritos do navegador"
-                    >
-                      ⚡ PainelSync Sync
-                    </a>
+                      placeholder="Cole aqui (Ctrl+V) o texto copiado começando com PAINELSYNC_BRIDGE::..."
+                      className="w-full px-3 py-2 text-[11px] font-mono bg-white border border-emerald-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
                   </div>
-                </div>
+                )}
+
+                {pasteError && (
+                  <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-800">
+                    <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0 mt-0.5" />
+                    <span>{pasteError}</span>
+                  </div>
+                )}
               </div>
             </div>
           )}

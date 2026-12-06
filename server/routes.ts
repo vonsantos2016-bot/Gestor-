@@ -51,6 +51,7 @@ import {
   getBridgeTokenRecord,
   getLatestBridgeTokenForServer,
   parseManualSessionInput,
+  parsePainelSyncBridgePayload,
   startAdvancedConnectionJob,
   testRemoteBrowserWsConnection,
   type BridgeTokenRecord,
@@ -1764,15 +1765,75 @@ export function createApiRouter(): express.Router {
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
 
-    const body = req.body || {};
-    const bridgeToken = typeof body.bridgeToken === 'string' ? body.bridgeToken.trim() : '';
-    if (!bridgeToken) {
-      res.status(400).json({ ok: false, error: 'Token da ponte (bridgeToken) ausente.' });
-      return;
+    const db = getDb();
+    const authHeader = String(req.headers.authorization || '');
+    let authenticatedTenantId: string | null = null;
+    if (authHeader.startsWith('Bearer ')) {
+      const jwt = authHeader.slice(7).trim();
+      const decoded = verifyAccessToken(jwt);
+      if (!decoded) {
+        res.status(401).json({ ok: false, error: 'Sessão expirada ou token inválido.' });
+        return;
+      }
+      const user = db.users.find((u) => u.id === decoded.sub && u.tenantId === decoded.tenantId);
+      const tenant = db.tenants.find((t) => t.id === decoded.tenantId);
+      if (!user || !tenant) {
+        res.status(401).json({ ok: false, error: 'Usuário ou tenant não encontrado.' });
+        return;
+      }
+      authenticatedTenantId = decoded.tenantId;
     }
 
-    const tokenRecord = getBridgeTokenRecord(bridgeToken);
-    if (!tokenRecord) {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawPayloadString =
+      typeof body.payload === 'string'
+        ? body.payload
+        : typeof body.bridgePayload === 'string'
+          ? body.bridgePayload
+          : '';
+
+    let parsedStringPayload: ReturnType<typeof parsePainelSyncBridgePayload> | null = null;
+    if (rawPayloadString.trim()) {
+      try {
+        parsedStringPayload = parsePainelSyncBridgePayload(rawPayloadString);
+      } catch (parseErr) {
+        res.status(400).json({
+          ok: false,
+          error:
+            parseErr instanceof Error ? parseErr.message : 'Payload PAINELSYNC_BRIDGE:: inválido.',
+        });
+        return;
+      }
+    }
+
+    const bridgeToken =
+      (typeof body.bridgeToken === 'string' ? body.bridgeToken.trim() : '') ||
+      parsedStringPayload?.bridgeToken ||
+      '';
+    const requestedServerId = typeof body.serverId === 'string' ? body.serverId.trim() : '';
+
+    let tokenRecord: BridgeTokenRecord | null = null;
+    if (bridgeToken) {
+      tokenRecord = getBridgeTokenRecord(bridgeToken);
+      if (tokenRecord && authenticatedTenantId && tokenRecord.tenantId !== authenticatedTenantId) {
+        res.status(403).json({ ok: false, error: 'Acesso negado para este servidor/tenant.' });
+        return;
+      }
+    }
+
+    let server: ServerRecord | undefined;
+    if (authenticatedTenantId && requestedServerId) {
+      server = db.servers.find(
+        (s) => s.id === requestedServerId && s.tenantId === authenticatedTenantId,
+      );
+    } else if (tokenRecord) {
+      server = db.servers.find(
+        (s) => s.id === tokenRecord!.serverId && s.tenantId === tokenRecord!.tenantId,
+      );
+    } else if (!authenticatedTenantId && !bridgeToken) {
+      res.status(400).json({ ok: false, error: 'Token da ponte (bridgeToken) ou autenticação ausente.' });
+      return;
+    } else if (!tokenRecord) {
       res.status(400).json({
         ok: false,
         error: 'Token da ponte inválido ou expirado (limite de 15 minutos). Gere um novo no PainelSync.',
@@ -1780,8 +1841,6 @@ export function createApiRouter(): express.Router {
       return;
     }
 
-    const db = getDb();
-    const server = db.servers.find((s) => s.id === tokenRecord.serverId && s.tenantId === tokenRecord.tenantId);
     if (!server) {
       res.status(404).json({ ok: false, error: 'Servidor vinculado à ponte não encontrado.' });
       return;
@@ -1789,29 +1848,53 @@ export function createApiRouter(): express.Router {
 
     try {
       const result = applyBridgeSessionToServer(server, {
-        originUrl: typeof body.originUrl === 'string' ? body.originUrl : undefined,
-        cookies: body.cookies,
-        cookieHeader: typeof body.cookieHeader === 'string' ? body.cookieHeader : undefined,
-        localStorage: body.localStorage && typeof body.localStorage === 'object' ? body.localStorage : undefined,
-        sessionStorage: body.sessionStorage && typeof body.sessionStorage === 'object' ? body.sessionStorage : undefined,
-        userAgent: typeof body.userAgent === 'string' ? body.userAgent : undefined,
-        bearerToken: typeof body.bearerToken === 'string' ? body.bearerToken : undefined,
+        originUrl:
+          parsedStringPayload?.originUrl ||
+          (typeof body.originUrl === 'string' ? body.originUrl : undefined),
+        cookies: parsedStringPayload?.cookies ?? (body.cookies as any),
+        cookieHeader:
+          parsedStringPayload?.cookieHeader ||
+          (typeof body.cookieHeader === 'string' ? body.cookieHeader : undefined),
+        localStorage:
+          parsedStringPayload?.localStorage ??
+          (body.localStorage && typeof body.localStorage === 'object'
+            ? (body.localStorage as Record<string, string>)
+            : typeof body.localStorage === 'string'
+              ? body.localStorage
+              : undefined),
+        sessionStorage:
+          parsedStringPayload?.sessionStorage ??
+          (body.sessionStorage && typeof body.sessionStorage === 'object'
+            ? (body.sessionStorage as Record<string, string>)
+            : typeof body.sessionStorage === 'string'
+              ? body.sessionStorage
+              : undefined),
+        userAgent:
+          parsedStringPayload?.userAgent ||
+          (typeof body.userAgent === 'string' ? body.userAgent : undefined),
+        bearerToken:
+          parsedStringPayload?.bearerToken ||
+          (typeof body.bearerToken === 'string' ? body.bearerToken : undefined),
       });
 
-      tokenRecord.connected = true;
-      tokenRecord.connectedAt = Date.now();
+      if (tokenRecord) {
+        tokenRecord.connected = true;
+        tokenRecord.connectedAt = Date.now();
+      }
 
       res.json({
         ok: true,
         success: true,
         message: 'Sessão conectada e criptografada com sucesso no PainelSync!',
         serverId: server.id,
+        server: sanitizeServer(server),
         cookiesCount: result.cookiesCount,
+        localStorageKeysCount: result.localStorageKeysCount,
         hasToken: Boolean(result.extractedToken),
       });
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : 'Falha ao processar sessão recebida pela ponte.';
-      res.status(500).json({ ok: false, error: errorMsg });
+      res.status(400).json({ ok: false, error: errorMsg });
     }
   });
 

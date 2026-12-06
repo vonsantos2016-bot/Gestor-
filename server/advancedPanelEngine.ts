@@ -648,8 +648,100 @@ export function getLatestBridgeTokenForServer(serverId: string, tenantId: string
   return latest;
 }
 
-export function buildBridgeBookmarkletScript(bridgeUrl: string, bridgeToken: string): string {
-  return `javascript:(function(){try{var u='${bridgeUrl}',t='${bridgeToken}',ls={},ss={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k)ls[k]=localStorage.getItem(k);}for(var j=0;j<sessionStorage.length;j++){var sk=sessionStorage.key(j);if(sk)ss[sk]=sessionStorage.getItem(sk);}var b=document.createElement('div');b.style.cssText='position:fixed;top:20px;right:20px;z-index:9999999;background:#0f172a;color:#fff;padding:14px 20px;border-radius:10px;box-shadow:0 10px 25px rgba(0,0,0,0.4);font-family:system-ui,sans-serif;font-size:13px;font-weight:600;border:2px solid #3b82f6;display:flex;align-items:center;gap:8px;';b.innerHTML='<span>&#x26A1; PainelSync: Sincronizando sess&atilde;o...</span>';document.body.appendChild(b);fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},mode:'cors',body:JSON.stringify({bridgeToken:t,originUrl:window.location.href,cookieHeader:document.cookie||'',localStorage:ls,sessionStorage:ss,userAgent:navigator.userAgent})}).then(function(r){return r.json();}).then(function(d){if(d.ok){b.style.borderColor='#22c55e';b.style.background='#064e3b';b.innerHTML='<span>&#x2705; PainelSync: Conectado com sucesso! Fechando...</span>';setTimeout(function(){window.close();},1200);}else{b.style.borderColor='#ef4444';b.style.background='#7f1d1d';b.innerHTML='<span>&#x274C; Erro: '+(d.error||'Falha na ponte.')+'</span>';}}).catch(function(e){b.style.borderColor='#ef4444';b.style.background='#7f1d1d';b.innerHTML='<span>&#x274C; Falha de conex&atilde;o: '+e.message+'</span>';});}catch(err){alert('PainelSync erro: '+err.message);}})();`;
+export function buildBridgeBookmarkletScript(_bridgeUrl: string, bridgeToken: string): string {
+  const safeToken = String(bridgeToken || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  return `javascript:(function(){try{var payload='PAINELSYNC_BRIDGE::'+JSON.stringify({bridgeToken:'${safeToken}',originUrl:location.href,cookies:document.cookie||'',localStorage:JSON.stringify(localStorage),sessionStorage:JSON.stringify(sessionStorage),userAgent:navigator.userAgent});var done=function(){alert('Sess\\u00e3o capturada! Volte agora para o PainelSync.');};var fallback=function(){try{var ta=document.createElement('textarea');ta.value=payload;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.left='-9999px';ta.style.top='0';document.body.appendChild(ta);ta.focus();ta.select();var ok=document.execCommand('copy');document.body.removeChild(ta);if(ok){done();return;}}catch(e){}window.prompt('Copie o c\\u00f3digo abaixo (Ctrl+C) e cole no PainelSync:',payload);};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(payload).then(done,fallback);}else{fallback();}}catch(err){alert('PainelSync erro: '+err.message);}})();`;
+}
+
+export interface ParsedBridgePayload {
+  bridgeToken?: string;
+  originUrl?: string;
+  cookies?: string | StoredCookieEntry[];
+  cookieHeader?: string;
+  localStorage?: Record<string, string>;
+  sessionStorage?: Record<string, string>;
+  userAgent?: string;
+  bearerToken?: string;
+}
+
+function coerceStorageRecord(val: unknown): Record<string, string> | undefined {
+  if (!val) return undefined;
+  let obj: unknown = val;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (typeof v === 'string') {
+      out[k] = v;
+    } else if (v !== null && v !== undefined) {
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+
+export function parsePainelSyncBridgePayload(rawInput: string): ParsedBridgePayload {
+  let text = String(rawInput || '').trim();
+  if (!text) {
+    throw new Error('Conteúdo da sessão vazio. Cole o código capturado PAINELSYNC_BRIDGE::...');
+  }
+
+  const marker = 'PAINELSYNC_BRIDGE::';
+  const markerIdx = text.indexOf(marker);
+  if (markerIdx >= 0) {
+    text = text.slice(markerIdx + marker.length).trim();
+  }
+
+  // Caso o usuário tenha copiado string JSON encapsulada entre aspas
+  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
+    try {
+      const unwrapped = JSON.parse(text);
+      if (typeof unwrapped === 'string') {
+        text = unwrapped.trim();
+        const innerIdx = text.indexOf(marker);
+        if (innerIdx >= 0) {
+          text = text.slice(innerIdx + marker.length).trim();
+        }
+      }
+    } catch {
+      // keep raw text
+    }
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    const obj = JSON.parse(text);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      throw new Error('JSON inválido');
+    }
+    parsed = obj as Record<string, unknown>;
+  } catch {
+    throw new Error(
+      'Formato inválido. Clique no favorito no painel externo até aparecer "Sessão capturada!" e cole o texto PAINELSYNC_BRIDGE::...',
+    );
+  }
+
+  return {
+    bridgeToken: typeof parsed.bridgeToken === 'string' ? parsed.bridgeToken.trim() : undefined,
+    originUrl: typeof parsed.originUrl === 'string' ? parsed.originUrl.trim() : undefined,
+    cookies:
+      typeof parsed.cookies === 'string' || Array.isArray(parsed.cookies)
+        ? (parsed.cookies as string | StoredCookieEntry[])
+        : undefined,
+    cookieHeader: typeof parsed.cookieHeader === 'string' ? parsed.cookieHeader : undefined,
+    localStorage: coerceStorageRecord(parsed.localStorage),
+    sessionStorage: coerceStorageRecord(parsed.sessionStorage),
+    userAgent: typeof parsed.userAgent === 'string' ? parsed.userAgent : undefined,
+    bearerToken: typeof parsed.bearerToken === 'string' ? parsed.bearerToken : undefined,
+  };
 }
 
 export function applyBridgeSessionToServer(
@@ -658,8 +750,8 @@ export function applyBridgeSessionToServer(
     originUrl?: string;
     cookies?: string | StoredCookieEntry[];
     cookieHeader?: string;
-    localStorage?: Record<string, string>;
-    sessionStorage?: Record<string, string>;
+    localStorage?: Record<string, string> | string;
+    sessionStorage?: Record<string, string> | string;
     userAgent?: string;
     bearerToken?: string;
   },
@@ -670,7 +762,14 @@ export function applyBridgeSessionToServer(
   localStorageKeysCount: number;
   message: string;
 } {
-  const origin = payload.originUrl ? new URL(payload.originUrl).origin : server.url;
+  let origin = server.url;
+  if (payload.originUrl) {
+    try {
+      origin = new URL(payload.originUrl).origin;
+    } catch {
+      origin = server.url;
+    }
+  }
 
   // Process cookies
   let rawCookieHeader = payload.cookieHeader || '';
@@ -688,39 +787,30 @@ export function applyBridgeSessionToServer(
     storedCookies = parseRawCookieHeaderPairs(rawCookieHeader);
   }
 
-  // Process localStorage & sessionStorage
-  const cleanLocalStorage: Record<string, string> = {};
-  if (payload.localStorage && typeof payload.localStorage === 'object') {
-    for (const [k, v] of Object.entries(payload.localStorage)) {
-      if (typeof v === 'string') cleanLocalStorage[k] = v;
-    }
-  }
-
-  const cleanSessionStorage: Record<string, string> = {};
-  if (payload.sessionStorage && typeof payload.sessionStorage === 'object') {
-    for (const [k, v] of Object.entries(payload.sessionStorage)) {
-      if (typeof v === 'string') cleanSessionStorage[k] = v;
-    }
-  }
+  // Process localStorage & sessionStorage (aceita string JSON ou objeto)
+  const cleanLocalStorage: Record<string, string> = coerceStorageRecord(payload.localStorage) || {};
+  const cleanSessionStorage: Record<string, string> =
+    coerceStorageRecord(payload.sessionStorage) || {};
 
   // Extract tokens automatically (token, access_token, jwt, auth_token, etc.)
   let extractedToken = payload.bearerToken ? normalizeTokenValue(payload.bearerToken) : undefined;
-  const TOKEN_KEY_REGEX = /^(?:access_?token|jwt|token|auth_?token|bearer_?token|id_?token|session_?token|admin_?token)$/i;
+  const TOKEN_KEY_REGEX =
+    /^(?:access_?token|jwt|token|auth_?token|bearer_?token|id_?token|session_?token|admin_?token)$/i;
 
-  if (!extractedToken) {
-    for (const [key, value] of Object.entries(cleanLocalStorage)) {
+  const extractTokenFromStorage = (storageMap: Record<string, string>): string | undefined => {
+    for (const [key, value] of Object.entries(storageMap)) {
       if (TOKEN_KEY_REGEX.test(key) && typeof value === 'string' && value.length > 8) {
-        extractedToken = normalizeTokenValue(value);
-        if (extractedToken) break;
+        const tok = normalizeTokenValue(value);
+        if (tok) return tok;
       }
       if (typeof value === 'string' && (value.startsWith('{') || value.startsWith('['))) {
         try {
           const parsed = JSON.parse(value);
-          if (parsed && typeof parsed === 'object') {
-            for (const [subKey, subVal] of Object.entries(parsed)) {
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            for (const [subKey, subVal] of Object.entries(parsed as Record<string, unknown>)) {
               if (TOKEN_KEY_REGEX.test(subKey) && typeof subVal === 'string' && subVal.length > 8) {
-                extractedToken = normalizeTokenValue(subVal);
-                if (extractedToken) break;
+                const tok = normalizeTokenValue(subVal);
+                if (tok) return tok;
               }
             }
           }
@@ -728,19 +818,16 @@ export function applyBridgeSessionToServer(
           // ignore
         }
       }
-      if (extractedToken) break;
     }
-  }
+    return undefined;
+  };
 
   if (!extractedToken) {
-    for (const [key, value] of Object.entries(cleanSessionStorage)) {
-      if (TOKEN_KEY_REGEX.test(key) && typeof value === 'string' && value.length > 8) {
-        extractedToken = normalizeTokenValue(value);
-        if (extractedToken) break;
-      }
-    }
+    extractedToken = extractTokenFromStorage(cleanLocalStorage);
   }
-
+  if (!extractedToken) {
+    extractedToken = extractTokenFromStorage(cleanSessionStorage);
+  }
   if (!extractedToken) {
     for (const c of storedCookies) {
       if (/^(?:access_?token|jwt|token|auth_?token|session)$/i.test(c.name) && c.value.length > 16) {
@@ -750,12 +837,25 @@ export function applyBridgeSessionToServer(
     }
   }
 
+  const localStorageKeysCount = Object.keys(cleanLocalStorage).length;
+  const sessionStorageKeysCount = Object.keys(cleanSessionStorage).length;
+  if (
+    storedCookies.length === 0 &&
+    localStorageKeysCount === 0 &&
+    sessionStorageKeysCount === 0 &&
+    !extractedToken
+  ) {
+    throw new Error(
+      'Nenhuma credencial (cookie ou token de storage) encontrada na sessão capturada. Faça login no painel externo antes de executar o gatilho.',
+    );
+  }
+
   const session: AdvancedSessionData = {
     cookies: storedCookies,
     cookieHeader: rawCookieHeader,
     bearerToken: extractedToken,
-    localStorageData: Object.keys(cleanLocalStorage).length > 0 ? cleanLocalStorage : undefined,
-    sessionStorageData: Object.keys(cleanSessionStorage).length > 0 ? cleanSessionStorage : undefined,
+    localStorageData: localStorageKeysCount > 0 ? cleanLocalStorage : undefined,
+    sessionStorageData: sessionStorageKeysCount > 0 ? cleanSessionStorage : undefined,
     userAgent: payload.userAgent || CHROME_STEALTH_UA,
     origin,
     updatedAt: new Date().toISOString(),
@@ -764,7 +864,7 @@ export function applyBridgeSessionToServer(
   const recipe: LearnedRecipeData = {
     stageSource: 'MANUAL_SESSION',
     authMethod: extractedToken ? 'JWT_BEARER' : 'COOKIE_SESSION',
-    architecture: 'Painel Conectado (Janela Auxiliar)',
+    architecture: 'Painel Conectado (Ponte Anti-CSP)',
     loginUrl: payload.originUrl || server.url,
     loginMethod: 'POST',
     updatedAt: new Date().toISOString(),
@@ -775,7 +875,7 @@ export function applyBridgeSessionToServer(
 
   server.status = 'CONNECTED';
   server.lastConnectionStage = 'STAGE_2_BROWSER_AI';
-  server.lastStageSummary = 'Conectado via Janela de Login Auxiliar (Ponte 1-Clique)';
+  server.lastStageSummary = 'Conectado via Ponte Anti-CSP (Cookies/Token AES-256)';
   server.lastSyncAt = new Date().toISOString();
   server.updatedAt = server.lastSyncAt;
   server.lastLatencyMs = 80;

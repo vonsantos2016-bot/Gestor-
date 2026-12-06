@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { executeServerQuickTest, resolveTrialCandidateServers } from './quickTestService.ts';
 import {
+  buildBridgeBookmarkletScript,
   buildRemoteBrowserWsCandidates,
   connectAndLearn,
+  createBridgeToken,
+  decryptAdvancedSession,
+  parsePainelSyncBridgePayload,
   runAdvancedCascadeConnection,
 } from './advancedPanelEngine.ts';
 import { processWhatsappChatbotMessage } from './chatbot.ts';
-import { encryptSecret } from './crypto.ts';
+import { encryptSecret, signAccessToken } from './crypto.ts';
 import { ensureTenantWhatsappConfig, getDb } from './store.ts';
 import type { ServerRecord } from './types.ts';
 
@@ -392,4 +396,181 @@ test('connectAndLearn executa o fluxo síncrono, atualiza status do servidor e r
     db.servers = db.servers.filter((s) => s.id !== server.id);
   }
 });
+
+test('Ponte Anti-CSP: bookmarklet não usa fetch, gera payload PAINELSYNC_BRIDGE:: com clipboard e POST /api/servers/bridge-connect conecta o card', async (t) => {
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const { createApiRouter } = await import('./routes.ts');
+
+  const db = getDb();
+  const tenantId = newId('tnt_csp');
+  const otherTenantId = newId('tnt_other');
+  const userId = newId('usr_csp');
+  const serverId = newId('srv_csp');
+  const now = new Date().toISOString();
+
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId && item.id !== otherTenantId);
+    db.users = db.users.filter((item) => item.id !== userId);
+    db.servers = db.servers.filter((item) => item.id !== serverId);
+    db.logs = db.logs.filter((item) => item.tenantId !== tenantId);
+  });
+
+  db.tenants.push(
+    {
+      id: tenantId,
+      name: 'Tenant Bridge CSP',
+      slug: `bridge-csp-${Date.now()}`,
+      planType: 'PRO',
+      maxServers: 5,
+      maxClients: 200,
+      subscriptionStatus: 'ACTIVE',
+      expiresAt: '2028-01-01T00:00:00Z',
+      createdAt: now,
+    },
+    {
+      id: otherTenantId,
+      name: 'Other Tenant',
+      slug: `other-csp-${Date.now()}`,
+      planType: 'PRO',
+      maxServers: 5,
+      maxClients: 200,
+      subscriptionStatus: 'ACTIVE',
+      expiresAt: '2028-01-01T00:00:00Z',
+      createdAt: now,
+    },
+  );
+
+  db.users.push({
+    id: userId,
+    tenantId,
+    name: 'Admin CSP',
+    email: `csp-${Date.now()}@example.com`,
+    passwordHash: 'hash',
+    role: 'TENANT_ADMIN',
+    createdAt: now,
+  });
+
+  const server = makeAdvancedServer({
+    id: serverId,
+    tenantId,
+    name: 'Power CSP Teste',
+    url: 'https://power.exemplo.com',
+    status: 'ERROR',
+  });
+  db.servers.push(server);
+
+  const tokenInfo = createBridgeToken(serverId, tenantId);
+  const bookmarklet = buildBridgeBookmarkletScript('https://painelsync.exemplo.com/api/servers/bridge-connect', tokenInfo.token);
+
+  // 1. Bookmarklet MUST NOT perform any fetch/XHR and MUST use clipboard + PAINELSYNC_BRIDGE::
+  assert.ok(bookmarklet.startsWith('javascript:'));
+  assert.ok(!bookmarklet.includes('fetch('));
+  assert.ok(!bookmarklet.includes('XMLHttpRequest'));
+  assert.ok(bookmarklet.includes('PAINELSYNC_BRIDGE::'));
+  assert.ok(bookmarklet.includes('navigator.clipboard'));
+  assert.ok(bookmarklet.includes("execCommand('copy')"));
+  assert.ok(bookmarklet.includes('JSON.stringify(localStorage)'));
+  assert.ok(bookmarklet.includes('document.cookie'));
+
+  // 2. Payload parser handles JSON.stringify(localStorage) with nested/direct tokens
+  const capturedString = `PAINELSYNC_BRIDGE::${JSON.stringify({
+    bridgeToken: tokenInfo.token,
+    originUrl: 'https://power.exemplo.com/dashboard',
+    cookies: 'cf_clearance=abc123; session_id=xyz987',
+    localStorage: JSON.stringify({
+      theme: 'dark',
+      auth_token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test_payload.signature_value',
+    }),
+    userAgent: 'Mozilla/5.0 TestAgent',
+  })}`;
+
+  const parsed = parsePainelSyncBridgePayload(capturedString);
+  assert.equal(parsed.originUrl, 'https://power.exemplo.com/dashboard');
+  assert.equal(parsed.localStorage?.theme, 'dark');
+  assert.ok(parsed.localStorage?.auth_token?.startsWith('eyJ'));
+
+  // 3. Authenticated POST /api/servers/bridge-connect validates, encrypts, and sets server CONNECTED
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createApiRouter());
+  const httpServer = http.createServer(app);
+  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = httpServer.address() as { port: number };
+    const ownJwt = signAccessToken({
+      id: userId,
+      tenantId,
+      role: 'TENANT_ADMIN',
+      email: 'csp@example.com',
+    });
+
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/servers/bridge-connect`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ownJwt}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        serverId,
+        bridgeToken: tokenInfo.token,
+        payload: capturedString,
+      }),
+    });
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      ok: boolean;
+      cookiesCount: number;
+      hasToken: boolean;
+      server?: { status: string };
+    };
+    assert.equal(json.ok, true);
+    assert.equal(json.cookiesCount, 2);
+    assert.equal(json.hasToken, true);
+    assert.equal(json.server?.status, 'CONNECTED');
+    assert.equal(server.status, 'CONNECTED');
+    assert.ok(server.advancedSessionEnc);
+
+    const decrypted = decryptAdvancedSession(server);
+    assert.equal(
+      decrypted?.bearerToken,
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test_payload.signature_value',
+    );
+    assert.equal(decrypted?.cookies.length, 2);
+
+    // 4. Cross-tenant attempt is rejected
+    db.users.push({
+      id: 'usr_other_csp',
+      tenantId: otherTenantId,
+      name: 'Other Admin',
+      email: 'other@example.com',
+      passwordHash: 'hash',
+      role: 'TENANT_ADMIN',
+      createdAt: now,
+    });
+    const otherJwt = signAccessToken({
+      id: 'usr_other_csp',
+      tenantId: otherTenantId,
+      role: 'TENANT_ADMIN',
+      email: 'other@example.com',
+    });
+    const crossRes = await fetch(`http://127.0.0.1:${addr.port}/api/servers/bridge-connect`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${otherJwt}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        serverId,
+        payload: capturedString,
+      }),
+    });
+    assert.equal(crossRes.status, 403);
+    db.users = db.users.filter((u) => u.id !== 'usr_other_csp');
+  } finally {
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+  }
+});
+
 

@@ -490,6 +490,11 @@ test('Ponte Anti-CSP: bookmarklet não usa fetch, gera payload PAINELSYNC_BRIDGE
   assert.equal(parsed.localStorage?.theme, 'dark');
   assert.ok(parsed.localStorage?.auth_token?.startsWith('eyJ'));
 
+  assert.throws(
+    () => parsePainelSyncBridgePayload(bookmarklet),
+    /script do favorito/i,
+  );
+
   // 3. Authenticated POST /api/servers/bridge-connect validates, encrypts, and sets server CONNECTED
   const app = express();
   app.use(express.json());

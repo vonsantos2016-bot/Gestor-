@@ -14,6 +14,8 @@ import {
   AlertCircle,
   HelpCircle,
   ClipboardPaste,
+  Smartphone,
+  Monitor,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { ServerItem } from '../types';
@@ -24,6 +26,20 @@ interface BridgeLoginModalProps {
   onClose: () => void;
   onConnected?: (updatedServer: ServerItem) => void;
 }
+
+function isBookmarkletScriptText(value: string): boolean {
+  const trimmed = value.trim();
+  const lower = trimmed.toLowerCase();
+  return (
+    lower.startsWith('javascript:') ||
+    lower.startsWith('(function(') ||
+    trimmed.includes("payload='PAINELSYNC_BRIDGE::'") ||
+    trimmed.includes('JSON.stringify({bridgeToken:')
+  );
+}
+
+const BOOKMARKLET_SCRIPT_PASTE_ERROR =
+  'Sua área de transferência ainda contém o Script de Favorito (Passo 2), e não a sessão capturada. Execute esse script dentro da aba logada do painel externo até aparecer o alerta "Sessão capturada! Volte agora para o PainelSync." e só então clique aqui.';
 
 export function BridgeLoginModal({
   open,
@@ -38,6 +54,7 @@ export function BridgeLoginModal({
   const [windowOpened, setWindowOpened] = useState<boolean>(false);
   const [copiedBookmarklet, setCopiedBookmarklet] = useState(false);
   const [copiedConsole, setCopiedConsole] = useState(false);
+  const [deviceGuide, setDeviceGuide] = useState<'mobile' | 'desktop'>('mobile');
   const [pastedPayload, setPastedPayload] = useState('');
   const [showManualField, setShowManualField] = useState(false);
   const [submittingPaste, setSubmittingPaste] = useState(false);
@@ -89,6 +106,9 @@ export function BridgeLoginModal({
     setConnectedServer(null);
     setCopiedBookmarklet(false);
     setCopiedConsole(false);
+    const isLikelyMobile =
+      typeof navigator !== 'undefined' && /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
+    setDeviceGuide(isLikelyMobile ? 'mobile' : 'desktop');
 
     let active = true;
 
@@ -101,10 +121,8 @@ export function BridgeLoginModal({
         setExpiresIn(res.expiresInSeconds || 900);
         setLoading(false);
 
-        // Tenta abrir automaticamente a janela popup auxiliar
         openPopupWindow(server.url);
 
-        // Polling opcional caso sessão seja conectada em paralelo
         pollIntervalRef.current = setInterval(async () => {
           if (!active) return;
           try {
@@ -155,7 +173,6 @@ export function BridgeLoginModal({
       setCopiedBookmarklet(true);
       setTimeout(() => setCopiedBookmarklet(false), 2500);
     } catch {
-      // Fallback via textarea
       try {
         const ta = document.createElement('textarea');
         ta.value = bookmarklet;
@@ -201,9 +218,15 @@ export function BridgeLoginModal({
   const submitCapturedPayload = async (rawText: string) => {
     const trimmed = rawText.trim();
     if (!trimmed) {
-      setPasteError('Nenhum texto encontrado. Execute o gatilho no painel externo primeiro e depois cole aqui.');
+      setPasteError('Nenhum texto encontrado. Execute o favorito no painel externo primeiro e depois cole aqui.');
       setShowManualField(true);
       setTimeout(() => pasteInputRef.current?.focus(), 50);
+      return;
+    }
+
+    if (isBookmarkletScriptText(trimmed)) {
+      setPastedPayload('');
+      setPasteError(BOOKMARKLET_SCRIPT_PASTE_ERROR);
       return;
     }
 
@@ -243,31 +266,38 @@ export function BridgeLoginModal({
   const handlePasteAndConnectClick = async () => {
     setPasteError(null);
 
-    // Se o usuário já colou manualmente no campo, envia direto
-    if (pastedPayload.trim()) {
-      await submitCapturedPayload(pastedPayload);
+    const manualText = pastedPayload.trim();
+    if (manualText && !isBookmarkletScriptText(manualText)) {
+      await submitCapturedPayload(manualText);
       return;
     }
 
-    // Tenta ler automaticamente da área de transferência
+    if (manualText && isBookmarkletScriptText(manualText)) {
+      setPastedPayload('');
+    }
+
     try {
       if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
-        const clipText = await navigator.clipboard.readText();
-        if (clipText && clipText.trim()) {
-          setPastedPayload(clipText.trim());
-          await submitCapturedPayload(clipText.trim());
+        const clipText = (await navigator.clipboard.readText()).trim();
+        if (clipText) {
+          if (isBookmarkletScriptText(clipText)) {
+            setPasteError(BOOKMARKLET_SCRIPT_PASTE_ERROR);
+            return;
+          }
+          setPastedPayload(clipText);
+          await submitCapturedPayload(clipText);
           return;
         }
       }
       setShowManualField(true);
       setPasteError(
-        'Área de transferência vazia ou sem sessão PAINELSYNC_BRIDGE::. Execute o script no painel externo e cole no campo abaixo.',
+        'Área de transferência vazia ou sem sessão PAINELSYNC_BRIDGE::. Execute o favorito no painel externo e cole no campo abaixo.',
       );
       setTimeout(() => pasteInputRef.current?.focus(), 50);
     } catch {
       setShowManualField(true);
       setPasteError(
-        'O navegador solicitou permissão manual para ler a área de transferência. Cole o código (Ctrl+V) no campo abaixo e clique novamente no botão.',
+        'O navegador solicitou permissão manual para ler a área de transferência. Cole o código PAINELSYNC_BRIDGE::... (Ctrl+V / Colar) no campo abaixo e clique novamente no botão.',
       );
       setTimeout(() => pasteInputRef.current?.focus(), 50);
     }
@@ -442,16 +472,13 @@ export function BridgeLoginModal({
                       2
                     </span>
                     <h4 className="text-xs font-bold text-slate-900">
-                      Capturar Sessão no Painel (Sem fetch externo)
+                      Executar Script no Painel Externo
                     </h4>
                   </div>
                   <span className="text-[10px] font-bold uppercase tracking-wide text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded">
                     Anti-CSP
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-600 leading-relaxed">
-                  Arraste o botão para os favoritos (ou cole no Console F12) e execute dentro do painel logado. Ele copiará sua sessão automaticamente para a área de transferência.
-                </p>
 
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                   <button
@@ -463,7 +490,7 @@ export function BridgeLoginModal({
                     {copiedBookmarklet ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-emerald-300" />
-                        <span>Favorito Copiado!</span>
+                        <span>Script de Favorito Copiado!</span>
                       </>
                     ) : (
                       <>
@@ -493,22 +520,71 @@ export function BridgeLoginModal({
                   </button>
                 </div>
 
-                <div className="pt-2 border-t border-indigo-200/60 flex items-center justify-between text-[11px] text-slate-500">
-                  <span className="flex items-center gap-1">
-                    <Bookmark className="w-3.5 h-3.5 text-indigo-500" />
-                    Ou arraste para sua barra de favoritos:
-                  </span>
-                  <a
-                    href={bookmarklet}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      void handleCopyBookmarklet();
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 rounded-md cursor-grab active:cursor-grabbing border border-indigo-300 transition-colors"
-                    title="Arraste para a barra de favoritos do navegador"
-                  >
-                    ⚡ PainelSync Capturar
-                  </a>
+                {/* Instruções claras Celular vs PC */}
+                <div className="rounded-lg bg-white border border-indigo-100 p-2.5 space-y-2">
+                  <div className="flex items-center gap-1.5 border-b border-slate-100 pb-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDeviceGuide('mobile')}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold transition-colors ${
+                        deviceGuide === 'mobile'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Smartphone className="w-3 h-3" />
+                      No Celular
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeviceGuide('desktop')}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold transition-colors ${
+                        deviceGuide === 'desktop'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Monitor className="w-3 h-3" />
+                      No Computador
+                    </button>
+                  </div>
+
+                  {deviceGuide === 'mobile' ? (
+                    <ol className="text-[11px] text-slate-600 space-y-1 list-decimal list-inside leading-relaxed">
+                      <li>
+                        Clique em <strong>Copiar Script de Favorito</strong> acima.
+                      </li>
+                      <li>
+                        Na aba do painel externo logado, salve a página nos <strong>Favoritos (★)</strong>, toque em <strong>Editar</strong>, cole o script no campo <strong>URL</strong> e salve com o nome <strong>PainelSync</strong>.
+                      </li>
+                      <li>
+                        Ainda no painel externo, toque na barra de endereços, digite <strong>PainelSync</strong> e toque no favorito salvo (★) até ver o alerta <strong>&ldquo;Sessão capturada!&rdquo;</strong>.
+                      </li>
+                    </ol>
+                  ) : (
+                    <div className="space-y-2">
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        Arraste o botão abaixo para a barra de favoritos e clique nele na aba do painel logado (ou cole o código no Console <strong>F12</strong>) até ver o alerta <strong>&ldquo;Sessão capturada!&rdquo;</strong>.
+                      </p>
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-100">
+                        <span className="flex items-center gap-1">
+                          <Bookmark className="w-3.5 h-3.5 text-indigo-500" />
+                          Arraste para a barra de favoritos:
+                        </span>
+                        <a
+                          href={bookmarklet}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            void handleCopyBookmarklet();
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 rounded-md cursor-grab active:cursor-grabbing border border-indigo-300 transition-colors"
+                          title="Arraste para a barra de favoritos do navegador"
+                        >
+                          ⚡ PainelSync Capturar
+                        </a>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -536,7 +612,7 @@ export function BridgeLoginModal({
                 </div>
 
                 <p className="text-[11px] text-slate-600 leading-relaxed">
-                  Após ver o alerta <strong>&ldquo;Sessão capturada! Volte agora para o PainelSync.&rdquo;</strong>, clique no botão abaixo para importar cookies e tokens com segurança:
+                  Só depois de ver o alerta <strong>&ldquo;Sessão capturada! Volte agora para o PainelSync.&rdquo;</strong> no painel externo, clique no botão abaixo:
                 </p>
 
                 <button
@@ -560,12 +636,26 @@ export function BridgeLoginModal({
 
                 {(showManualField || pastedPayload.length > 0) && (
                   <div className="space-y-1.5 pt-1">
-                    <label
-                      htmlFor="bridge-manual-paste"
-                      className="block text-[11px] font-semibold text-slate-700"
-                    >
-                      Código da Sessão Capturada (`PAINELSYNC_BRIDGE::...`)
-                    </label>
+                    <div className="flex items-center justify-between">
+                      <label
+                        htmlFor="bridge-manual-paste"
+                        className="block text-[11px] font-semibold text-slate-700"
+                      >
+                        Resultado da Captura (começa com PAINELSYNC_BRIDGE::{'{...}'})
+                      </label>
+                      {pastedPayload && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPastedPayload('');
+                            setPasteError(null);
+                          }}
+                          className="text-[10px] font-semibold text-slate-500 hover:text-slate-800 underline"
+                        >
+                          Limpar
+                        </button>
+                      )}
+                    </div>
                     <textarea
                       id="bridge-manual-paste"
                       ref={pasteInputRef}
@@ -575,15 +665,15 @@ export function BridgeLoginModal({
                         setPastedPayload(e.target.value);
                         if (pasteError) setPasteError(null);
                       }}
-                      placeholder="Cole aqui (Ctrl+V) o texto copiado começando com PAINELSYNC_BRIDGE::..."
+                      placeholder={'Cole aqui o resultado capturado: PAINELSYNC_BRIDGE::{"originUrl":...}'}
                       className="w-full px-3 py-2 text-[11px] font-mono bg-white border border-emerald-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
                 )}
 
                 {pasteError && (
-                  <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-800">
-                    <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0 mt-0.5" />
+                  <div className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-[11px] text-amber-950">
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
                     <span>{pasteError}</span>
                   </div>
                 )}

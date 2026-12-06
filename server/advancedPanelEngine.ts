@@ -694,6 +694,18 @@ export function parsePainelSyncBridgePayload(rawInput: string): ParsedBridgePayl
     throw new Error('Conteúdo da sessão vazio. Cole o código capturado PAINELSYNC_BRIDGE::...');
   }
 
+  const lower = text.toLowerCase();
+  if (
+    lower.startsWith('javascript:') ||
+    lower.startsWith('(function(') ||
+    text.includes("payload='PAINELSYNC_BRIDGE::'") ||
+    text.includes('JSON.stringify({bridgeToken:')
+  ) {
+    throw new Error(
+      'Você colou o script do favorito (javascript:...), e não a sessão capturada. Primeiro execute esse favorito dentro da aba logada do painel externo até aparecer o alerta "Sessão capturada! Volte agora para o PainelSync.".',
+    );
+  }
+
   const marker = 'PAINELSYNC_BRIDGE::';
   const markerIdx = text.indexOf(marker);
   if (markerIdx >= 0) {

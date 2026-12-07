@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getPanelAdapter, type PanelCallResult } from './adapters/PanelAdapter.ts';
+import type { PanelCallResult } from './adapters/PanelAdapter.ts';
 import {
   BILLING_OPT_OUT_CONFIRMATION,
   classifyBillingCustomerReply,
@@ -9,6 +9,8 @@ import { generatePainelSyncAiReply } from './aiSupport.ts';
 import { upsertInvoiceForCharge } from './billingEngine.ts';
 import { decryptSecret } from './crypto.ts';
 import { normalizeBrWhatsapp, whatsappNumbersMatch } from './nameExtractor.ts';
+import { executeServerQuickTest, resolveTrialCandidateServers } from './quickTestService.ts';
+import { scheduleTrialFollowup } from './trialFollowupWorker.ts';
 import {
   DEFAULT_ACCESS_DELIVERY_TEMPLATE,
   DEFAULT_BOT_AI_WELCOME_TEMPLATE,
@@ -82,7 +84,7 @@ export function buildOption2AccessDataMessage(params: {
 }
 
 function extractTrialDetailsFromApiResult(
-  apiRes: PanelCallResult,
+  apiRes: PanelCallResult & { serverUrl?: string },
   trialServer: ServerRecord,
   fallbackPlanName?: string,
 ): {
@@ -90,7 +92,10 @@ function extractTrialDetailsFromApiResult(
   senha: string;
   plano: string;
   vencimento: string;
+  validade: string;
   servidor: string;
+  url: string;
+  dns: string;
 } {
   const rawObj =
     apiRes.raw && typeof apiRes.raw === 'object' && !Array.isArray(apiRes.raw)
@@ -193,6 +198,36 @@ function extractTrialDetailsFromApiResult(
     // keep trialServer.name
   }
 
+  const dns =
+    pick(
+      rawObj.dns,
+      rawObj.server_url,
+      rawObj.host,
+      rawObj.domain,
+      subObj.dns,
+      subObj.server_url,
+      subObj.host,
+      subObj.domain,
+    ) ||
+    apiRes.serverUrl ||
+    trialServer.url ||
+    fallbackHost;
+
+  const url =
+    pick(
+      rawObj.url,
+      rawObj.m3u_url,
+      rawObj.playlist_url,
+      rawObj.dns,
+      subObj.url,
+      subObj.m3u_url,
+      subObj.playlist_url,
+      subObj.dns,
+    ) ||
+    dns ||
+    trialServer.url ||
+    fallbackHost;
+
   const servidor =
     pick(
       rawObj.servidor,
@@ -209,7 +244,7 @@ function extractTrialDetailsFromApiResult(
       subObj.domain,
     ) || fallbackHost;
 
-  return { usuario, senha, plano, vencimento, servidor };
+  return { usuario, senha, plano, vencimento, validade: vencimento, servidor, url, dns };
 }
 
 export { whatsappNumbersMatch };
@@ -274,6 +309,9 @@ export function isChatInAiSupportMode(tenantId: string, remoteJid: string): bool
   );
   if (!botSession?.aiSupportMode) return false;
   if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > Date.now()) {
+    return false;
+  }
+  if (botSession.humanHandoffUntil && new Date(botSession.humanHandoffUntil).getTime() > Date.now()) {
     return false;
   }
   return true;
@@ -484,6 +522,13 @@ export async function processWhatsappChatbotMessage(
     return { ignored: true, reason: 'Tenant não encontrado.' };
   }
 
+  if (params.fromMe) {
+    return {
+      ignored: true,
+      reason: 'FROM_ME_BLOCKED: Mensagens enviadas pelo próprio aparelho (fromMe=true) são bloqueadas.',
+    };
+  }
+
   if (
     !remoteJid ||
     remoteJid.includes('@g.us') ||
@@ -547,8 +592,6 @@ export async function processWhatsappChatbotMessage(
   }
 
   const sanitizedText = cleanText.replace(/[\u200B-\u200F\uFEFF]/g, '').trim();
-  const rawCommand = sanitizedText.split(/\s+/)[0] || '';
-  const command = rawCommand.replace(/[^\da-zA-Z]/g, '') || rawCommand;
   const resolveDirectNumericOption = (
     text: string,
     aiActive: boolean,
@@ -558,7 +601,7 @@ export async function processWhatsappChatbotMessage(
     const explicitMatch = cleaned.match(
       /^(?:(?:op[çc][aã]o|opc|n[uú]mero|num)\s*)?([012359])(?:[\s\p{P}\p{S}\p{M}]*)$/iu,
     );
-    const candidate = explicitMatch?.[1] || (['0', '1', '2', '3', '5', '9'].includes(command) ? command : '');
+    const candidate = explicitMatch?.[1] || '';
     if (!candidate) return null;
     if (candidate === '5') {
       return aiActive ? '5' : null;
@@ -570,11 +613,19 @@ export async function processWhatsappChatbotMessage(
   };
   const isOption5Trigger =
     isAiOption5Enabled &&
-    (command === '5' ||
-      /^5(\s*✨.*)?$/i.test(sanitizedText) ||
+    (/^5(\s*✨.*)?$/i.test(sanitizedText) ||
       /^(ia|ajuda\s+painel|integrar\s+painel|suporte\s*ia|assistente\s*ia|ajuda\s+gateway|integrar\s+gateway)(\s*✨.*)?$/i.test(
         sanitizedText,
       ));
+
+  if (botSession.humanHandoffUntil && new Date(botSession.humanHandoffUntil).getTime() > nowMs) {
+    persistStore();
+    return {
+      ignored: true,
+      reason: 'HUMAN_HANDOFF_ACTIVE: Atendimento humano manual em andamento (pausa de 2h).',
+      whatsappNormalized,
+    };
+  }
 
   if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > nowMs) {
     if (isOption5Trigger) {
@@ -625,15 +676,13 @@ export async function processWhatsappChatbotMessage(
   const normalizedIncomingLower = cleanText.trim().toLowerCase();
   const isCustomExactMatch = configuredExactKeywords.includes(normalizedIncomingLower);
   const directNumericOption = resolveDirectNumericOption(cleanText, isAiOption5Enabled);
-  const isKnownMenuCommand =
-    Boolean(directNumericOption) || ['1', '2', '3', '0', '9', '5'].includes(command);
+  const isKnownMenuCommand = Boolean(resolveDirectNumericOption(cleanText, true));
   const isExactMatchTrigger =
     isCustomExactMatch || isKnownMenuCommand || isOption5Trigger;
 
-  if (!params.isFromMeSelfChat && !params.fromMe && !isInActiveAiMode) {
+  if (!params.isFromMeSelfChat && !isInActiveAiMode) {
     if (triggerRule === 'AFTER_COLLECTION_ONLY') {
-      const allowedByAi = isAiOption5Enabled && (isOption5Trigger || isAdminOwner);
-      if (!hasActiveCollection && !allowedByAi) {
+      if (!hasActiveCollection) {
         return {
           ignored: true,
           reason: 'COLLECTION_NOT_SENT_YET: Aguardando disparo da mensagem automática de cobrança.',
@@ -662,11 +711,11 @@ export async function processWhatsappChatbotMessage(
       triggerRule !== 'AFTER_COLLECTION_ONLY' &&
       (isCustomExactMatch ||
         (Boolean(directNumericOption) && directNumericOption !== '9') ||
-        ['1', '2', '3', '0', '5'].includes(command) ||
         isOption5Trigger ||
         triggerRule === 'ALWAYS_ACTIVE');
     const canReopenByAi =
       isAiOption5Enabled &&
+      triggerRule !== 'AFTER_COLLECTION_ONLY' &&
       (Boolean(botSession.aiSupportMode) || isOption5Trigger || isAdminOwner);
     const canReopenByOptOut =
       Boolean(customer && !customer.optOutBilling) && isExplicitBillingOptOutMessage(cleanText);
@@ -728,8 +777,7 @@ export async function processWhatsappChatbotMessage(
 
   const isFarewellOrPostponement =
     directNumericOption === '9' ||
-    command === '9' ||
-    /^(9|obrigad|valeu|tchau|pode encerrar|depois eu pago|ja paguei|já paguei|tudo certo|só vou ter|so vou ter|agradec)/i.test(
+    /^(obrigad|valeu|tchau|pode encerrar|depois eu pago|ja paguei|já paguei|tudo certo|só vou ter|so vou ter|agradec)/i.test(
       sanitizedText,
     );
 
@@ -850,7 +898,7 @@ export async function processWhatsappChatbotMessage(
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
-  } else if (directNumericOption === '0' || command === '0') {
+  } else if (directNumericOption === '0') {
     actionTaken = 'HANDOFF_OPERATOR';
     botSession.aiSupportMode = false;
     botSession.aiHistory = [];
@@ -921,7 +969,7 @@ export async function processWhatsappChatbotMessage(
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
-  } else if (directNumericOption === '1' || command === '1') {
+  } else if (directNumericOption === '1') {
     botSession.mainMenuShown = true;
     if (!customer) {
       actionTaken = 'RENEW_PIX_NO_CUSTOMER';
@@ -1027,7 +1075,7 @@ export async function processWhatsappChatbotMessage(
         }
       }
     }
-  } else if (directNumericOption === '2' || command === '2') {
+  } else if (directNumericOption === '2') {
     botSession.mainMenuShown = true;
     if (!customer) {
       actionTaken = 'ACCESS_DATA_NO_CUSTOMER';
@@ -1045,7 +1093,7 @@ export async function processWhatsappChatbotMessage(
       mediaType = resTpl.mediaType;
       mediaUrl = resTpl.mediaUrl;
     }
-  } else if (directNumericOption === '3' || command === '3') {
+  } else if (directNumericOption === '3') {
     botSession.mainMenuShown = true;
     actionTaken = 'FREE_TRIAL';
     const blockDays = Math.max(1, Number(wpp.botTrialBlockDays) || 30);
@@ -1080,105 +1128,133 @@ export async function processWhatsappChatbotMessage(
       mediaType = resTpl.mediaType;
       mediaUrl = resTpl.mediaUrl;
     } else {
-      const trialServer =
-        server ||
-        db.servers.find((s) => s.tenantId === tenantId && s.status === 'ONLINE') ||
-        db.servers.find((s) => s.tenantId === tenantId);
+      const candidateServers = resolveTrialCandidateServers(tenantId, server);
 
-      if (!trialServer) {
+      if (candidateServers.length === 0) {
         console.error('[Chatbot Opção 3] Nenhum servidor configurado para gerar teste grátis.', {
           tenantId,
           whatsappNormalized,
         });
         replyText =
-          'No momento nenhum servidor está configurado para liberar o teste grátis. Digite 0 para falar com um atendente.';
+          'No momento nenhum servidor está configurado para liberar o teste grátis. Digite *0* para falar com um atendente.';
       } else {
         const trialStartedAt = Date.now();
         const actionName = wpp.botTrialActionName?.trim() || 'create_test';
         const packageId = wpp.botTrialPackageId?.trim() || undefined;
-        try {
-          const adapter = getPanelAdapter(trialServer);
-          const apiRes = await adapter.createQuickTest(trialServer, {
-            actionName,
-            packageId,
-          });
 
-          if (!apiRes.ok) {
-            console.error('[Chatbot Opção 3] Erro na manager-api ao gerar teste grátis:', {
-              tenantId,
-              serverId: trialServer.id,
-              serverName: trialServer.name,
+        let succeededServer: ServerRecord | null = null;
+        let succeededRes: Awaited<ReturnType<typeof executeServerQuickTest>> | null = null;
+        let lastFailedServer: ServerRecord = candidateServers[0];
+        let lastFailedMessage = 'Falha ao gerar teste grátis.';
+        let lastFailedStatus: number | null = null;
+
+        for (const candidate of candidateServers) {
+          try {
+            const apiRes = await executeServerQuickTest(candidate, {
               actionName,
               packageId,
-              httpStatus: apiRes.httpStatus,
-              message: apiRes.message,
-              raw: apiRes.raw,
+              allowAiBrowserFallback: true,
             });
-            addIntegrationLog({
-              tenantId,
-              action: 'WHATSAPP_BOT_FREE_TRIAL_ERROR',
-              engine: trialServer.integrationMode,
-              status: 'ERROR',
-              summary: `Falha ao gerar teste grátis para ${whatsappNormalized} em "${trialServer.name}": ${apiRes.message}`,
-              durationMs: Date.now() - trialStartedAt,
-              sandbox: trialServer.sandbox,
-              errorScreenshot: null,
-              metadata: {
-                whatsappNormalized,
-                remoteJid,
-                serverId: trialServer.id,
-                actionName,
-                httpStatus: apiRes.httpStatus ?? null,
-              },
-            });
-            replyText =
-              'Não foi possível gerar seu teste grátis no momento. Por favor, digite 0 para falar com um atendente que iremos liberar para você.';
-          } else {
-            const extracted = extractTrialDetailsFromApiResult(apiRes, trialServer, plan?.name);
-            botSession.lastTestCreatedAt = nowIso;
-            addIntegrationLog({
-              tenantId,
-              action: 'WHATSAPP_BOT_FREE_TRIAL',
-              engine: trialServer.integrationMode,
-              status: trialServer.sandbox ? 'SANDBOX' : 'SUCCESS',
-              summary: `Teste grátis "${extracted.usuario}" gerado via chatbot (${apiRes.actionUsed || actionName}) em "${trialServer.name}" para ${whatsappNormalized}.`,
-              durationMs: Date.now() - trialStartedAt,
-              sandbox: trialServer.sandbox,
-              errorScreenshot: null,
-              metadata: {
-                whatsappNormalized,
-                remoteJid,
-                serverId: trialServer.id,
-                username: extracted.usuario,
-                actionUsed: apiRes.actionUsed || actionName,
-              },
-            });
-
-            const resTpl = formatBotTemplate(
-              wpp.botOption3Trial,
-              DEFAULT_ACCESS_DELIVERY_TEMPLATE,
-              {
-                nome: customer?.name || String(pushName || 'Cliente'),
-                usuario: extracted.usuario,
-                senha: extracted.senha,
-                plano: extracted.plano,
-                vencimento: extracted.vencimento,
-                servidor: extracted.servidor,
-              },
-            );
-            replyText = resTpl.text;
-            mediaType = resTpl.mediaType;
-            mediaUrl = resTpl.mediaUrl;
+            if (apiRes.ok) {
+              succeededServer = candidate;
+              succeededRes = apiRes;
+              break;
+            }
+            lastFailedServer = candidate;
+            lastFailedMessage = apiRes.message || lastFailedMessage;
+            lastFailedStatus = apiRes.httpStatus ?? null;
+          } catch (err) {
+            lastFailedServer = candidate;
+            lastFailedMessage = err instanceof Error ? err.message : String(err);
           }
-        } catch (err) {
-          console.error('[Chatbot Opção 3] Exceção ao chamar manager-api para teste grátis:', {
+        }
+
+        if (!succeededServer || !succeededRes) {
+          console.error('[Chatbot Opção 3] Falha ao gerar teste grátis:', {
             tenantId,
-            serverId: trialServer.id,
+            serverId: lastFailedServer.id,
+            serverName: lastFailedServer.name,
             actionName,
-            error: err instanceof Error ? err.message : String(err),
+            packageId,
+            httpStatus: lastFailedStatus,
+            message: lastFailedMessage,
+          });
+          addIntegrationLog({
+            tenantId,
+            action: 'WHATSAPP_BOT_FREE_TRIAL_ERROR',
+            engine:
+              lastFailedServer.connectionMode === 'ADVANCED_AI'
+                ? 'ADVANCED_AI'
+                : lastFailedServer.integrationMode,
+            status: 'ERROR',
+            summary: `Falha ao gerar teste grátis para ${whatsappNormalized} em "${lastFailedServer.name}": ${lastFailedMessage}`,
+            durationMs: Date.now() - trialStartedAt,
+            sandbox: lastFailedServer.sandbox,
+            errorScreenshot: null,
+            metadata: {
+              whatsappNormalized,
+              remoteJid,
+              serverId: lastFailedServer.id,
+              actionName,
+              httpStatus: lastFailedStatus,
+            },
           });
           replyText =
-            'Ocorreu uma instabilidade ao gerar seu teste grátis. Por favor, digite 0 para falar com um atendente.';
+            'Não foi possível gerar seu teste grátis no momento. Digite *0* para falar com um atendente que iremos liberar para você.';
+        } else {
+          const extracted = extractTrialDetailsFromApiResult(
+            succeededRes,
+            succeededServer,
+            plan?.name,
+          );
+          botSession.lastTestCreatedAt = nowIso;
+          addIntegrationLog({
+            tenantId,
+            action: 'WHATSAPP_BOT_FREE_TRIAL',
+            engine:
+              succeededServer.connectionMode === 'ADVANCED_AI'
+                ? 'ADVANCED_AI'
+                : succeededServer.integrationMode,
+            status: succeededServer.sandbox ? 'SANDBOX' : 'SUCCESS',
+            summary: `Teste grátis "${extracted.usuario}" gerado via chatbot (${succeededRes.actionUsed || actionName}) em "${succeededServer.name}" para ${whatsappNormalized}.`,
+            durationMs: Date.now() - trialStartedAt,
+            sandbox: succeededServer.sandbox,
+            errorScreenshot: null,
+            metadata: {
+              whatsappNormalized,
+              remoteJid,
+              serverId: succeededServer.id,
+              username: extracted.usuario,
+              actionUsed: succeededRes.actionUsed || actionName,
+            },
+          });
+
+          scheduleTrialFollowup({
+            tenantId,
+            whatsappNormalized,
+            customerName: customer?.name || String(pushName || 'Cliente'),
+            serverId: succeededServer.id,
+            trialUsername: extracted.usuario,
+          });
+
+          const resTpl = formatBotTemplate(
+            wpp.botOption3Trial,
+            DEFAULT_ACCESS_DELIVERY_TEMPLATE,
+            {
+              nome: customer?.name || String(pushName || 'Cliente'),
+              usuario: extracted.usuario,
+              senha: extracted.senha,
+              plano: extracted.plano,
+              vencimento: extracted.vencimento,
+              validade: extracted.validade,
+              servidor: extracted.servidor,
+              url: extracted.url,
+              dns: extracted.dns,
+            },
+          );
+          replyText = resTpl.text;
+          mediaType = resTpl.mediaType;
+          mediaUrl = resTpl.mediaUrl;
         }
       }
     }

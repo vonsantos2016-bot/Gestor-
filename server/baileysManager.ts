@@ -19,7 +19,8 @@ import {
   resolveEffectiveAiConfig,
   whatsappNumbersMatch,
 } from './chatbot.ts';
-import { addIntegrationLog, ensureTenantWhatsappConfig, getDb, persistStore } from './store.ts';
+import { normalizeBrWhatsapp } from './nameExtractor.ts';
+import { addIntegrationLog, ensureTenantWhatsappConfig, getDb, newId, persistStore } from './store.ts';
 
 export type BaileysConnectionStatus =
   | 'DISCONNECTED'
@@ -658,17 +659,80 @@ export async function handleBaileysMessagesUpsert(params: {
   for (const msg of upsert.messages || []) {
     if (!msg?.key) continue;
     const msgId = String(msg.key.id || '');
-    if (msg.key.fromMe) {
-      if (msgId && (sentBotMessageIds.has(msgId) || msgId.startsWith('BOT_'))) {
-        continue;
-      }
-    } else if (msgId && sentBotMessageIds.has(msgId)) {
-      continue;
-    }
-
     const replyJid = msg.key.remoteJid || '';
     const phoneSourceJid =
       (msg.key as { remoteJidAlt?: string }).remoteJidAlt || replyJid;
+
+    if (msg.key.fromMe) {
+      // Echo de mensagem enviada pelo próprio bot: ignora silenciosamente sem criar pausa
+      if (msgId && (sentBotMessageIds.has(msgId) || msgId.startsWith('BOT_'))) {
+        continue;
+      }
+
+      if (
+        !replyJid ||
+        replyJid.includes('@g.us') ||
+        replyJid === 'status@broadcast' ||
+        replyJid.includes('@newsletter')
+      ) {
+        continue;
+      }
+
+      // Priority Zero anti-loop: mensagem manual do dono (fromMe=true) NUNCA é respondida pelo bot
+      // e ativa pausa automática de 2h (humanHandoffUntil) para o contato atendido.
+      const ownLidBase = String(sock.user?.lid || '').split('@')[0].split(':')[0];
+      const sockUserDigits = extractJidPhoneDigits(sock.user?.id);
+      const connectedOwnerPhone = rt.phoneNumber || sockUserDigits || null;
+      const replyJidBase = replyJid.split('@')[0].split(':')[0];
+      const targetPhoneDigits = extractJidPhoneDigits(phoneSourceJid);
+      const isSelfChat = Boolean(
+        (ownLidBase && replyJid.endsWith('@lid') && replyJidBase === ownLidBase) ||
+          (connectedOwnerPhone &&
+            targetPhoneDigits &&
+            whatsappNumbersMatch(targetPhoneDigits, connectedOwnerPhone)),
+      );
+      const isUnmappedLid =
+        replyJid.endsWith('@lid') && !(msg.key as { remoteJidAlt?: string }).remoteJidAlt;
+
+      if (!isSelfChat && !isUnmappedLid && targetPhoneDigits.length >= 10) {
+        const whatsappNormalized = normalizeBrWhatsapp(targetPhoneDigits);
+        if (whatsappNormalized) {
+          const db = getDb();
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const handoffUntilIso = new Date(nowMs + 2 * 60 * 60 * 1000).toISOString();
+          let session = db.whatsappBotSessions.find(
+            (s) =>
+              s.tenantId === tenantId &&
+              whatsappNumbersMatch(s.whatsappNormalized, whatsappNormalized),
+          );
+          if (!session) {
+            session = {
+              id: newId('bot'),
+              tenantId,
+              whatsappNormalized,
+              pausedUntil: null,
+              humanHandoffUntil: handoffUntilIso,
+              lastTestCreatedAt: null,
+              sessionClosedAt: null,
+              lastInteractionAt: nowIso,
+              aiSupportMode: false,
+              aiHistory: [],
+            };
+            db.whatsappBotSessions.push(session);
+          } else {
+            session.humanHandoffUntil = handoffUntilIso;
+            session.lastInteractionAt = nowIso;
+          }
+          persistStore();
+        }
+      }
+      continue;
+    }
+
+    if (msgId && sentBotMessageIds.has(msgId)) {
+      continue;
+    }
 
     if (
       !replyJid ||
@@ -679,31 +743,14 @@ export async function handleBaileysMessagesUpsert(params: {
       continue;
     }
 
-    const ownLidBase = String(sock.user?.lid || '').split('@')[0].split(':')[0];
     const sockUserDigits = extractJidPhoneDigits(sock.user?.id);
     const connectedOwnerPhone = rt.phoneNumber || sockUserDigits || null;
-    const replyJidBase = replyJid.split('@')[0].split(':')[0];
-    const phoneSourceDigits = extractJidPhoneDigits(phoneSourceJid);
     const participantJid =
       msg.key.participant ||
       (msg.key as { participantAlt?: string }).participantAlt ||
       null;
-    const participantDigits = extractJidPhoneDigits(participantJid);
-    const isFromMeSelfChat = Boolean(
-      msg.key.fromMe &&
-        ((connectedOwnerPhone &&
-          phoneSourceDigits &&
-          whatsappNumbersMatch(phoneSourceDigits, connectedOwnerPhone)) ||
-          (connectedOwnerPhone &&
-            participantDigits &&
-            whatsappNumbersMatch(participantDigits, connectedOwnerPhone)) ||
-          (ownLidBase && replyJid.endsWith('@lid') && replyJidBase === ownLidBase)),
-    );
-
-    const effectiveRemoteJid =
-      isFromMeSelfChat && !phoneSourceJid.includes('@s.whatsapp.net') && connectedOwnerPhone
-        ? `${connectedOwnerPhone}@s.whatsapp.net`
-        : phoneSourceJid;
+    const isFromMeSelfChat = false;
+    const effectiveRemoteJid = phoneSourceJid;
 
     const m = msg.message;
     const incomingText =

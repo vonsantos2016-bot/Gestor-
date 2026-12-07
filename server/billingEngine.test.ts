@@ -3780,6 +3780,8 @@ test('Baileys listener processa Opt-Out (SAIR), Feedbacks de cobrança e respeit
     incomingText: 'estava travando muito',
     fromMe: true,
   });
+  assert.equal(fromMeRes.ignored, true);
+  assert.ok(fromMeRes.reason?.startsWith('FROM_ME_BLOCKED'));
   assert.notEqual(fromMeRes.action, 'BILLING_FEEDBACK');
   assert.equal((db.billingFeedbacks || []).filter((f) => f.tenantId === tenantId).length, 0);
 

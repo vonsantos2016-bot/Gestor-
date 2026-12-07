@@ -5711,6 +5711,7 @@ export function createApiRouter(): express.Router {
           mediaType: 'text',
         },
         botAiSystemContext: config.botAiSystemContext || DEFAULT_AI_SYSTEM_CONTEXT,
+        botAntiBanAiMutation: Boolean(config.botAntiBanAiMutation),
         defaultAiSystemContext: DEFAULT_AI_SYSTEM_CONTEXT,
         updatedAt: config.updatedAt,
         baileys: getBaileysSessionStatus(tenantId),
@@ -6698,7 +6699,7 @@ export function createApiRouter(): express.Router {
         ? encryptSecret(incomingPagbankSecret)
         : (db.platformSupport?.pagbankClientSecretEnc || '');
 
-      db.platformSupport = {
+      const savedSupport = {
         supportWhatsapp: phoneCheck.waDigits,
         gatewayTutorialUrl: gatewayCheck.url,
         panelTutorialUrl: panelCheck.url,
@@ -6711,25 +6712,26 @@ export function createApiRouter(): express.Router {
         pagbankClientSecretEnc,
         updatedAt,
       };
+      db.platformSupport = savedSupport;
       persistStore();
 
       const fallback = detectSuperAdminFallbackWhatsapp(db);
       res.json({
-        supportWhatsapp: db.platformSupport.supportWhatsapp,
-        gatewayTutorialUrl: db.platformSupport.gatewayTutorialUrl,
-        panelTutorialUrl: db.platformSupport.panelTutorialUrl,
-        geminiApiKeyMasked: db.platformSupport.geminiApiKey ? '••••••••' : '',
-        hasGeminiApiKey: Boolean(db.platformSupport.geminiApiKey),
-        remoteBrowserWsMasked: db.platformSupport.remoteBrowserWsEnc ? '••••••••' : '',
-        hasRemoteBrowserWs: Boolean(db.platformSupport.remoteBrowserWsEnc),
-        globalProxyMasked: db.platformSupport.globalProxyEnc ? '••••••••' : '',
-        hasGlobalProxy: Boolean(db.platformSupport.globalProxyEnc),
-        mpClientId: db.platformSupport.mpClientId || '',
-        mpClientSecretMasked: db.platformSupport.mpClientSecretEnc ? '••••••••' : '',
-        hasMpClientSecret: Boolean(db.platformSupport.mpClientSecretEnc),
-        pagbankClientId: db.platformSupport.pagbankClientId || '',
-        pagbankClientSecretMasked: db.platformSupport.pagbankClientSecretEnc ? '••••••••' : '',
-        hasPagbankSecret: Boolean(db.platformSupport.pagbankClientSecretEnc),
+        supportWhatsapp: savedSupport.supportWhatsapp,
+        gatewayTutorialUrl: savedSupport.gatewayTutorialUrl,
+        panelTutorialUrl: savedSupport.panelTutorialUrl,
+        geminiApiKeyMasked: savedSupport.geminiApiKey ? '••••••••' : '',
+        hasGeminiApiKey: Boolean(savedSupport.geminiApiKey),
+        remoteBrowserWsMasked: savedSupport.remoteBrowserWsEnc ? '••••••••' : '',
+        hasRemoteBrowserWs: Boolean(savedSupport.remoteBrowserWsEnc),
+        globalProxyMasked: savedSupport.globalProxyEnc ? '••••••••' : '',
+        hasGlobalProxy: Boolean(savedSupport.globalProxyEnc),
+        mpClientId: savedSupport.mpClientId || '',
+        mpClientSecretMasked: savedSupport.mpClientSecretEnc ? '••••••••' : '',
+        hasMpClientSecret: Boolean(savedSupport.mpClientSecretEnc),
+        pagbankClientId: savedSupport.pagbankClientId || '',
+        pagbankClientSecretMasked: savedSupport.pagbankClientSecretEnc ? '••••••••' : '',
+        hasPagbankSecret: Boolean(savedSupport.pagbankClientSecretEnc),
         detectedWhatsappFormatted: fallback.formatted,
         updatedAt,
       });

@@ -11,15 +11,15 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import { normalizeBrWhatsapp, whatsappNumbersMatch } from './nameExtractor.ts';
 import {
   extractJidPhoneDigits,
   isChatInAiSupportMode,
   logChatbotInteraction,
   processWhatsappChatbotMessage,
   resolveEffectiveAiConfig,
+  whatsappNumbersMatch,
 } from './chatbot.ts';
-import { addIntegrationLog, ensureTenantWhatsappConfig, getDb, newId, persistStore } from './store.ts';
+import { addIntegrationLog, ensureTenantWhatsappConfig, getDb, persistStore } from './store.ts';
 
 export type BaileysConnectionStatus =
   | 'DISCONNECTED'
@@ -79,70 +79,6 @@ function trackSentMessage(sent: unknown): void {
     const oldest = sentBotMessageIds.values().next().value;
     if (oldest) sentBotMessageIds.delete(oldest);
   }
-}
-
-const MANUAL_HUMAN_HANDOFF_MS = 2 * 60 * 60 * 1000;
-
-function findSessionForJid(tenantId: string, phoneSourceJid: string, replyJid: string) {
-  const db = getDb();
-  const rawDigits = extractJidPhoneDigits(phoneSourceJid) || extractJidPhoneDigits(replyJid);
-  const whatsappNormalized = normalizeBrWhatsapp(rawDigits) || replyJid;
-  if (!whatsappNormalized) return { session: undefined, whatsappNormalized: '' };
-
-  const session = db.whatsappBotSessions.find(
-    (s) =>
-      s.tenantId === tenantId &&
-      (whatsappNumbersMatch(s.whatsappNormalized, whatsappNormalized) ||
-        s.whatsappNormalized === replyJid),
-  );
-  return { session, whatsappNormalized };
-}
-
-function activateHumanHandoffPause(
-  tenantId: string,
-  phoneSourceJid: string,
-  replyJid: string,
-): void {
-  const db = getDb();
-  const { session, whatsappNormalized } = findSessionForJid(tenantId, phoneSourceJid, replyJid);
-  if (!whatsappNormalized) return;
-
-  const nowMs = Date.now();
-  const nowIso = new Date(nowMs).toISOString();
-  const handoffIso = new Date(nowMs + MANUAL_HUMAN_HANDOFF_MS).toISOString();
-
-  if (!session) {
-    db.whatsappBotSessions.push({
-      id: newId('bot'),
-      tenantId,
-      whatsappNormalized,
-      pausedUntil: handoffIso,
-      humanHandoffUntil: handoffIso,
-      lastTestCreatedAt: null,
-      sessionClosedAt: null,
-      lastInteractionAt: nowIso,
-      mainMenuShown: false,
-      aiSupportMode: false,
-      aiHistory: [],
-    });
-  } else {
-    session.pausedUntil = handoffIso;
-    session.humanHandoffUntil = handoffIso;
-    session.aiSupportMode = false;
-    session.lastInteractionAt = nowIso;
-  }
-  persistStore();
-}
-
-function isManualHumanHandoffActive(
-  tenantId: string,
-  phoneSourceJid: string,
-  replyJid: string,
-): boolean {
-  const { session } = findSessionForJid(tenantId, phoneSourceJid, replyJid);
-  if (!session?.humanHandoffUntil) return false;
-  const handoffMs = new Date(session.humanHandoffUntil).getTime();
-  return Number.isFinite(handoffMs) && handoffMs > Date.now();
 }
 
 function sanitizeTenantId(tenantId: string): string {
@@ -405,23 +341,10 @@ export interface HumanizedResponseParams {
   mediaType?: 'text' | 'image' | 'audio';
   mediaUrl?: string;
   antiBanLevel?: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY';
-  minTotalDelayMs?: number;
-  maxTotalDelayMs?: number;
 }
 
 export async function enviarRespostaHumanizada(params: HumanizedResponseParams): Promise<void> {
-  const startedAt = Date.now();
-  const {
-    sock,
-    remoteJid,
-    msgKey,
-    text,
-    mediaType = 'text',
-    mediaUrl,
-    antiBanLevel = 'REINFORCED',
-    minTotalDelayMs,
-    maxTotalDelayMs,
-  } = params;
+  const { sock, remoteJid, msgKey, text, mediaType = 'text', mediaUrl, antiBanLevel = 'REINFORCED' } = params;
 
   if (msgKey) {
     try {
@@ -507,15 +430,6 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
 
   await sock.sendPresenceUpdate('composing', remoteJid);
   await new Promise((r) => setTimeout(r, typingMs));
-  if (minTotalDelayMs && minTotalDelayMs > 0) {
-    const maxBound = Math.max(minTotalDelayMs, maxTotalDelayMs ?? minTotalDelayMs);
-    const targetTotalMs =
-      minTotalDelayMs + Math.floor(Math.random() * Math.max(1, maxBound - minTotalDelayMs));
-    const remainingMs = targetTotalMs - (Date.now() - startedAt);
-    if (remainingMs > 0) {
-      await new Promise((r) => setTimeout(r, remainingMs));
-    }
-  }
   await sock.sendPresenceUpdate('paused', remoteJid);
 
   const botMsgId = generateBotMessageId();
@@ -744,6 +658,14 @@ export async function handleBaileysMessagesUpsert(params: {
   for (const msg of upsert.messages || []) {
     if (!msg?.key) continue;
     const msgId = String(msg.key.id || '');
+    if (msg.key.fromMe) {
+      if (msgId && (sentBotMessageIds.has(msgId) || msgId.startsWith('BOT_'))) {
+        continue;
+      }
+    } else if (msgId && sentBotMessageIds.has(msgId)) {
+      continue;
+    }
+
     const replyJid = msg.key.remoteJid || '';
     const phoneSourceJid =
       (msg.key as { remoteJidAlt?: string }).remoteJidAlt || replyJid;
@@ -757,30 +679,31 @@ export async function handleBaileysMessagesUpsert(params: {
       continue;
     }
 
-    // Prioridade Zero: bloqueio absoluto de mensagens próprias (fromMe: true) e grupos/broadcast
-    if (msg.key.fromMe === true) {
-      if (msgId && (sentBotMessageIds.has(msgId) || msgId.startsWith('BOT_'))) {
-        continue;
-      }
-      activateHumanHandoffPause(tenantId, phoneSourceJid, replyJid);
-      continue;
-    }
-
-    if (msgId && (sentBotMessageIds.has(msgId) || msgId.startsWith('BOT_'))) {
-      continue;
-    }
-
-    if (isManualHumanHandoffActive(tenantId, phoneSourceJid, replyJid)) {
-      continue;
-    }
-
+    const ownLidBase = String(sock.user?.lid || '').split('@')[0].split(':')[0];
     const sockUserDigits = extractJidPhoneDigits(sock.user?.id);
     const connectedOwnerPhone = rt.phoneNumber || sockUserDigits || null;
+    const replyJidBase = replyJid.split('@')[0].split(':')[0];
+    const phoneSourceDigits = extractJidPhoneDigits(phoneSourceJid);
     const participantJid =
       msg.key.participant ||
       (msg.key as { participantAlt?: string }).participantAlt ||
       null;
-    const effectiveRemoteJid = phoneSourceJid;
+    const participantDigits = extractJidPhoneDigits(participantJid);
+    const isFromMeSelfChat = Boolean(
+      msg.key.fromMe &&
+        ((connectedOwnerPhone &&
+          phoneSourceDigits &&
+          whatsappNumbersMatch(phoneSourceDigits, connectedOwnerPhone)) ||
+          (connectedOwnerPhone &&
+            participantDigits &&
+            whatsappNumbersMatch(participantDigits, connectedOwnerPhone)) ||
+          (ownLidBase && replyJid.endsWith('@lid') && replyJidBase === ownLidBase)),
+    );
+
+    const effectiveRemoteJid =
+      isFromMeSelfChat && !phoneSourceJid.includes('@s.whatsapp.net') && connectedOwnerPhone
+        ? `${connectedOwnerPhone}@s.whatsapp.net`
+        : phoneSourceJid;
 
     const m = msg.message;
     const incomingText =
@@ -799,46 +722,49 @@ export async function handleBaileysMessagesUpsert(params: {
     const hasImage = Boolean(m?.imageMessage);
 
     const trimmedIncoming = incomingText.trim().toLowerCase();
-    if (!chatInAiMode && trimmedIncoming) {
+    if (!chatInAiMode && !msg.key.fromMe && trimmedIncoming) {
       const db = getDb();
       const cleanPhone = extractJidPhoneDigits(effectiveRemoteJid) || effectiveRemoteJid.replace(/\D/g, '');
 
-      if (trimmedIncoming === 'sair' || trimmedIncoming === 'parar') {
-        const isCampaignTarget = Boolean(
-          db.campaignRecipients?.some(
-            (r) => r.tenantId === tenantId && whatsappNumbersMatch(r.telefone, cleanPhone),
+      const hasPendingBillingCustomer = db.customers.some(
+        (c) =>
+          c.tenantId === tenantId &&
+          !c.deletedAt &&
+          whatsappNumbersMatch(c.whatsapp, cleanPhone) &&
+          db.invoices.some(
+            (inv) => inv.customerId === c.id && inv.whatsappSent && inv.status === 'PENDING',
           ),
-        );
-        if (isCampaignTarget) {
-          if (!db.contactOptOuts) db.contactOptOuts = [];
-          if (!db.contactOptOuts.some((o) => o.tenantId === tenantId && whatsappNumbersMatch(o.telefone, cleanPhone))) {
-            db.contactOptOuts.push({
-              tenantId,
-              telefone: cleanPhone,
-              createdAt: new Date().toISOString(),
-            });
-          }
-          if (db.campaignRecipients) {
-            for (const r of db.campaignRecipients) {
-              if (r.tenantId === tenantId && whatsappNumbersMatch(r.telefone, cleanPhone)) {
-                r.status = 'opt_out';
-              }
+      );
+
+      if ((trimmedIncoming === 'sair' || trimmedIncoming === 'parar') && !hasPendingBillingCustomer) {
+        if (!db.contactOptOuts) db.contactOptOuts = [];
+        if (!db.contactOptOuts.some((o) => o.tenantId === tenantId && whatsappNumbersMatch(o.telefone, cleanPhone))) {
+          db.contactOptOuts.push({
+            tenantId,
+            telefone: cleanPhone,
+            createdAt: new Date().toISOString(),
+          });
+        }
+        if (db.campaignRecipients) {
+          for (const r of db.campaignRecipients) {
+            if (r.tenantId === tenantId && whatsappNumbersMatch(r.telefone, cleanPhone)) {
+              r.status = 'opt_out';
             }
           }
-          persistStore();
-          const botMsgId = generateBotMessageId();
-          const sent = await sock
-            .sendMessage(
-              replyJid,
-              {
-                text: 'Tudo certo! Você foi removido da nossa lista de promoções e não receberá mais campanhas.',
-              },
-              { messageId: botMsgId },
-            )
-            .catch(() => undefined);
-          trackSentMessage(sent);
-          continue;
         }
+        persistStore();
+        const botMsgId = generateBotMessageId();
+        const sent = await sock
+          .sendMessage(
+            replyJid,
+            {
+              text: 'Tudo certo! Você foi removido da nossa lista de promoções e não receberá mais campanhas.',
+            },
+            { messageId: botMsgId },
+          )
+          .catch(() => undefined);
+        trackSentMessage(sent);
+        continue;
       }
 
       if (
@@ -924,8 +850,8 @@ export async function handleBaileysMessagesUpsert(params: {
           connectedPhoneNumber: connectedOwnerPhone,
           sockUserId: sock.user?.id || null,
           participant: participantJid,
-          fromMe: false,
-          isFromMeSelfChat: false,
+          fromMe: Boolean(msg.key.fromMe),
+          isFromMeSelfChat,
           imageBuffer,
           imageMimeType,
         });
@@ -941,9 +867,6 @@ export async function handleBaileysMessagesUpsert(params: {
           mediaType: result.mediaType || 'text',
           mediaUrl: result.mediaUrl || undefined,
           antiBanLevel: wpp.antiBanLevel || 'REINFORCED',
-          ...(result.action === 'FREE_TRIAL'
-            ? { minTotalDelayMs: 8000, maxTotalDelayMs: 18000 }
-            : {}),
         });
 
         logChatbotInteraction({

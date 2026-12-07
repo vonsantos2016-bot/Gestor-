@@ -77,6 +77,7 @@ import {
   sendBaileysText,
 } from './baileysManager.ts';
 import { testGeminiConnection } from './aiSupport.ts';
+import { generateBillingFeedbackInsights } from './aiBillingController.ts';
 import {
   buildOption2AccessDataMessage,
   logChatbotInteraction,
@@ -412,6 +413,8 @@ function sanitizeCustomer(customer: Customer) {
     expiresAt: customer.expiresAt,
     notes: customer.notes,
     lastSyncedAt: customer.lastSyncedAt ?? null,
+    optOutBilling: Boolean(customer.optOutBilling),
+    optOutBillingAt: customer.optOutBillingAt ?? null,
     deletedAt: customer.deletedAt ?? null,
     createdAt: customer.createdAt,
     updatedAt: customer.updatedAt,
@@ -4202,6 +4205,100 @@ export function createApiRouter(): express.Router {
     });
   });
 
+  // POST /api/customers/:id/opt-out
+  router.post('/customers/:id/opt-out', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const customer = db.customers.find(
+      (c) => c.id === req.params.id && c.tenantId === tenantId && isCustomerNotDeleted(c),
+    );
+    if (!customer) {
+      res.status(404).json({ error: 'Cliente não encontrado.' });
+      return;
+    }
+
+    const optOutBilling = Boolean(req.body?.optOutBilling);
+    const nowIso = new Date().toISOString();
+    customer.optOutBilling = optOutBilling;
+    customer.optOutBillingAt = optOutBilling ? nowIso : null;
+    customer.updatedAt = nowIso;
+
+    if (!optOutBilling && customer.whatsapp && Array.isArray(db.contactOptOuts)) {
+      db.contactOptOuts = db.contactOptOuts.filter(
+        (o) => !(o.tenantId === tenantId && whatsappNumbersMatch(o.telefone, customer.whatsapp)),
+      );
+    }
+
+    persistStore();
+    addIntegrationLog({
+      tenantId,
+      action: optOutBilling ? 'CUSTOMER_BILLING_OPT_OUT' : 'CUSTOMER_BILLING_OPT_IN',
+      engine: 'WHATSAPP_BAILEYS',
+      status: 'SUCCESS',
+      summary: optOutBilling
+        ? `Cliente ${customer.name} marcado como Opt-Out (não receberá cobranças no WhatsApp).`
+        : `Notificações da régua reativadas para ${customer.name}.`,
+      durationMs: 15,
+      sandbox: false,
+      errorScreenshot: null,
+      metadata: {
+        customerId: customer.id,
+        optOutBilling,
+      },
+    });
+
+    res.json({ item: sanitizeCustomer(customer) });
+  });
+
+  // GET /api/billing/feedbacks
+  router.get('/billing/feedbacks', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const feedbacks = (db.billingFeedbacks || [])
+      .filter((f) => f.tenantId === tenantId)
+      .slice()
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+    const optOutCustomers = db.customers
+      .filter((c) => c.tenantId === tenantId && isCustomerNotDeleted(c) && Boolean(c.optOutBilling))
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        whatsapp: c.whatsapp,
+        optOutBillingAt: c.optOutBillingAt ?? null,
+      }));
+
+    const byCategory = {
+      SINAL_TRAVANDO: 0,
+      FINANCEIRO: 0,
+      PRECO: 0,
+      ATENDIMENTO: 0,
+      OUTRO: 0,
+    };
+    for (const fb of feedbacks) {
+      if (fb.category in byCategory) {
+        byCategory[fb.category] += 1;
+      }
+    }
+
+    res.json({
+      feedbacks,
+      optOutCustomers,
+      stats: {
+        totalFeedbacks: feedbacks.length,
+        totalOptOuts: optOutCustomers.length,
+        byCategory,
+      },
+    });
+  });
+
+  // POST /api/billing/feedbacks/insights
+  router.post('/billing/feedbacks/insights', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const result = await generateBillingFeedbackInsights(tenantId);
+    res.json(result);
+  });
+
   // =========================================================================
   // MERCADO PAGO & PAGBANK OAUTH CONNECTED ACCOUNTS (AUTHENTICATED INITIATION)
   // =========================================================================
@@ -5360,6 +5457,7 @@ export function createApiRouter(): express.Router {
         botOption9Close: config.botOption9Close || null,
         botFallback: config.botFallback || null,
         botAiEnabled: Boolean(config.botAiEnabled),
+        aiBillingMutationEnabled: Boolean(config.aiBillingMutationEnabled),
         botAiPrimarySessionTenantId: config.botAiPrimarySessionTenantId || 'CURRENT',
         botAiPrimaryPhoneNumber: config.botAiPrimaryPhoneNumber || '',
         botAiAdminNumbers: config.botAiAdminNumbers || '',
@@ -5501,6 +5599,9 @@ export function createApiRouter(): express.Router {
     if (req.body?.botAiEnabled !== undefined) {
       config.botAiEnabled = Boolean(req.body.botAiEnabled);
     }
+    if (req.body?.aiBillingMutationEnabled !== undefined) {
+      config.aiBillingMutationEnabled = Boolean(req.body.aiBillingMutationEnabled);
+    }
     if (req.body?.botAiPrimarySessionTenantId !== undefined) {
       config.botAiPrimarySessionTenantId =
         String(req.body.botAiPrimarySessionTenantId || '').trim() || 'CURRENT';
@@ -5596,6 +5697,7 @@ export function createApiRouter(): express.Router {
         botOption9Close: config.botOption9Close || null,
         botFallback: config.botFallback || null,
         botAiEnabled: Boolean(config.botAiEnabled),
+        aiBillingMutationEnabled: Boolean(config.aiBillingMutationEnabled),
         botAiPrimarySessionTenantId: config.botAiPrimarySessionTenantId || 'CURRENT',
         botAiPrimaryPhoneNumber: config.botAiPrimaryPhoneNumber || '',
         botAiAdminNumbers: config.botAiAdminNumbers || '',

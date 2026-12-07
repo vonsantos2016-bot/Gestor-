@@ -2,6 +2,7 @@ import type {
   AdminSupportSettings,
   BaileysSessionStatus,
   BaileysSessionSummary,
+  BillingFeedbackSummaryResponse,
   CampaignRecord,
   CampaignRecipientRecord,
   CampaignType,
@@ -580,6 +581,7 @@ export const api = {
     botOption9Close?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botFallback?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
     botAiEnabled?: boolean;
+    aiBillingMutationEnabled?: boolean;
     botAiPrimarySessionTenantId?: string;
     botAiPrimaryPhoneNumber?: string;
     botAiAdminNumbers?: string;
@@ -652,6 +654,18 @@ export const api = {
   runCollectionSequence: () =>
     request<CollectionSequenceResult>('/api/cron/regua-cobranca', {
       method: 'POST',
+    }),
+  getBillingFeedbacks: () =>
+    request<BillingFeedbackSummaryResponse>('/api/billing/feedbacks'),
+  generateBillingFeedbackInsights: () =>
+    request<{ summary: string; suggestions: string[]; generatedByAi: boolean }>(
+      '/api/billing/feedbacks/insights',
+      { method: 'POST' },
+    ),
+  setCustomerBillingOptOut: (customerId: string, optOutBilling: boolean) =>
+    request<{ item: CustomerItem }>(`/api/customers/${encodeURIComponent(customerId)}/opt-out`, {
+      method: 'POST',
+      body: JSON.stringify({ optOutBilling }),
     }),
 
   // Public PIX Checkout

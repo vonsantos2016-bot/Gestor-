@@ -207,6 +207,8 @@ export interface CustomerItem {
   expiresAt: string;
   notes: string;
   lastSyncedAt: string | null;
+  optOutBilling?: boolean;
+  optOutBillingAt?: string | null;
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -342,6 +344,7 @@ export interface CollectionSequenceResult {
   dPlus3Sent: number;
   skippedDuplicate: number;
   skippedNoGateway: number;
+  skippedOptOut?: number;
   errors: number;
   invoices: InvoiceItem[];
 }
@@ -417,6 +420,7 @@ export interface WhatsappConfig {
   botOption9Close?: BotMessageTemplate;
   botFallback?: BotMessageTemplate;
   botAiEnabled?: boolean;
+  aiBillingMutationEnabled?: boolean;
   botAiPrimarySessionTenantId?: string;
   botAiPrimaryPhoneNumber?: string;
   botAiAdminNumbers?: string;
@@ -431,6 +435,41 @@ export interface WhatsappConfig {
   botAntiBanAiMutation?: boolean;
   updatedAt: string;
   baileys?: BaileysSessionStatus;
+}
+
+export type BillingFeedbackCategory =
+  | 'SINAL_TRAVANDO'
+  | 'FINANCEIRO'
+  | 'PRECO'
+  | 'ATENDIMENTO'
+  | 'OUTRO';
+
+export interface BillingFeedbackItem {
+  id: string;
+  tenantId: string;
+  customerId?: string | null;
+  customerName: string;
+  whatsappNormalized: string;
+  stage?: InvoiceStage | null;
+  category: BillingFeedbackCategory;
+  message: string;
+  aiReply?: string;
+  createdAt: string;
+}
+
+export interface BillingFeedbackSummaryResponse {
+  feedbacks: BillingFeedbackItem[];
+  optOutCustomers: Array<{
+    id: string;
+    name: string;
+    whatsapp: string;
+    optOutBillingAt: string | null;
+  }>;
+  stats: {
+    totalFeedbacks: number;
+    totalOptOuts: number;
+    byCategory: Record<BillingFeedbackCategory, number>;
+  };
 }
 
 export interface OperatorNotification {

@@ -8,6 +8,13 @@ import {
   testGeminiConnection,
 } from './aiSupport.ts';
 import {
+  BILLING_OPT_OUT_CONFIRMATION,
+  BILLING_OPT_OUT_FOOTER,
+  generateBillingFeedbackInsights,
+  generateMutatedBillingMessage,
+  isExplicitBillingOptOutMessage,
+} from './aiBillingController.ts';
+import {
   determineCollectionStage,
   reconcilePaidPixAndRenew,
   runBillingCollectionSequence,
@@ -3454,73 +3461,414 @@ test('resolveGeminiApiKey supports AQ. and AIza keys in strict priority (Tenant 
   assert.equal(missingKeyRes.status, 400);
 });
 
-test('resolveGeminiApiKey supports AQ. and AIza keys in strict priority (Tenant -> Super Admin -> env)', async (t) => {
-  const db = getDb();
-  const prevEnvKey = process.env.GEMINI_API_KEY;
-  const prevPlatformKey = db.platformSupport?.geminiApiKey;
-
-  const tenantId = newId('tnt');
-  const now = new Date().toISOString();
-  db.tenants.push({
-    id: tenantId,
-    name: 'Tenant Gemini Test',
-    slug: `tenant-gemini-${Date.now()}`,
-    planType: 'PRO',
-    maxServers: 5,
-    maxClients: 200,
-    subscriptionStatus: 'ACTIVE',
-    expiresAt: now,
-    createdAt: now,
-  });
-
-  t.after(() => {
-    if (prevEnvKey === undefined) {
-      delete process.env.GEMINI_API_KEY;
-    } else {
-      process.env.GEMINI_API_KEY = prevEnvKey;
-    }
-    if (db.platformSupport) {
-      db.platformSupport.geminiApiKey = prevPlatformKey || '';
-    }
-    db.whatsappConfigs = db.whatsappConfigs.filter((w) => w.tenantId !== tenantId);
-    db.tenants = db.tenants.filter((ten) => ten.id !== tenantId);
-  });
-
-  const wpp = ensureTenantWhatsappConfig(tenantId);
-  wpp.geminiApiKeyEnc = undefined;
-  if (db.platformSupport) db.platformSupport.geminiApiKey = '';
-
-  // 1. Falls back to process.env.GEMINI_API_KEY (including AQ. format)
-  process.env.GEMINI_API_KEY = 'AQ.env-test-key-123';
-  assert.equal(resolveGeminiApiKey(tenantId), 'AQ.env-test-key-123');
-
-  // 2. Super Admin key overrides process.env
-  if (db.platformSupport) {
-    db.platformSupport.geminiApiKey = encryptSecret('AQ.super-admin-key-456');
-  }
-  assert.equal(resolveGeminiApiKey(tenantId), 'AQ.super-admin-key-456');
-
-  // 3. Tenant key overrides Super Admin and process.env (both AQ. and AIza formats)
-  wpp.geminiApiKeyEnc = encryptSecret('AQ.tenant-key-789');
-  assert.equal(resolveGeminiApiKey(tenantId), 'AQ.tenant-key-789');
-
-  wpp.geminiApiKeyEnc = encryptSecret('AIzaSyLegacyTenantKey000');
-  assert.equal(resolveGeminiApiKey(tenantId), 'AIzaSyLegacyTenantKey000');
-
-  // 4. testGeminiConnection returns status 400 when no key is available anywhere
-  wpp.geminiApiKeyEnc = undefined;
-  if (db.platformSupport) db.platformSupport.geminiApiKey = '';
-  delete process.env.GEMINI_API_KEY;
-  const missingKeyRes = await testGeminiConnection(undefined, tenantId);
-  assert.equal(missingKeyRes.success, false);
-  assert.equal(missingKeyRes.model, 'gemini-3.1-flash-lite');
-  assert.equal(missingKeyRes.status, 400);
-});
-
 test('Modelos do Gemini: PRIMARY_GEMINI_MODEL é gemini-3.1-flash-lite e FALLBACK_GEMINI_MODEL é gemini-3-flash-preview', () => {
   assert.equal(PRIMARY_GEMINI_MODEL, 'gemini-3.1-flash-lite');
   assert.equal(FALLBACK_GEMINI_MODEL, 'gemini-3-flash-preview');
 });
+
+test('runBillingCollectionSequence respeita optOutBilling no WhatsApp mantendo bloqueio técnico por inadimplência', async (t) => {
+  const db = getDb();
+  const tenantId = newId('tnt');
+  const serverId = newId('srv');
+  const planId = newId('pln');
+  const gatewayId = newId('gtw');
+  const ref = new Date('2026-11-29T15:00:00Z');
+  const now = ref.toISOString();
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Tenant OptOut Test',
+    slug: `tenant-optout-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    autoBlockAfterDays: 3,
+    expiresAt: now,
+    createdAt: now,
+  });
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Srv OptOut',
+    type: 'XTREAM_UI',
+    url: 'https://panel.example.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 100,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: { usernameEnc: '', passwordEnc: '', apiKeyEnc: '', proxyEnc: '' },
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Plano Mensal',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: '1',
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.gateways.push({
+    id: gatewayId,
+    tenantId,
+    provider: 'MERCADO_PAGO',
+    label: 'MP Sandbox',
+    sandbox: true,
+    active: true,
+    apiKeyEnc: '',
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: '',
+    pixKey: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.active = true;
+  wpp.autoCollectionEnabled = true;
+
+  const optOutCustomerId = newId('cus');
+  const activeCustomerId = newId('cus');
+
+  db.customers.push(
+    {
+      id: optOutCustomerId,
+      tenantId,
+      serverId,
+      planId,
+      name: 'Cliente OptOut D+3',
+      whatsapp: '5511988881111',
+      email: 'optout@example.com',
+      username: 'user_optout',
+      passwordEnc: encryptSecret('1234'),
+      status: 'ACTIVE',
+      expiresAt: '2026-11-26T14:00:00Z', // D+3 overdue
+      notes: '',
+      optOutBilling: true,
+      optOutBillingAt: now,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: activeCustomerId,
+      tenantId,
+      serverId,
+      planId,
+      name: 'Cliente Normal D-0',
+      whatsapp: '5511988882222',
+      email: 'normal@example.com',
+      username: 'user_normal',
+      passwordEnc: encryptSecret('1234'),
+      status: 'ACTIVE',
+      expiresAt: '2026-11-29T20:00:00Z', // D-0
+      notes: '',
+      optOutBilling: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+  );
+
+  t.after(() => {
+    db.invoices = db.invoices.filter((i) => i.tenantId !== tenantId);
+    db.pixCharges = db.pixCharges.filter((p) => p.tenantId !== tenantId);
+    db.customers = db.customers.filter((c) => c.tenantId !== tenantId);
+    db.gateways = db.gateways.filter((g) => g.tenantId !== tenantId);
+    db.plans = db.plans.filter((p) => p.tenantId !== tenantId);
+    db.servers = db.servers.filter((s) => s.tenantId !== tenantId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((w) => w.tenantId !== tenantId);
+    db.tenants = db.tenants.filter((ten) => ten.id !== tenantId);
+  });
+
+  const summary = await runBillingCollectionSequence({
+    tenantId,
+    referenceDate: ref,
+  });
+
+  assert.equal(summary.skippedOptOut, 1);
+  assert.equal(summary.sentCount, 1);
+  assert.equal(summary.invoices.length, 1);
+  assert.equal(summary.invoices[0]?.customerId, activeCustomerId);
+
+  // Cliente OptOut não recebeu cobrança no WhatsApp, mas teve status BLOCKED aplicado pelo vencimento D+3
+  const optOutCustomer = db.customers.find((c) => c.id === optOutCustomerId)!;
+  assert.equal(optOutCustomer.status, 'BLOCKED');
+});
+
+test('Baileys listener processa Opt-Out (SAIR), Feedbacks de cobrança e respeita fromMe', async (t) => {
+  const db = getDb();
+  const prevEnvKey = process.env.GEMINI_API_KEY;
+  const prevPlatformKey = db.platformSupport?.geminiApiKey;
+  delete process.env.GEMINI_API_KEY;
+  if (db.platformSupport) db.platformSupport.geminiApiKey = '';
+
+  const tenantId = newId('tnt');
+  const otherTenantId = newId('tnt');
+  const serverId = newId('srv');
+  const planId = newId('pln');
+  const now = new Date().toISOString();
+
+  db.tenants.push(
+    {
+      id: tenantId,
+      name: 'Tenant Listener Test',
+      slug: `tenant-listener-${Date.now()}`,
+      planType: 'PRO',
+      maxServers: 5,
+      maxClients: 200,
+      subscriptionStatus: 'ACTIVE',
+      expiresAt: now,
+      createdAt: now,
+    },
+    {
+      id: otherTenantId,
+      name: 'Other Tenant',
+      slug: `tenant-other-${Date.now()}`,
+      planType: 'PRO',
+      maxServers: 5,
+      maxClients: 200,
+      subscriptionStatus: 'ACTIVE',
+      expiresAt: now,
+      createdAt: now,
+    },
+  );
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Srv Listener',
+    type: 'XTREAM_UI',
+    url: 'https://panel.example.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 100,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: { usernameEnc: '', passwordEnc: '', apiKeyEnc: '', proxyEnc: '' },
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Plano VIP',
+    durationDays: 30,
+    priceCents: 4000,
+    externalPlanId: '1',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.active = true;
+  wpp.geminiApiKeyEnc = undefined;
+  wpp.botTriggerRule = 'AFTER_COLLECTION_ONLY';
+
+  const custFeedbackId = newId('cus');
+  const custOptOutId = newId('cus');
+
+  db.customers.push(
+    {
+      id: custFeedbackId,
+      tenantId,
+      serverId,
+      planId,
+      name: 'João Feedback',
+      whatsapp: '5511977771111',
+      email: 'joao@example.com',
+      username: 'joao_tv',
+      passwordEnc: encryptSecret('1234'),
+      status: 'ACTIVE',
+      expiresAt: now,
+      notes: '',
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: custOptOutId,
+      tenantId,
+      serverId,
+      planId,
+      name: 'Maria OptOut',
+      whatsapp: '5511977772222',
+      email: 'maria@example.com',
+      username: 'maria_tv',
+      passwordEnc: encryptSecret('1234'),
+      status: 'ACTIVE',
+      expiresAt: now,
+      notes: '',
+      createdAt: now,
+      updatedAt: now,
+    },
+  );
+
+  // Marca cobrança enviada para ambos os clientes para habilitar escuta pós-cobrança
+  db.invoices.push(
+    {
+      id: newId('inv'),
+      tenantId,
+      customerId: custFeedbackId,
+      customerName: 'João Feedback',
+      serverId,
+      planId,
+      pixChargeId: null,
+      txid: 'TX1',
+      amountCents: 4000,
+      status: 'PENDING',
+      stage: 'D_PLUS_1',
+      dueDate: now,
+      brCode: '000201',
+      qrCodeDataUrl: '',
+      paidAt: null,
+      remoteRenewed: false,
+      remoteRenewMessage: null,
+      whatsappSent: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: newId('inv'),
+      tenantId,
+      customerId: custOptOutId,
+      customerName: 'Maria OptOut',
+      serverId,
+      planId,
+      pixChargeId: null,
+      txid: 'TX2',
+      amountCents: 4000,
+      status: 'PENDING',
+      stage: 'D_ZERO',
+      dueDate: now,
+      brCode: '000201',
+      qrCodeDataUrl: '',
+      paidAt: null,
+      remoteRenewed: false,
+      remoteRenewMessage: null,
+      whatsappSent: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+  );
+
+  t.after(() => {
+    if (prevEnvKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevEnvKey;
+    if (db.platformSupport) db.platformSupport.geminiApiKey = prevPlatformKey || '';
+
+    db.billingFeedbacks = (db.billingFeedbacks || []).filter((f) => f.tenantId !== tenantId);
+    db.contactOptOuts = (db.contactOptOuts || []).filter((o) => o.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((s) => s.tenantId !== tenantId);
+    db.invoices = db.invoices.filter((i) => i.tenantId !== tenantId);
+    db.customers = db.customers.filter((c) => c.tenantId !== tenantId);
+    db.plans = db.plans.filter((p) => p.tenantId !== tenantId);
+    db.servers = db.servers.filter((s) => s.tenantId !== tenantId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((w) => w.tenantId !== tenantId);
+    db.tenants = db.tenants.filter((ten) => ten.id !== tenantId && ten.id !== otherTenantId);
+  });
+
+  // 1. Mensagem fromMe: true não deve gravar feedback nem acionar opt-out
+  const fromMeRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5511977771111@s.whatsapp.net',
+    incomingText: 'estava travando muito',
+    fromMe: true,
+  });
+  assert.notEqual(fromMeRes.action, 'BILLING_FEEDBACK');
+  assert.equal((db.billingFeedbacks || []).filter((f) => f.tenantId === tenantId).length, 0);
+
+  // 2. Feedback de cliente ("estava travando") é salvo na categoria SINAL_TRAVANDO e responde com empatia + suporte
+  const feedbackRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5511977771111@s.whatsapp.net',
+    incomingText: 'não renovei porque estava travando muito nos jogos',
+    fromMe: false,
+  });
+  assert.equal(feedbackRes.ignored, false);
+  assert.equal(feedbackRes.action, 'BILLING_FEEDBACK');
+  assert.match(feedbackRes.replyText || '', /travamentos|suporte/i);
+
+  const savedFeedbacks = (db.billingFeedbacks || []).filter((f) => f.tenantId === tenantId);
+  assert.equal(savedFeedbacks.length, 1);
+  assert.equal(savedFeedbacks[0]?.category, 'SINAL_TRAVANDO');
+  assert.equal(savedFeedbacks[0]?.stage, 'D_PLUS_1');
+
+  // 3. Feedback financeiro em novo disparo da régua
+  const joaoInv = db.invoices.find((i) => i.customerId === custFeedbackId)!;
+  joaoInv.updatedAt = new Date(Date.now() + 2000).toISOString();
+  const financeRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5511977771111@s.whatsapp.net',
+    incomingText: 'estou sem dinheiro no momento',
+    fromMe: false,
+  });
+  assert.equal(financeRes.action, 'BILLING_FEEDBACK');
+  const allFeedbacks = (db.billingFeedbacks || []).filter((f) => f.tenantId === tenantId);
+  assert.equal(allFeedbacks[0]?.category, 'FINANCEIRO');
+
+  // 4. Opt-Out ("SAIR") marca optOutBilling = true e retorna confirmação padrão
+  const optOutRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5511977772222@s.whatsapp.net',
+    incomingText: 'SAIR',
+    fromMe: false,
+  });
+  assert.equal(optOutRes.ignored, false);
+  assert.equal(optOutRes.action, 'BILLING_OPT_OUT');
+  assert.equal(optOutRes.replyText, BILLING_OPT_OUT_CONFIRMATION);
+
+  // 4b. Opt-Out ("cancelar avisos") também funciona mesmo logo após cliente ter enviado feedback
+  const joaoOptOutRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: '5511977771111@s.whatsapp.net',
+    incomingText: 'cancelar avisos',
+    fromMe: false,
+  });
+  assert.equal(joaoOptOutRes.ignored, false);
+  assert.equal(joaoOptOutRes.action, 'BILLING_OPT_OUT');
+
+  const maria = db.customers.find((c) => c.id === custOptOutId)!;
+  assert.equal(maria.optOutBilling, true);
+  assert.ok(maria.optOutBillingAt);
+
+  // 5. Insights consolidados respeitam isolamento de tenant e sigilo absoluto
+  const insights = await generateBillingFeedbackInsights(tenantId);
+  assert.ok(insights.summary.length > 0);
+  assert.ok(insights.suggestions.length > 0);
+  assert.doesNotMatch(insights.summary, /server\/|routes\.ts|store\.json|GEMINI_API_KEY/i);
+
+  const otherInsights = await generateBillingFeedbackInsights(otherTenantId);
+  assert.match(otherInsights.summary, /Ainda não há feedbacks/i);
+
+  // 6. Helper de mutação faz fallback limpo com rodapé de Opt-Out quando sem chave Gemini
+  const fallbackMutation = await generateMutatedBillingMessage({
+    tenantId,
+    baseTemplate: 'Olá {{nome}}, valor {{valor}}.',
+    formattedFallbackText: 'Olá João, valor R$ 40,00.',
+    stage: 'D_MINUS_1',
+    customerName: 'João',
+    planName: 'Plano VIP',
+    amountBrl: 'R$ 40,00',
+    dueDatePt: '01/12/2026',
+    brCode: '000201PIX',
+  });
+  assert.equal(fallbackMutation.mutatedByAi, false);
+  assert.ok(fallbackMutation.text.includes(BILLING_OPT_OUT_FOOTER));
+
+  // 7. isExplicitBillingOptOutMessage distingue pedidos explícitos de mensagens neutras
+  assert.equal(isExplicitBillingOptOutMessage('SAIR'), true);
+  assert.equal(isExplicitBillingOptOutMessage('cancelar avisos'), true);
+  assert.equal(isExplicitBillingOptOutMessage('não quero mais receber'), true);
+  assert.equal(isExplicitBillingOptOutMessage('oxe'), false);
+  assert.equal(isExplicitBillingOptOutMessage('oi'), false);
+});
+
 
 
 

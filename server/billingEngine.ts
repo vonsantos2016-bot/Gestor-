@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { PIX_PROVIDER_META } from './pix.ts';
 import { decryptSecret } from './crypto.ts';
 import { getExternalPanelAdapter } from './adapters/PanelAdapter.ts';
-import { mutateBillingMessageWithAi } from './aiSupport.ts';
+import { generateMutatedBillingMessage } from './aiBillingController.ts';
 import {
   addIntegrationLog,
   ensureTenantWhatsappConfig,
@@ -601,6 +601,7 @@ export interface CollectionSequenceSummary {
   dPlus3Sent: number;
   skippedDuplicate: number;
   skippedNoGateway: number;
+  skippedOptOut: number;
   errors: number;
   invoices: Invoice[];
 }
@@ -661,6 +662,7 @@ export async function runBillingCollectionSequence(options?: {
   let dPlus3Sent = 0;
   let skippedDuplicate = 0;
   let skippedNoGateway = 0;
+  let skippedOptOut = 0;
   let errors = 0;
   const createdInvoices: Invoice[] = [];
 
@@ -744,6 +746,12 @@ export async function runBillingCollectionSequence(options?: {
           customer.updatedAt = new Date().toISOString();
         }
 
+        // Filtro de Opt-Out: pula disparo no WhatsApp se cliente optou por não receber avisos
+        if (customer.optOutBilling === true) {
+          skippedOptOut += 1;
+          continue;
+        }
+
         const generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
           gateway,
           amountCents,
@@ -791,7 +799,7 @@ export async function runBillingCollectionSequence(options?: {
         db.pixCharges.unshift(charge);
 
         const paymentUrl = buildPublicPayUrl(chargeToken, options?.baseHostUrl);
-        let msgText = formatBillingMessage({
+        const baseFormattedMsg = formatBillingMessage({
           template: wpp.billingMessageTemplate,
           customerName: customer.name,
           username: customer.username,
@@ -807,21 +815,24 @@ export async function runBillingCollectionSequence(options?: {
           stage,
         });
 
-        if (wpp.botAntiBanAiMutation) {
-          const mutated = await mutateBillingMessageWithAi({
+        let msgText = baseFormattedMsg;
+        if (wpp.aiBillingMutationEnabled) {
+          const dueDatePt = new Date(customer.expiresAt).toLocaleDateString('pt-BR', {
+            timeZone: 'America/Sao_Paulo',
+          });
+          const mutated = await generateMutatedBillingMessage({
             tenantId: tenant.id,
-            originalText: msgText,
+            baseTemplate: wpp.billingMessageTemplate,
+            formattedFallbackText: baseFormattedMsg,
+            stage,
             customerName: customer.name,
-            formattedAmount: formatBrl(amountCents),
-            dueDate: new Date(customer.expiresAt).toLocaleDateString('pt-BR', {
-              timeZone: 'America/Sao_Paulo',
-            }),
+            planName: plan?.name || 'Mensal',
+            amountBrl: formatBrl(amountCents),
+            dueDatePt,
             paymentUrl,
             brCode: generated.brCode,
           });
-          if (mutated.mutated) {
-            msgText = mutated.text;
-          }
+          msgText = mutated.text;
         }
 
         resetBotSessionForNewCharge(tenant.id, customer.whatsapp);
@@ -906,6 +917,7 @@ export async function runBillingCollectionSequence(options?: {
     dPlus3Sent,
     skippedDuplicate,
     skippedNoGateway,
+    skippedOptOut,
     errors,
     invoices: createdInvoices,
   };

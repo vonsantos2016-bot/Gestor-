@@ -6,18 +6,6 @@ export type SubscriptionStatus = 'ACTIVE' | 'TRIAL' | 'PAST_DUE' | 'SUSPENDED';
 
 export type IntegrationMode = 'REST_API' | 'WEB_SESSION' | 'CUSTOM_WEBHOOK';
 
-export type ServerConnectionMode = 'STANDARD' | 'ADVANCED_AI';
-
-export type ServerConnectionStage =
-  | 'STAGE_1_HTTP'
-  | 'STAGE_1_5_FETCH_AI'
-  | 'STAGE_2_BROWSER_AI'
-  | 'STAGE_3_CACHED'
-  | 'MANUAL_SESSION'
-  | 'RAM_GUARD'
-  | 'SANDBOX'
-  | 'FAILED';
-
 export type ServerType = 'XTREAM_UI' | 'XUI_ONE' | 'UNIPLAY' | 'SIGMA' | 'CUSTOM';
 
 export type CustomerStatus = 'ACTIVE' | 'EXPIRING' | 'EXPIRED' | 'BLOCKED';
@@ -48,7 +36,6 @@ export interface Tenant {
   aiSupportMaxNumbers?: number;
   aiSupportNumbers?: string[];
   geminiApiKeyEnc?: string;
-  remoteBrowserWsEnc?: string;
   expiresAt: string;
   createdAt: string;
 }
@@ -68,8 +55,6 @@ export interface ServerCredentialsEncrypted {
   passwordEnc: string;
   apiKeyEnc: string;
   proxyEnc: string;
-  remoteBrowserWsEnc?: string;
-  manualSessionCookieEnc?: string;
 }
 
 export interface ServerCustomActions {
@@ -113,19 +98,13 @@ export interface ServerRecord {
   clientsPath?: string;
   configPath?: string;
   integrationMode: IntegrationMode;
-  connectionMode?: ServerConnectionMode;
   sandbox: boolean;
   creditsTotal: number;
   creditsRemaining: number;
-  status: 'ONLINE' | 'OFFLINE' | 'UNVERIFIED' | 'CONNECTING' | 'CONNECTED' | 'ERROR';
+  status: 'ONLINE' | 'OFFLINE' | 'UNVERIFIED';
   lastSyncAt: string | null;
   credentials: ServerCredentialsEncrypted;
   sessionCookie?: string;
-  advancedSessionEnc?: string;
-  learnedRecipeEnc?: string;
-  lastConnectionStage?: ServerConnectionStage;
-  lastStageSummary?: string;
-  lastLatencyMs?: number;
   customActions?: ServerCustomActions;
   fieldMapping?: ServerJsonFieldMapping;
   rpaConfig?: ServerRpaConfig;
@@ -166,6 +145,8 @@ export interface Customer {
   notes: string;
   rawMetadata?: Record<string, unknown> | null;
   lastSyncedAt?: string | null;
+  optOutBilling?: boolean;
+  optOutBillingAt?: string | null;
   deletedAt?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -318,6 +299,7 @@ export interface WhatsappConfig {
   botOption9Close?: BotMessageTemplate;
   botFallback?: BotMessageTemplate;
   botAiEnabled?: boolean;
+  aiBillingMutationEnabled?: boolean;
   geminiApiKeyEnc?: string;
   botAiPrimarySessionTenantId?: string;
   botAiPrimaryPhoneNumber?: string;
@@ -326,26 +308,27 @@ export interface WhatsappConfig {
   botOption5DeniedMessage?: BotMessageTemplate;
   botAiWelcomeMessage?: BotMessageTemplate;
   botAiSystemContext?: string;
-  botAntiBanAiMutation?: boolean;
   updatedAt: string;
 }
 
-export type TrialFollowupStatus = 'PENDING' | 'SENT' | 'SKIPPED' | 'FAILED';
+export type BillingFeedbackCategory =
+  | 'SINAL_TRAVANDO'
+  | 'FINANCEIRO'
+  | 'PRECO'
+  | 'ATENDIMENTO'
+  | 'OUTRO';
 
-export interface TrialFollowupRecord {
+export interface BillingFeedbackRecord {
   id: string;
   tenantId: string;
+  customerId?: string | null;
+  customerName: string;
   whatsappNormalized: string;
-  customerName?: string | null;
-  serverId?: string | null;
-  trialUsername: string;
-  scheduledFor: string;
-  status: TrialFollowupStatus;
-  attempts: number;
-  sentAt?: string | null;
-  lastError?: string | null;
+  stage?: InvoiceStage | null;
+  category: BillingFeedbackCategory;
+  message: string;
+  aiReply?: string;
   createdAt: string;
-  updatedAt: string;
 }
 
 export interface AiChatHistoryEntry {
@@ -366,7 +349,6 @@ export interface WhatsappBotSession {
   tenantId: string;
   whatsappNormalized: string;
   pausedUntil: string | null;
-  humanHandoffUntil?: string | null;
   lastTestCreatedAt: string | null;
   sessionClosedAt?: string | null;
   lastInteractionAt: string;
@@ -497,8 +479,6 @@ export interface PlatformSupportConfig {
   gatewayTutorialUrl: string;
   panelTutorialUrl: string;
   geminiApiKey?: string;
-  remoteBrowserWsEnc?: string;
-  globalProxyEnc?: string;
   mpClientId?: string;
   mpClientSecretEnc?: string;
   pagbankClientId?: string;
@@ -530,7 +510,7 @@ export interface DatabaseState {
   campaigns?: CampaignRecord[];
   campaignRecipients?: CampaignRecipientRecord[];
   contactOptOuts?: ContactOptOutRecord[];
-  trialFollowups?: TrialFollowupRecord[];
+  billingFeedbacks?: BillingFeedbackRecord[];
 }
 
 export type CampaignType = 'indique_ganhe' | 'responde_ganhe' | 'aviso';

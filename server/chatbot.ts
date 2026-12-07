@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
-import type { PanelCallResult } from './adapters/PanelAdapter.ts';
+import { getPanelAdapter, type PanelCallResult } from './adapters/PanelAdapter.ts';
+import {
+  BILLING_OPT_OUT_CONFIRMATION,
+  classifyBillingCustomerReply,
+  isExplicitBillingOptOutMessage,
+} from './aiBillingController.ts';
 import { generatePainelSyncAiReply } from './aiSupport.ts';
 import { upsertInvoiceForCharge } from './billingEngine.ts';
 import { decryptSecret } from './crypto.ts';
 import { normalizeBrWhatsapp, whatsappNumbersMatch } from './nameExtractor.ts';
-import { executeServerQuickTest, resolveTrialCandidateServers } from './quickTestService.ts';
-import { scheduleTrialFollowup } from './trialFollowupWorker.ts';
 import {
   DEFAULT_ACCESS_DELIVERY_TEMPLATE,
   DEFAULT_BOT_AI_WELCOME_TEMPLATE,
@@ -25,7 +28,7 @@ import {
 } from './store.ts';
 import { getPaymentGatewayStrategy } from './strategies/PaymentGatewayStrategy.ts';
 import type {
-  BotTriggerRule,
+  BillingFeedbackRecord,
   Customer,
   OperatorNotification,
   PixCharge,
@@ -33,7 +36,7 @@ import type {
   Tenant,
   WhatsappConfig,
 } from './types.ts';
-import { buildPublicPayUrl, formatBrl } from './whatsapp.ts';
+import { buildPublicPayUrl, buildSupportWhatsappVars, formatBrl } from './whatsapp.ts';
 
 function formatBotTemplate(
   template: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string } | undefined,
@@ -88,7 +91,6 @@ function extractTrialDetailsFromApiResult(
   plano: string;
   vencimento: string;
   servidor: string;
-  urlDns: string;
 } {
   const rawObj =
     apiRes.raw && typeof apiRes.raw === 'object' && !Array.isArray(apiRes.raw)
@@ -160,30 +162,17 @@ function extractTrialDetailsFromApiResult(
   if (!vencimento) {
     const rawExp = pick(
       rawObj.vencimento,
-      rawObj.validade,
       rawObj.exp_date,
       rawObj.expires_at,
       rawObj.expiresAt,
       rawObj.data_expiracao,
-      rawObj.expire_date,
       subObj.vencimento,
-      subObj.validade,
       subObj.exp_date,
       subObj.expires_at,
       subObj.expiresAt,
     );
     if (rawExp) {
-      const parsedRawDate = new Date(rawExp);
-      vencimento = !Number.isNaN(parsedRawDate.getTime())
-        ? parsedRawDate.toLocaleString('pt-BR', {
-            timeZone: 'America/Sao_Paulo',
-            day: '2-digit',
-            month: '2-digit',
-            year: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-          })
-        : rawExp;
+      vencimento = rawExp;
     } else {
       vencimento = new Date(Date.now() + 4 * 60 * 60 * 1000).toLocaleString('pt-BR', {
         timeZone: 'America/Sao_Paulo',
@@ -196,53 +185,31 @@ function extractTrialDetailsFromApiResult(
     }
   }
 
-  let fallbackOrigin = String(trialServer.url || '').trim();
   let fallbackHost = trialServer.name || 'Principal';
   try {
-    const u = new URL(fallbackOrigin);
+    const u = new URL(String(trialServer.url || '').trim());
     if (u.hostname) fallbackHost = u.hostname;
-    if (u.origin) fallbackOrigin = u.origin;
   } catch {
-    // keep fallbackHost
+    // keep trialServer.name
   }
 
-  const rawServerOrDns = pick(
-    rawObj.servidor,
-    rawObj.server,
-    rawObj.server_name,
-    rawObj.dns,
-    rawObj.host,
-    rawObj.domain,
-    rawObj.url,
-    rawObj.server_url,
-    rawObj.serverUrl,
-    subObj.servidor,
-    subObj.server,
-    subObj.server_name,
-    subObj.dns,
-    subObj.host,
-    subObj.domain,
-    subObj.url,
-    subObj.server_url,
-  );
+  const servidor =
+    pick(
+      rawObj.servidor,
+      rawObj.server,
+      rawObj.server_name,
+      rawObj.dns,
+      rawObj.host,
+      rawObj.domain,
+      subObj.servidor,
+      subObj.server,
+      subObj.server_name,
+      subObj.dns,
+      subObj.host,
+      subObj.domain,
+    ) || fallbackHost;
 
-  let servidor = fallbackHost;
-  let urlDns = fallbackOrigin || fallbackHost;
-  if (rawServerOrDns) {
-    urlDns = rawServerOrDns;
-    try {
-      const parsedDns = new URL(
-        rawServerOrDns.startsWith('http://') || rawServerOrDns.startsWith('https://')
-          ? rawServerOrDns
-          : `https://${rawServerOrDns}`,
-      );
-      servidor = parsedDns.hostname || rawServerOrDns;
-    } catch {
-      servidor = rawServerOrDns.replace(/^https?:\/\//i, '').split('/')[0] || fallbackHost;
-    }
-  }
-
-  return { usuario, senha, plano, vencimento, servidor, urlDns };
+  return { usuario, senha, plano, vencimento, servidor };
 }
 
 export { whatsappNumbersMatch };
@@ -309,12 +276,6 @@ export function isChatInAiSupportMode(tenantId: string, remoteJid: string): bool
   if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > Date.now()) {
     return false;
   }
-  if (
-    botSession.humanHandoffUntil &&
-    new Date(botSession.humanHandoffUntil).getTime() > Date.now()
-  ) {
-    return false;
-  }
   return true;
 }
 
@@ -328,7 +289,7 @@ function isSenderAdminOwner(params: {
   fromMe?: boolean;
   isFromMeSelfChat?: boolean;
 }): boolean {
-  if (params.fromMe || params.isFromMeSelfChat) return false;
+  if (params.fromMe || params.isFromMeSelfChat) return true;
 
   const db = getDb();
   const senderCandidates = [
@@ -523,13 +484,6 @@ export async function processWhatsappChatbotMessage(
     return { ignored: true, reason: 'Tenant não encontrado.' };
   }
 
-  if (params.fromMe) {
-    return {
-      ignored: true,
-      reason: 'FROM_ME_BLOCKED: Mensagens enviadas pelo próprio aparelho nunca são processadas.',
-    };
-  }
-
   if (
     !remoteJid ||
     remoteJid.includes('@g.us') ||
@@ -593,49 +547,36 @@ export async function processWhatsappChatbotMessage(
   }
 
   const sanitizedText = cleanText.replace(/[\u200B-\u200F\uFEFF]/g, '').trim();
-  const explicitNumericMatch = sanitizedText.match(
-    /^(?:(?:op[çc][aã]o|opc|n[uú]mero|num)\s*)?([012359])(?:[\s\p{P}\p{S}\p{M}]*)$/iu,
-  );
-  const explicitDigit = explicitNumericMatch?.[1] || '';
+  const rawCommand = sanitizedText.split(/\s+/)[0] || '';
+  const command = rawCommand.replace(/[^\da-zA-Z]/g, '') || rawCommand;
   const resolveDirectNumericOption = (
+    text: string,
     aiActive: boolean,
   ): '0' | '1' | '2' | '3' | '5' | '9' | null => {
-    if (!explicitDigit) return null;
-    if (explicitDigit === '5') {
+    const cleaned = text.replace(/[\u200B-\u200F\uFEFF]/g, '').trim();
+    if (!cleaned) return null;
+    const explicitMatch = cleaned.match(
+      /^(?:(?:op[çc][aã]o|opc|n[uú]mero|num)\s*)?([012359])(?:[\s\p{P}\p{S}\p{M}]*)$/iu,
+    );
+    const candidate = explicitMatch?.[1] || (['0', '1', '2', '3', '5', '9'].includes(command) ? command : '');
+    if (!candidate) return null;
+    if (candidate === '5') {
       return aiActive ? '5' : null;
     }
-    if (
-      explicitDigit === '0' ||
-      explicitDigit === '1' ||
-      explicitDigit === '2' ||
-      explicitDigit === '3' ||
-      explicitDigit === '9'
-    ) {
-      return explicitDigit;
+    if (candidate === '0' || candidate === '1' || candidate === '2' || candidate === '3' || candidate === '9') {
+      return candidate;
     }
     return null;
   };
   const isOption5Trigger =
     isAiOption5Enabled &&
-    (explicitDigit === '5' ||
+    (command === '5' ||
       /^5(\s*✨.*)?$/i.test(sanitizedText) ||
       /^(ia|ajuda\s+painel|integrar\s+painel|suporte\s*ia|assistente\s*ia|ajuda\s+gateway|integrar\s+gateway)(\s*✨.*)?$/i.test(
         sanitizedText,
       ));
 
-  const handoffUntilMs = botSession.humanHandoffUntil
-    ? new Date(botSession.humanHandoffUntil).getTime()
-    : 0;
-  const pausedUntilMs = botSession.pausedUntil ? new Date(botSession.pausedUntil).getTime() : 0;
-  const hasActiveHumanHandoff = Number.isFinite(handoffUntilMs) && handoffUntilMs > nowMs;
-  const hasActiveBotPause = Number.isFinite(pausedUntilMs) && pausedUntilMs > nowMs;
-
-  if (hasActiveHumanHandoff) {
-    persistStore();
-    return { ignored: true, reason: 'BOT_PAUSED', whatsappNormalized };
-  }
-
-  if (hasActiveBotPause) {
+  if (botSession.pausedUntil && new Date(botSession.pausedUntil).getTime() > nowMs) {
     if (isOption5Trigger) {
       botSession.pausedUntil = null;
     } else {
@@ -653,11 +594,7 @@ export async function processWhatsappChatbotMessage(
 
   const sentPendingInvoices = customer
     ? db.invoices.filter(
-        (inv) =>
-          inv.tenantId === tenantId &&
-          inv.customerId === customer.id &&
-          inv.whatsappSent &&
-          inv.status === 'PENDING',
+        (inv) => inv.customerId === customer.id && inv.whatsappSent && inv.status === 'PENDING',
       )
     : [];
 
@@ -669,19 +606,12 @@ export async function processWhatsappChatbotMessage(
         participant: params.participant,
         connectedPhoneNumber: params.connectedPhoneNumber,
         sockUserId: params.sockUserId,
-        fromMe: false,
-        isFromMeSelfChat: false,
+        fromMe: params.fromMe,
+        isFromMeSelfChat: params.isFromMeSelfChat,
       })
     : false;
 
-  const rawTriggerRule = String(wpp.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH');
-  const triggerRule: BotTriggerRule =
-    rawTriggerRule === 'AFTER_COLLECTION_ONLY' || rawTriggerRule === 'AFTER_BILLING_ONLY'
-      ? 'AFTER_COLLECTION_ONLY'
-      : rawTriggerRule === 'ALWAYS_ACTIVE'
-        ? 'ALWAYS_ACTIVE'
-        : 'AFTER_COLLECTION_OR_EXACT_MATCH';
-
+  const triggerRule = wpp.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH';
   const hasActiveCollection = Boolean(customer && sentPendingInvoices.length > 0);
   const isInActiveAiMode = Boolean(isAiOption5Enabled && botSession.aiSupportMode);
   const configuredExactKeywords = (
@@ -694,17 +624,19 @@ export async function processWhatsappChatbotMessage(
     .filter(Boolean);
   const normalizedIncomingLower = cleanText.trim().toLowerCase();
   const isCustomExactMatch = configuredExactKeywords.includes(normalizedIncomingLower);
-  const directNumericOption = resolveDirectNumericOption(isAiOption5Enabled);
-  const isKnownMenuCommand = Boolean(explicitDigit);
+  const directNumericOption = resolveDirectNumericOption(cleanText, isAiOption5Enabled);
+  const isKnownMenuCommand =
+    Boolean(directNumericOption) || ['1', '2', '3', '0', '9', '5'].includes(command);
   const isExactMatchTrigger =
     isCustomExactMatch || isKnownMenuCommand || isOption5Trigger;
 
-  if (!isInActiveAiMode) {
+  if (!params.isFromMeSelfChat && !params.fromMe && !isInActiveAiMode) {
     if (triggerRule === 'AFTER_COLLECTION_ONLY') {
-      if (!hasActiveCollection) {
+      const allowedByAi = isAiOption5Enabled && (isOption5Trigger || isAdminOwner);
+      if (!hasActiveCollection && !allowedByAi) {
         return {
           ignored: true,
-          reason: 'AFTER_COLLECTION_ONLY: Silêncio absoluto para contato sem cobrança ativa recente.',
+          reason: 'COLLECTION_NOT_SENT_YET: Aguardando disparo da mensagem automática de cobrança.',
           whatsappNormalized,
         };
       }
@@ -713,7 +645,7 @@ export async function processWhatsappChatbotMessage(
         return {
           ignored: true,
           reason:
-            'AFTER_COLLECTION_OR_EXACT_MATCH: Silêncio absoluto pois não há cobrança ativa nem match exato/comando.',
+            'TRIGGER_RULE_NO_MATCH: Aguardando cobrança enviada ou palavra-chave exata do menu.',
           whatsappNormalized,
         };
       }
@@ -730,13 +662,15 @@ export async function processWhatsappChatbotMessage(
       triggerRule !== 'AFTER_COLLECTION_ONLY' &&
       (isCustomExactMatch ||
         (Boolean(directNumericOption) && directNumericOption !== '9') ||
+        ['1', '2', '3', '0', '5'].includes(command) ||
         isOption5Trigger ||
         triggerRule === 'ALWAYS_ACTIVE');
     const canReopenByAi =
-      triggerRule === 'AFTER_COLLECTION_ONLY'
-        ? isInActiveAiMode
-        : isAiOption5Enabled && (Boolean(botSession.aiSupportMode) || isOption5Trigger || isAdminOwner);
-    if (!hasNewerCollection && !canReopenByRule && !canReopenByAi) {
+      isAiOption5Enabled &&
+      (Boolean(botSession.aiSupportMode) || isOption5Trigger || isAdminOwner);
+    const canReopenByOptOut =
+      Boolean(customer && !customer.optOutBilling) && isExplicitBillingOptOutMessage(cleanText);
+    if (!hasNewerCollection && !canReopenByRule && !canReopenByAi && !canReopenByOptOut) {
       return {
         ignored: true,
         reason: 'SESSION_CLOSED: Atendimento encerrado até o próximo ciclo de cobrança.',
@@ -794,7 +728,8 @@ export async function processWhatsappChatbotMessage(
 
   const isFarewellOrPostponement =
     directNumericOption === '9' ||
-    /^(obrigad|valeu|tchau|pode encerrar|depois eu pago|ja paguei|já paguei|tudo certo|só vou ter|so vou ter|agradec)/i.test(
+    command === '9' ||
+    /^(9|obrigad|valeu|tchau|pode encerrar|depois eu pago|ja paguei|já paguei|tudo certo|só vou ter|so vou ter|agradec)/i.test(
       sanitizedText,
     );
 
@@ -915,7 +850,7 @@ export async function processWhatsappChatbotMessage(
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
-  } else if (directNumericOption === '0') {
+  } else if (directNumericOption === '0' || command === '0') {
     actionTaken = 'HANDOFF_OPERATOR';
     botSession.aiSupportMode = false;
     botSession.aiHistory = [];
@@ -986,7 +921,7 @@ export async function processWhatsappChatbotMessage(
     replyText = resTpl.text;
     mediaType = resTpl.mediaType;
     mediaUrl = resTpl.mediaUrl;
-  } else if (directNumericOption === '1') {
+  } else if (directNumericOption === '1' || command === '1') {
     botSession.mainMenuShown = true;
     if (!customer) {
       actionTaken = 'RENEW_PIX_NO_CUSTOMER';
@@ -1092,7 +1027,7 @@ export async function processWhatsappChatbotMessage(
         }
       }
     }
-  } else if (directNumericOption === '2') {
+  } else if (directNumericOption === '2' || command === '2') {
     botSession.mainMenuShown = true;
     if (!customer) {
       actionTaken = 'ACCESS_DATA_NO_CUSTOMER';
@@ -1110,7 +1045,7 @@ export async function processWhatsappChatbotMessage(
       mediaType = resTpl.mediaType;
       mediaUrl = resTpl.mediaUrl;
     }
-  } else if (directNumericOption === '3') {
+  } else if (directNumericOption === '3' || command === '3') {
     botSession.mainMenuShown = true;
     actionTaken = 'FREE_TRIAL';
     const blockDays = Math.max(1, Number(wpp.botTrialBlockDays) || 30);
@@ -1145,142 +1080,239 @@ export async function processWhatsappChatbotMessage(
       mediaType = resTpl.mediaType;
       mediaUrl = resTpl.mediaUrl;
     } else {
-      const candidateServers = resolveTrialCandidateServers(tenantId, server);
+      const trialServer =
+        server ||
+        db.servers.find((s) => s.tenantId === tenantId && s.status === 'ONLINE') ||
+        db.servers.find((s) => s.tenantId === tenantId);
 
-      if (candidateServers.length === 0) {
+      if (!trialServer) {
         console.error('[Chatbot Opção 3] Nenhum servidor configurado para gerar teste grátis.', {
           tenantId,
           whatsappNormalized,
         });
         replyText =
-          'No momento nenhum servidor está configurado para liberar o teste grátis. Digite *0* para falar com um atendente.';
+          'No momento nenhum servidor está configurado para liberar o teste grátis. Digite 0 para falar com um atendente.';
       } else {
         const trialStartedAt = Date.now();
         const actionName = wpp.botTrialActionName?.trim() || 'create_test';
         const packageId = wpp.botTrialPackageId?.trim() || undefined;
-        let succeededServer: ServerRecord | null = null;
-        let succeededRes: Awaited<ReturnType<typeof executeServerQuickTest>> | null = null;
-        let lastFailedServer: ServerRecord = candidateServers[0];
-        let lastFailedMessage = 'Falha ao gerar teste no servidor ativo.';
-        let lastFailedHttpStatus: number | null = null;
-
-        for (const candidate of candidateServers.slice(0, 3)) {
-          try {
-            const quickRes = await executeServerQuickTest(candidate, {
-              actionName,
-              packageId,
-              allowAiBrowserFallback: true,
-            });
-            if (quickRes.ok) {
-              succeededServer = candidate;
-              succeededRes = quickRes;
-              break;
-            }
-            lastFailedServer = candidate;
-            lastFailedMessage = quickRes.message;
-            lastFailedHttpStatus = quickRes.httpStatus ?? null;
-          } catch (err) {
-            lastFailedServer = candidate;
-            lastFailedMessage = err instanceof Error ? err.message : String(err);
-          }
-        }
-
-        if (succeededServer && succeededRes) {
-          const extracted = extractTrialDetailsFromApiResult(
-            succeededRes,
-            succeededServer,
-            plan?.name,
-          );
-          botSession.lastTestCreatedAt = nowIso;
-          scheduleTrialFollowup({
-            tenantId,
-            whatsappNormalized,
-            customerName: customer?.name || pushName,
-            serverId: succeededServer.id,
-            trialUsername: extracted.usuario,
-            delayMs: 3 * 60 * 60 * 1000,
-          });
-          addIntegrationLog({
-            tenantId,
-            action: 'WHATSAPP_BOT_FREE_TRIAL',
-            engine: succeededServer.integrationMode,
-            status: succeededServer.sandbox ? 'SANDBOX' : 'SUCCESS',
-            summary: `Teste grátis "${extracted.usuario}" gerado via chatbot (${succeededRes.actionUsed || actionName}) em "${succeededServer.name}" para ${whatsappNormalized}.`,
-            durationMs: Date.now() - trialStartedAt,
-            sandbox: succeededServer.sandbox,
-            errorScreenshot: null,
-            metadata: {
-              whatsappNormalized,
-              remoteJid,
-              serverId: succeededServer.id,
-              username: extracted.usuario,
-              actionUsed: succeededRes.actionUsed || actionName,
-              usedAiFallback: succeededRes.usedAiFallback,
-            },
-          });
-
-          const resTpl = formatBotTemplate(
-            wpp.botOption3Trial,
-            DEFAULT_ACCESS_DELIVERY_TEMPLATE,
-            {
-              nome: customer?.name || String(pushName || 'Cliente'),
-              usuario: extracted.usuario,
-              senha: extracted.senha,
-              plano: extracted.plano,
-              vencimento: extracted.vencimento,
-              validade: extracted.vencimento,
-              servidor: extracted.servidor,
-              url: extracted.urlDns,
-              dns: extracted.urlDns,
-            },
-          );
-          replyText = resTpl.text;
-          mediaType = resTpl.mediaType;
-          mediaUrl = resTpl.mediaUrl;
-        } else {
-          console.error('[Chatbot Opção 3] Falha ao gerar teste grátis:', {
-            tenantId,
-            serverId: lastFailedServer.id,
-            serverName: lastFailedServer.name,
+        try {
+          const adapter = getPanelAdapter(trialServer);
+          const apiRes = await adapter.createQuickTest(trialServer, {
             actionName,
             packageId,
-            httpStatus: lastFailedHttpStatus,
-            message: lastFailedMessage,
           });
-          addIntegrationLog({
-            tenantId,
-            action: 'WHATSAPP_BOT_FREE_TRIAL_ERROR',
-            engine: lastFailedServer.integrationMode,
-            status: 'ERROR',
-            summary: `Falha ao gerar teste grátis para ${whatsappNormalized} em "${lastFailedServer.name}": ${lastFailedMessage}`,
-            durationMs: Date.now() - trialStartedAt,
-            sandbox: lastFailedServer.sandbox,
-            errorScreenshot: null,
-            metadata: {
-              whatsappNormalized,
-              remoteJid,
-              serverId: lastFailedServer.id,
+
+          if (!apiRes.ok) {
+            console.error('[Chatbot Opção 3] Erro na manager-api ao gerar teste grátis:', {
+              tenantId,
+              serverId: trialServer.id,
+              serverName: trialServer.name,
               actionName,
-              httpStatus: lastFailedHttpStatus,
-            },
+              packageId,
+              httpStatus: apiRes.httpStatus,
+              message: apiRes.message,
+              raw: apiRes.raw,
+            });
+            addIntegrationLog({
+              tenantId,
+              action: 'WHATSAPP_BOT_FREE_TRIAL_ERROR',
+              engine: trialServer.integrationMode,
+              status: 'ERROR',
+              summary: `Falha ao gerar teste grátis para ${whatsappNormalized} em "${trialServer.name}": ${apiRes.message}`,
+              durationMs: Date.now() - trialStartedAt,
+              sandbox: trialServer.sandbox,
+              errorScreenshot: null,
+              metadata: {
+                whatsappNormalized,
+                remoteJid,
+                serverId: trialServer.id,
+                actionName,
+                httpStatus: apiRes.httpStatus ?? null,
+              },
+            });
+            replyText =
+              'Não foi possível gerar seu teste grátis no momento. Por favor, digite 0 para falar com um atendente que iremos liberar para você.';
+          } else {
+            const extracted = extractTrialDetailsFromApiResult(apiRes, trialServer, plan?.name);
+            botSession.lastTestCreatedAt = nowIso;
+            addIntegrationLog({
+              tenantId,
+              action: 'WHATSAPP_BOT_FREE_TRIAL',
+              engine: trialServer.integrationMode,
+              status: trialServer.sandbox ? 'SANDBOX' : 'SUCCESS',
+              summary: `Teste grátis "${extracted.usuario}" gerado via chatbot (${apiRes.actionUsed || actionName}) em "${trialServer.name}" para ${whatsappNormalized}.`,
+              durationMs: Date.now() - trialStartedAt,
+              sandbox: trialServer.sandbox,
+              errorScreenshot: null,
+              metadata: {
+                whatsappNormalized,
+                remoteJid,
+                serverId: trialServer.id,
+                username: extracted.usuario,
+                actionUsed: apiRes.actionUsed || actionName,
+              },
+            });
+
+            const resTpl = formatBotTemplate(
+              wpp.botOption3Trial,
+              DEFAULT_ACCESS_DELIVERY_TEMPLATE,
+              {
+                nome: customer?.name || String(pushName || 'Cliente'),
+                usuario: extracted.usuario,
+                senha: extracted.senha,
+                plano: extracted.plano,
+                vencimento: extracted.vencimento,
+                servidor: extracted.servidor,
+              },
+            );
+            replyText = resTpl.text;
+            mediaType = resTpl.mediaType;
+            mediaUrl = resTpl.mediaUrl;
+          }
+        } catch (err) {
+          console.error('[Chatbot Opção 3] Exceção ao chamar manager-api para teste grátis:', {
+            tenantId,
+            serverId: trialServer.id,
+            actionName,
+            error: err instanceof Error ? err.message : String(err),
           });
           replyText =
-            'No momento não foi possível gerar seu teste grátis automaticamente. Digite *0* para falar com um atendente que iremos liberar para você.';
+            'Ocorreu uma instabilidade ao gerar seu teste grátis. Por favor, digite 0 para falar com um atendente.';
         }
       }
     }
   } else {
-    const isMenuTrigger =
-      isCustomExactMatch ||
+    const isStandardMenuGreeting =
       /^(menu|oi|olá|ola|bom dia|boa tarde|boa noite|start|ajuda|help|inicio|início|voltar|teste|teste\s*gr[aá]tis)$/i.test(
         cleanText,
       );
-    const shouldShowFullMenu = isMenuTrigger || !botSession.mainMenuShown;
-    actionTaken = shouldShowFullMenu ? 'MENU' : 'FALLBACK';
-    const resTpl = buildWelcomeMenu(!shouldShowFullMenu);
-    replyText = resTpl.text;
-    mediaType = resTpl.mediaType;
-    mediaUrl = resTpl.mediaUrl;
+    const isMenuTrigger = isCustomExactMatch || isStandardMenuGreeting;
+
+    let handledBillingReply = false;
+    if (
+      !params.fromMe &&
+      !params.isFromMeSelfChat &&
+      customer &&
+      hasActiveCollection &&
+      !isMenuTrigger &&
+      (isExplicitBillingOptOutMessage(cleanText) || cleanText.length >= 4)
+    ) {
+      const firstAdminNumber = String(wpp.botAiAdminNumbers || '')
+        .split(/[\n,;]+/)
+        .map((item) => item.trim())
+        .find(Boolean);
+      const rawSupportSource =
+        (wpp.humanAgentWhatsapp || '').trim() ||
+        (wpp.botAiPrimaryPhoneNumber || '').trim() ||
+        firstAdminNumber ||
+        (db.platformSupport?.supportWhatsapp || '').trim();
+      const { whatsappSuporte, linkSuporte } = buildSupportWhatsappVars(rawSupportSource);
+      const latestInvoice = sentPendingInvoices[0];
+      const latestCharge = latestInvoice?.pixChargeId
+        ? db.pixCharges.find((c) => c.id === latestInvoice.pixChargeId && c.tenantId === tenantId)
+        : undefined;
+      const latestPayUrl = latestCharge?.chargeToken
+        ? buildPublicPayUrl(latestCharge.chargeToken, baseHostUrl)
+        : undefined;
+
+      const classification = await classifyBillingCustomerReply({
+        tenantId,
+        customerName: displayName,
+        incomingText: cleanText,
+        stage: latestInvoice?.stage || null,
+        supportLink: linkSuporte || undefined,
+        supportWhatsapp: whatsappSuporte || undefined,
+        paymentUrl: latestPayUrl,
+      });
+
+      if (classification.intent === 'OPT_OUT') {
+        handledBillingReply = true;
+        actionTaken = 'BILLING_OPT_OUT';
+        customer.optOutBilling = true;
+        customer.optOutBillingAt = nowIso;
+        customer.updatedAt = nowIso;
+
+        if (!db.contactOptOuts) db.contactOptOuts = [];
+        if (
+          !db.contactOptOuts.some(
+            (o) => o.tenantId === tenantId && whatsappNumbersMatch(o.telefone, whatsappNormalized),
+          )
+        ) {
+          db.contactOptOuts.push({
+            tenantId,
+            telefone: whatsappNormalized,
+            createdAt: nowIso,
+          });
+        }
+
+        botSession.sessionClosedAt = nowIso;
+        botSession.mainMenuShown = false;
+        botSession.aiSupportMode = false;
+        replyText = classification.replyText || BILLING_OPT_OUT_CONFIRMATION;
+
+        addIntegrationLog({
+          tenantId,
+          action: 'BILLING_OPT_OUT',
+          engine: 'WHATSAPP_BAILEYS',
+          status: 'SUCCESS',
+          summary: `Cliente ${customer.name} (${whatsappNormalized}) solicitou Opt-Out dos avisos automáticos da régua.`,
+          durationMs: Date.now() - nowMs,
+          sandbox: false,
+          errorScreenshot: null,
+          metadata: { customerId: customer.id, whatsappNormalized },
+        });
+      } else if (classification.intent === 'FEEDBACK' && classification.category) {
+        handledBillingReply = true;
+        actionTaken = 'BILLING_FEEDBACK';
+        if (!db.billingFeedbacks) db.billingFeedbacks = [];
+        const fbRecord: BillingFeedbackRecord = {
+          id: newId('bfb'),
+          tenantId,
+          customerId: customer.id,
+          customerName: customer.name,
+          whatsappNormalized,
+          stage: latestInvoice?.stage || null,
+          category: classification.category,
+          message: cleanText,
+          aiReply: classification.replyText,
+          createdAt: nowIso,
+        };
+        db.billingFeedbacks.unshift(fbRecord);
+        if (db.billingFeedbacks.length > 1000) {
+          db.billingFeedbacks = db.billingFeedbacks.slice(0, 1000);
+        }
+
+        botSession.sessionClosedAt = nowIso;
+        botSession.mainMenuShown = false;
+        replyText = classification.replyText;
+
+        addIntegrationLog({
+          tenantId,
+          action: 'BILLING_FEEDBACK_CAPTURED',
+          engine: 'AI_BILLING_BAILEYS',
+          status: 'SUCCESS',
+          summary: `Feedback [${classification.category}] capturado de ${customer.name}: "${cleanText.slice(0, 80)}"`,
+          durationMs: Date.now() - nowMs,
+          sandbox: false,
+          errorScreenshot: null,
+          metadata: {
+            customerId: customer.id,
+            category: classification.category,
+            stage: latestInvoice?.stage || null,
+          },
+        });
+      }
+    }
+
+    if (!handledBillingReply) {
+      const shouldShowFullMenu = isMenuTrigger || !botSession.mainMenuShown;
+      actionTaken = shouldShowFullMenu ? 'MENU' : 'FALLBACK';
+      const resTpl = buildWelcomeMenu(!shouldShowFullMenu);
+      replyText = resTpl.text;
+      mediaType = resTpl.mediaType;
+      mediaUrl = resTpl.mediaUrl;
+    }
   }
 
   persistStore();

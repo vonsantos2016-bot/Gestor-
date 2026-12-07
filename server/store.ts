@@ -49,8 +49,6 @@ function createEmptyState(): DatabaseState {
       gatewayTutorialUrl: '',
       panelTutorialUrl: '',
       geminiApiKey: '',
-      remoteBrowserWsEnc: '',
-      globalProxyEnc: '',
       mpClientId: '',
       mpClientSecretEnc: '',
       pagbankClientId: '',
@@ -60,19 +58,13 @@ function createEmptyState(): DatabaseState {
     campaigns: [],
     campaignRecipients: [],
     contactOptOuts: [],
-    trialFollowups: [],
+    billingFeedbacks: [],
   };
 }
 
 export function resolvePlatformCredentials(db: DatabaseState) {
   const cfg = db.platformSupport;
   const geminiApiKey = (cfg?.geminiApiKey ? decryptSecret(cfg.geminiApiKey) : '') || process.env.GEMINI_API_KEY || '';
-  const remoteBrowserWsUrl =
-    (cfg?.remoteBrowserWsEnc ? decryptSecret(cfg.remoteBrowserWsEnc) : '').trim() ||
-    (process.env.BROWSER_WS_ENDPOINT || '').trim();
-  const globalProxyUrl =
-    (cfg?.globalProxyEnc ? decryptSecret(cfg.globalProxyEnc) : '').trim() ||
-    (process.env.GLOBAL_PROXY_URL || '').trim();
   const mpClientId = (cfg?.mpClientId || '').trim() || process.env.MP_CLIENT_ID || '779949869755';
   const mpClientSecret = (cfg?.mpClientSecretEnc ? decryptSecret(cfg.mpClientSecretEnc) : '') || process.env.MP_CLIENT_SECRET || 'mp_client_secret_demo';
   const pagbankClientId = (cfg?.pagbankClientId || '').trim() || process.env.PAGBANK_CLIENT_ID || 'client_id_pagbank_demo';
@@ -80,8 +72,6 @@ export function resolvePlatformCredentials(db: DatabaseState) {
 
   return {
     geminiApiKey,
-    remoteBrowserWsUrl,
-    globalProxyUrl,
     mpClientId,
     mpClientSecret,
     pagbankClientId,
@@ -102,12 +92,6 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
   const servers = Array.isArray(parsed.servers)
     ? parsed.servers.map((srv) => ({
         ...srv,
-        status: srv.status === 'CONNECTING' ? ('ERROR' as const) : srv.status,
-        lastStageSummary:
-          srv.status === 'CONNECTING'
-            ? 'Conexão em segundo plano interrompida por reinicialização. Clique em Testar Conexão.'
-            : srv.lastStageSummary,
-        connectionMode: (srv.connectionMode === 'ADVANCED_AI' ? 'ADVANCED_AI' : 'STANDARD') as ServerRecord['connectionMode'],
         clientsPath: normalizeOptionalRoutePath(srv.clientsPath),
         configPath: normalizeOptionalRoutePath(srv.configPath),
       }))
@@ -147,8 +131,6 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
       gatewayTutorialUrl: String(rawSupport?.gatewayTutorialUrl || '').trim(),
       panelTutorialUrl: String(rawSupport?.panelTutorialUrl || '').trim(),
       geminiApiKey: String(rawSupport?.geminiApiKey || '').trim(),
-      remoteBrowserWsEnc: String(rawSupport?.remoteBrowserWsEnc || '').trim(),
-      globalProxyEnc: String(rawSupport?.globalProxyEnc || '').trim(),
       mpClientId: String(rawSupport?.mpClientId || '').trim(),
       mpClientSecretEnc: String(rawSupport?.mpClientSecretEnc || '').trim(),
       pagbankClientId: String(rawSupport?.pagbankClientId || '').trim(),
@@ -158,7 +140,7 @@ function normalizeParsedState(parsed: Partial<DatabaseState> | null | undefined)
     campaigns: Array.isArray(parsed.campaigns) ? parsed.campaigns : [],
     campaignRecipients: Array.isArray(parsed.campaignRecipients) ? parsed.campaignRecipients : [],
     contactOptOuts: Array.isArray(parsed.contactOptOuts) ? parsed.contactOptOuts : [],
-    trialFollowups: Array.isArray(parsed.trialFollowups) ? parsed.trialFollowups : [],
+    billingFeedbacks: Array.isArray(parsed.billingFeedbacks) ? parsed.billingFeedbacks : [],
   };
 }
 
@@ -950,9 +932,6 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
     if (!existing.botAiSystemContext) {
       existing.botAiSystemContext = DEFAULT_AI_SYSTEM_CONTEXT;
     }
-    if (existing.botAntiBanAiMutation === undefined) {
-      existing.botAntiBanAiMutation = false;
-    }
   }
   return existing;
 }
@@ -1364,7 +1343,6 @@ export function resetBotSessionForNewCharge(tenantId: string, rawWhatsapp: strin
     if (session.tenantId !== tenantId) continue;
     if (!whatsappNumbersMatch(session.whatsappNormalized, normalized)) continue;
     session.pausedUntil = null;
-    session.humanHandoffUntil = null;
     session.sessionClosedAt = null;
     session.mainMenuShown = false;
     session.aiSupportMode = false;

@@ -4,6 +4,7 @@ import {
   AlertCircle,
   BellRing,
   Bot,
+  Brain,
   CheckCircle2,
   Copy,
   Eye,
@@ -11,13 +12,16 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  MessageSquareText,
   Play,
   QrCode,
+  RefreshCw,
   RotateCcw,
   Save,
   Send,
   Smartphone,
   Sparkles,
+  UserCheck,
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -25,6 +29,8 @@ import { InvoicesTableCard } from '../components/InvoicesTableCard';
 import type {
   BaileysSessionStatus,
   BaileysSessionSummary,
+  BillingFeedbackCategory,
+  BillingFeedbackSummaryResponse,
   BotTriggerRule,
   CollectionSequenceResult,
   InvoiceItem,
@@ -115,6 +121,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [botOption9Close, setBotOption9Close] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botFallback, setBotFallback] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
   const [botAiEnabled, setBotAiEnabled] = useState(false);
+  const [aiBillingMutationEnabled, setAiBillingMutationEnabled] = useState(false);
   const [botAiPrimarySessionTenantId, setBotAiPrimarySessionTenantId] = useState('CURRENT');
   const [botAiPrimaryPhoneNumber, setBotAiPrimaryPhoneNumber] = useState('');
   const [botAiAdminNumbers, setBotAiAdminNumbers] = useState('');
@@ -148,6 +155,17 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
 
   const [supportAlerts, setSupportAlerts] = useState<OperatorNotification[]>([]);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+
+  const [feedbackSummary, setFeedbackSummary] = useState<BillingFeedbackSummaryResponse | null>(null);
+  const [feedbackCategoryFilter, setFeedbackCategoryFilter] = useState<'ALL' | BillingFeedbackCategory>('ALL');
+  const [loadingFeedbacks, setLoadingFeedbacks] = useState(false);
+  const [generatingInsights, setGeneratingInsights] = useState(false);
+  const [aiInsights, setAiInsights] = useState<{
+    summary: string;
+    suggestions: string[];
+    generatedByAi: boolean;
+  } | null>(null);
+  const [reactivatingCustomerId, setReactivatingCustomerId] = useState<string | null>(null);
 
   const loadInvoices = useCallback(
     async (statusFilter: string, pageNum = 1) => {
@@ -225,6 +243,18 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     }
   }, []);
 
+  const loadBillingFeedbacks = useCallback(async () => {
+    setLoadingFeedbacks(true);
+    try {
+      const res = await api.getBillingFeedbacks();
+      setFeedbackSummary(res);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingFeedbacks(false);
+    }
+  }, []);
+
   useEffect(() => {
     let mounted = true;
     Promise.all([
@@ -233,8 +263,9 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       api.getBaileysSessions().catch(() => ({ sessions: [] as BaileysSessionSummary[] })),
       api.getInvoices('ALL', { page: 1, limit: 50 }),
       api.getSupportAlerts(),
+      api.getBillingFeedbacks().catch(() => null),
     ])
-      .then(([cfgRes, baileysRes, sessionsRes, invRes, alertRes]) => {
+      .then(([cfgRes, baileysRes, sessionsRes, invRes, alertRes, fbRes]) => {
         if (!mounted) return;
         const c = cfgRes.config;
         setInstanceName(c.instanceName || 'atendimento-principal');
@@ -276,6 +307,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         if (c.botOption9Close) setBotOption9Close(c.botOption9Close);
         if (c.botFallback) setBotFallback(c.botFallback);
         setBotAiEnabled(Boolean(c.botAiEnabled));
+        setAiBillingMutationEnabled(Boolean(c.aiBillingMutationEnabled));
         setBotAiPrimarySessionTenantId(c.botAiPrimarySessionTenantId || 'CURRENT');
         setBotAiPrimaryPhoneNumber(c.botAiPrimaryPhoneNumber || '');
         setBotAiAdminNumbers(c.botAiAdminNumbers || '');
@@ -294,6 +326,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         setInvoiceTotalPages(invRes.totalPages ?? 1);
         setInvoiceTotal(invRes.total ?? invRes.items.length);
         setSupportAlerts(alertRes.items);
+        if (fbRes) setFeedbackSummary(fbRes);
       })
       .catch((err) => {
         if (mounted) {
@@ -457,6 +490,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         botOption9Close,
         botFallback,
         botAiEnabled,
+        aiBillingMutationEnabled,
         botAiPrimarySessionTenantId: botAiPrimarySessionTenantId || 'CURRENT',
         botAiPrimaryPhoneNumber: botAiPrimaryPhoneNumber.replace(/\D/g, ''),
         botAiAdminNumbers: botAiAdminNumbers.trim(),
@@ -521,15 +555,41 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       const result = await api.runCollectionSequence();
       setLastRunSummary(result);
       setInvoicePage(1);
-      await loadInvoices(invoiceStatusFilter, 1);
+      await Promise.all([loadInvoices(invoiceStatusFilter, 1), loadBillingFeedbacks()]);
       onNotify(
         'success',
-        `Régua executada (${result.dispatchDateKey}): ${result.sentCount} fatura(s) gerada(s), ${result.skippedDuplicate} já enviada(s) hoje.`,
+        `Régua executada (${result.dispatchDateKey}): ${result.sentCount} fatura(s) gerada(s), ${result.skippedDuplicate} já enviada(s) hoje${result.skippedOptOut ? `, ${result.skippedOptOut} opt-out ignorado(s)` : ''}.`,
       );
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao executar régua de cobrança.');
     } finally {
       setRunningCron(false);
+    }
+  };
+
+  const handleGenerateFeedbackInsights = async () => {
+    setGeneratingInsights(true);
+    try {
+      const res = await api.generateBillingFeedbackInsights();
+      setAiInsights(res);
+      onNotify('success', 'Resumo e sugestões gerados com sucesso.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao gerar resumo de feedbacks.');
+    } finally {
+      setGeneratingInsights(false);
+    }
+  };
+
+  const handleReactivateOptOut = async (customerId: string, customerName: string) => {
+    setReactivatingCustomerId(customerId);
+    try {
+      await api.setCustomerBillingOptOut(customerId, false);
+      await loadBillingFeedbacks();
+      onNotify('success', `Avisos da régua reativados para ${customerName}.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao reativar avisos do cliente.');
+    } finally {
+      setReactivatingCustomerId(null);
     }
   };
 
@@ -1033,6 +1093,46 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                   Permitir disparos automáticos da régua (D-{reminderDaysBefore}, D-1, D-0, D+1 e D+3)
                 </span>
               </label>
+
+              <div className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-start justify-between gap-4 mt-2">
+                <div className="flex items-start gap-2.5 flex-1 min-w-[240px]">
+                  <div className="w-8 h-8 rounded-lg bg-indigo-100 border border-indigo-200 flex items-center justify-center shrink-0 mt-0.5">
+                    <Brain className="w-4 h-4 text-indigo-700" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-indigo-950">
+                      IA Controladora da Régua (Mutação Anti-Ban + Remarketing D-/D+ + Opt-Out)
+                    </p>
+                    <p className="text-[11px] text-indigo-800 mt-0.5 leading-relaxed">
+                      Usa Gemini 3.1 Flash Lite para variar abertura e estrutura de cada cobrança
+                      (anti-ban), ajustar o tom conforme o estágio (preventivo em D-3/D-1, objetivo
+                      em D-0 e recuperação amigável em D+1/D+3), respeitar pedidos de <strong>SAIR</strong>{' '}
+                      e classificar feedbacks dos clientes automaticamente.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 pt-1">
+                  <span className="text-xs font-semibold text-indigo-950">
+                    {aiBillingMutationEnabled ? 'Ativa' : 'Inativa'}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={aiBillingMutationEnabled}
+                    aria-label="Ativar ou Desativar IA Controladora da Régua"
+                    onClick={() => setAiBillingMutationEnabled((prev) => !prev)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors ${
+                      aiBillingMutationEnabled ? 'bg-indigo-700' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                        aiBillingMutationEnabled ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
             </div>
 
             {/* Regras de Disparo do Chatbot */}
@@ -1627,77 +1727,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
             )}
           </div>
 
-          <div className="p-4 rounded-xl bg-white border border-indigo-200 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-end gap-3">
-              <div className="flex-1">
-                <label className="block text-[11px] font-semibold text-slate-800 mb-1">
-                  Chave API do Google Gemini (Opcional por Tenant)
-                </label>
-                <div className="relative">
-                  <input
-                    type={showGeminiKey ? 'text' : 'password'}
-                    value={geminiApiKey}
-                    onChange={(e) => setGeminiApiKey(e.target.value)}
-                    placeholder="Ex: AQ... ou AIza... (deixe vazio para usar chave global/Super Admin)"
-                    className="w-full px-3 py-2 pr-10 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowGeminiKey(!showGeminiKey)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                    title={showGeminiKey ? 'Ocultar chave' : 'Mostrar chave'}
-                  >
-                    {showGeminiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">
-                  Compatível com chaves novas do Google AI Studio (<code className="font-mono">AQ.</code>) e legadas (<code className="font-mono">AIza</code>). Prioridade: Tenant → Super Admin → Variável de Ambiente.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleTestAiConnection}
-                disabled={testingAi}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                {testingAi ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
-                {testingAi ? 'Testando IA...' : 'Testar Conexão IA'}
-              </button>
-            </div>
-
-            {aiTestResult && (
-              <div
-                className={`p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
-                  aiTestResult.success
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    : 'bg-rose-50 border-rose-200 text-rose-900'
-                }`}
-              >
-                {aiTestResult.success ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                )}
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="font-semibold">
-                    {aiTestResult.success
-                      ? `Conexão IA Operacional · Modelo ${aiTestResult.model} (${aiTestResult.latencyMs ?? 0}ms)`
-                      : `Falha na Conexão IA (${aiTestResult.model})`}
-                  </div>
-                  <div className="text-[11px] break-words opacity-90">
-                    {aiTestResult.success
-                      ? `Resposta do modelo: "${aiTestResult.reply}"`
-                      : aiTestResult.error}
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {renderBotEditor(
               'Opção 5 — Mensagem de Acesso Não Liberado',
@@ -1801,6 +1830,14 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
             </span>
             <span>·</span>
             <span>Ignoradas (já enviadas hoje): {lastRunSummary.skippedDuplicate}</span>
+            {typeof lastRunSummary.skippedOptOut === 'number' && lastRunSummary.skippedOptOut > 0 && (
+              <>
+                <span>·</span>
+                <span className="text-amber-700 font-medium">
+                  Ignoradas (Opt-Out): {lastRunSummary.skippedOptOut}
+                </span>
+              </>
+            )}
           </div>
         )}
 
@@ -1819,6 +1856,231 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
             totalCount={invoiceTotal}
             onPageChange={handleInvoicePageChange}
           />
+        </div>
+      </section>
+
+      {/* Card 5: Feedbacks Recebidos dos Clientes & Opt-Outs */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+              <MessageSquareText className="w-4 h-4 text-slate-700" />
+            </div>
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900">
+                Feedbacks Recebidos dos Clientes &amp; Opt-Outs
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Motivos de não renovação capturados automaticamente via WhatsApp e clientes que
+                solicitaram parar avisos da régua.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadBillingFeedbacks()}
+              disabled={loadingFeedbacks}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingFeedbacks ? 'animate-spin' : ''}`} />
+              Atualizar
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleGenerateFeedbackInsights()}
+              disabled={generatingInsights}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg transition-colors disabled:opacity-50"
+            >
+              {generatingInsights ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              {generatingInsights ? 'Analisando...' : 'Gerar Resumo IA'}
+            </button>
+          </div>
+        </div>
+
+        {/* Resumo numérico */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+          {[
+            { label: 'Total Feedbacks', value: feedbackSummary?.stats.totalFeedbacks ?? 0, tone: 'text-slate-900' },
+            { label: 'Sinal Travando', value: feedbackSummary?.stats.byCategory.SINAL_TRAVANDO ?? 0, tone: 'text-rose-700' },
+            { label: 'Financeiro', value: feedbackSummary?.stats.byCategory.FINANCEIRO ?? 0, tone: 'text-amber-700' },
+            { label: 'Preço', value: feedbackSummary?.stats.byCategory.PRECO ?? 0, tone: 'text-orange-700' },
+            { label: 'Atendimento', value: feedbackSummary?.stats.byCategory.ATENDIMENTO ?? 0, tone: 'text-indigo-700' },
+            { label: 'Opt-Outs Ativos', value: feedbackSummary?.stats.totalOptOuts ?? 0, tone: 'text-slate-800' },
+          ].map((stat) => (
+            <div key={stat.label} className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+              <p className="text-[11px] font-medium text-slate-500">{stat.label}</p>
+              <p className={`text-lg font-bold tabular-nums mt-0.5 ${stat.tone}`}>{stat.value}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* Insights IA */}
+        {aiInsights && (
+          <div className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                <Brain className="w-4 h-4 text-indigo-700" />
+                Diagnóstico &amp; Recomendações Práticas
+              </p>
+              <span className="text-[10px] font-mono font-semibold text-indigo-700 bg-white border border-indigo-200 px-2 py-0.5 rounded">
+                {aiInsights.generatedByAi ? 'Gemini 3.1 Flash Lite' : 'Análise Consolidada'}
+              </span>
+            </div>
+            <p className="text-xs text-indigo-950 leading-relaxed">{aiInsights.summary}</p>
+            {aiInsights.suggestions.length > 0 && (
+              <ul className="space-y-1 text-xs text-indigo-900 list-disc pl-4">
+                {aiInsights.suggestions.map((suggestion, idx) => (
+                  <li key={idx}>{suggestion}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {/* Filtro de categoria & Lista de Feedbacks */}
+        <div className="space-y-3 pt-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'ALL', label: 'Todos' },
+                { id: 'SINAL_TRAVANDO', label: 'Sinal Travando' },
+                { id: 'FINANCEIRO', label: 'Financeiro' },
+                { id: 'PRECO', label: 'Preço' },
+                { id: 'ATENDIMENTO', label: 'Atendimento' },
+                { id: 'OUTRO', label: 'Outro' },
+              ] as const
+            ).map((tab) => {
+              const activeTab = feedbackCategoryFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFeedbackCategoryFilter(tab.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors ${
+                    activeTab
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {(() => {
+            const items = (feedbackSummary?.feedbacks || []).filter(
+              (fb) => feedbackCategoryFilter === 'ALL' || fb.category === feedbackCategoryFilter,
+            );
+            if (items.length === 0) {
+              return (
+                <div className="p-5 rounded-lg bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+                  Nenhum feedback registrado nesta categoria até o momento.
+                </div>
+              );
+            }
+            const categoryLabel: Record<BillingFeedbackCategory, string> = {
+              SINAL_TRAVANDO: 'Sinal Travando',
+              FINANCEIRO: 'Financeiro',
+              PRECO: 'Preço',
+              ATENDIMENTO: 'Atendimento',
+              OUTRO: 'Outro',
+            };
+            const categoryTone: Record<BillingFeedbackCategory, string> = {
+              SINAL_TRAVANDO: 'bg-rose-50 text-rose-800 border-rose-200',
+              FINANCEIRO: 'bg-amber-50 text-amber-800 border-amber-200',
+              PRECO: 'bg-orange-50 text-orange-800 border-orange-200',
+              ATENDIMENTO: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+              OUTRO: 'bg-slate-100 text-slate-700 border-slate-200',
+            };
+
+            return (
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                {items.slice(0, 30).map((fb) => (
+                  <div key={fb.id} className="p-4 bg-white space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-semibold text-slate-900">{fb.customerName}</span>
+                        <span className="font-mono text-slate-500">({fb.whatsappNormalized})</span>
+                        <span
+                          className={`px-2 py-0.5 text-[10px] font-semibold border rounded ${categoryTone[fb.category]}`}
+                        >
+                          {categoryLabel[fb.category]}
+                        </span>
+                        {fb.stage && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-mono bg-slate-100 text-slate-600 rounded">
+                            {fb.stage}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {new Date(fb.createdAt).toLocaleString('pt-BR')}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-800">
+                      <span className="font-medium text-slate-500">Cliente:</span> &ldquo;{fb.message}&rdquo;
+                    </p>
+                    {fb.aiReply && (
+                      <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-100 rounded-md px-2.5 py-1.5">
+                        <span className="font-semibold text-slate-700">Resposta automática enviada:</span>{' '}
+                        {fb.aiReply}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Lista de Opt-Outs com reativação */}
+        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+          <h4 className="text-xs font-bold text-slate-900">
+            Clientes em Opt-Out (Não recebem mais cobranças no WhatsApp)
+          </h4>
+          {!feedbackSummary?.optOutCustomers || feedbackSummary.optOutCustomers.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              Nenhum cliente solicitou interrupção dos avisos automáticos até o momento.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+              {feedbackSummary.optOutCustomers.map((cust) => (
+                <div
+                  key={cust.id}
+                  className="px-4 py-3 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900">
+                      {cust.name}{' '}
+                      <span className="font-mono font-normal text-slate-500">
+                        ({cust.whatsapp || 'Sem WhatsApp'})
+                      </span>
+                    </p>
+                    {cust.optOutBillingAt && (
+                      <p className="text-[11px] text-slate-500">
+                        Solicitado em {new Date(cust.optOutBillingAt).toLocaleString('pt-BR')}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={reactivatingCustomerId === cust.id}
+                    onClick={() => void handleReactivateOptOut(cust.id, cust.name)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md disabled:opacity-50"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    {reactivatingCustomerId === cust.id ? 'Reativando...' : 'Reativar Avisos'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
     </div>

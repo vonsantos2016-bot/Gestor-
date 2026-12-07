@@ -86,6 +86,13 @@ export async function processDueTrialFollowups(): Promise<number> {
       }
 
       const wpp = ensureTenantWhatsappConfig(followup.tenantId);
+      if (wpp.botTrialFollowupEnabled === false || wpp.botOption3Enabled === false) {
+        followup.status = 'SKIPPED';
+        followup.lastError = 'Follow-up pós-teste desativado nas configurações.';
+        followup.updatedAt = nowIso;
+        processedCount += 1;
+        continue;
+      }
       if (!wpp.active) {
         // Retry later when WhatsApp is active
         continue;

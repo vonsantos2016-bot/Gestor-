@@ -486,6 +486,29 @@ export function injectAiMenuOptionIfEnabled(menuText: string, aiEnabled: boolean
   return `${safeBaseMenu}\n${option5Line}`;
 }
 
+export function filterDisabledMenuOptions(
+  menuText: string,
+  opts: {
+    opt1: boolean;
+    opt2: boolean;
+    opt3: boolean;
+    opt0: boolean;
+    opt9: boolean;
+  },
+): string {
+  const lines = menuText.split('\n');
+  const filtered = lines.filter((line) => {
+    const trimmed = line.trim();
+    if (!opts.opt1 && /^1\s*[—\-–.]/.test(trimmed)) return false;
+    if (!opts.opt2 && /^2\s*[—\-–.]/.test(trimmed)) return false;
+    if (!opts.opt3 && /^3\s*[—\-–.]/.test(trimmed)) return false;
+    if (!opts.opt0 && /^0\s*[—\-–.]/.test(trimmed)) return false;
+    if (!opts.opt9 && /^9\s*[—\-–.]/.test(trimmed)) return false;
+    return true;
+  });
+  return filtered.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export interface ChatbotProcessParams {
   tenantId: string;
   remoteJid: string;
@@ -556,6 +579,21 @@ export async function processWhatsappChatbotMessage(
   cleanupOldAiSupportRecords(nowMs);
   const wpp = ensureTenantWhatsappConfig(tenantId);
 
+  if (wpp.botEnabled === false) {
+    return {
+      ignored: true,
+      reason: 'CHATBOT_DISABLED: Chatbot de autoatendimento desativado nas configurações.',
+      whatsappNormalized,
+    };
+  }
+
+  const opt1Enabled = wpp.botOption1Enabled !== false;
+  const opt2Enabled = wpp.botOption2Enabled !== false;
+  const opt3Enabled = wpp.botOption3Enabled !== false;
+  const opt0Enabled = wpp.botOption0Enabled !== false;
+  const opt9Enabled = wpp.botOption9Enabled !== false;
+  const billingFeedbackEnabled = wpp.billingFeedbackEnabled !== false;
+
   let botSession = db.whatsappBotSessions.find(
     (s) => s.tenantId === tenantId && whatsappNumbersMatch(s.whatsappNormalized, whatsappNormalized),
   );
@@ -606,9 +644,11 @@ export async function processWhatsappChatbotMessage(
     if (candidate === '5') {
       return aiActive ? '5' : null;
     }
-    if (candidate === '0' || candidate === '1' || candidate === '2' || candidate === '3' || candidate === '9') {
-      return candidate;
-    }
+    if (candidate === '0') return opt0Enabled ? '0' : null;
+    if (candidate === '1') return opt1Enabled ? '1' : null;
+    if (candidate === '2') return opt2Enabled ? '2' : null;
+    if (candidate === '3') return opt3Enabled ? '3' : null;
+    if (candidate === '9') return opt9Enabled ? '9' : null;
     return null;
   };
   const isOption5Trigger =
@@ -757,7 +797,7 @@ export async function processWhatsappChatbotMessage(
     const targetTpl = fallbackOnly ? wpp.botFallback : wpp.botWelcomeMessage;
     const defaultMenuStr = DEFAULT_BOT_WELCOME_TEMPLATE;
     const fallbackStr = fallbackOnly
-      ? 'Opção inválida. Digite 1 para Renovar, 2 para Dados de Acesso, 3 para Teste Grátis, 0 para Atendente ou 9 para Encerrar.'
+      ? 'Opção inválida. Digite *menu* para ver as opções disponíveis.'
       : defaultMenuStr;
 
     const resTpl = formatBotTemplate(targetTpl, fallbackStr, {
@@ -769,17 +809,30 @@ export async function processWhatsappChatbotMessage(
       valor: customer ? formatBrl(customer.planPriceCents || plan?.priceCents || 3500) : 'R$ 0,00',
     });
 
+    const withFilteredOptions = fallbackOnly
+      ? resTpl.text
+      : filterDisabledMenuOptions(resTpl.text, {
+          opt1: opt1Enabled,
+          opt2: opt2Enabled,
+          opt3: opt3Enabled,
+          opt0: opt0Enabled,
+          opt9: opt9Enabled,
+        });
+
     return {
       ...resTpl,
-      text: fallbackOnly ? resTpl.text : injectAiMenuOptionIfEnabled(resTpl.text, isAiOption5Enabled),
+      text: fallbackOnly
+        ? withFilteredOptions
+        : injectAiMenuOptionIfEnabled(withFilteredOptions, isAiOption5Enabled),
     };
   };
 
   const isFarewellOrPostponement =
-    directNumericOption === '9' ||
-    /^(obrigad|valeu|tchau|pode encerrar|depois eu pago|ja paguei|já paguei|tudo certo|só vou ter|so vou ter|agradec)/i.test(
-      sanitizedText,
-    );
+    opt9Enabled &&
+    (directNumericOption === '9' ||
+      /^(obrigad|valeu|tchau|pode encerrar|depois eu pago|ja paguei|já paguei|tudo certo|só vou ter|so vou ter|agradec)/i.test(
+        sanitizedText,
+      ));
 
   if (isAiOption5Enabled && effectiveAiConfig && botSession.aiSupportMode) {
     if (/^(0|sair|voltar|menu)$/i.test(sanitizedText)) {
@@ -1229,13 +1282,15 @@ export async function processWhatsappChatbotMessage(
             },
           });
 
-          scheduleTrialFollowup({
-            tenantId,
-            whatsappNormalized,
-            customerName: customer?.name || String(pushName || 'Cliente'),
-            serverId: succeededServer.id,
-            trialUsername: extracted.usuario,
-          });
+          if (wpp.botTrialFollowupEnabled !== false) {
+            scheduleTrialFollowup({
+              tenantId,
+              whatsappNormalized,
+              customerName: customer?.name || String(pushName || 'Cliente'),
+              serverId: succeededServer.id,
+              trialUsername: extracted.usuario,
+            });
+          }
 
           const resTpl = formatBotTemplate(
             wpp.botOption3Trial,
@@ -1266,13 +1321,14 @@ export async function processWhatsappChatbotMessage(
     const isMenuTrigger = isCustomExactMatch || isStandardMenuGreeting;
 
     let handledBillingReply = false;
+    const isOptOutMsg = isExplicitBillingOptOutMessage(cleanText);
     if (
       !params.fromMe &&
       !params.isFromMeSelfChat &&
       customer &&
       hasActiveCollection &&
       !isMenuTrigger &&
-      (isExplicitBillingOptOutMessage(cleanText) || cleanText.length >= 4)
+      (isOptOutMsg || (billingFeedbackEnabled && cleanText.length >= 4))
     ) {
       const firstAdminNumber = String(wpp.botAiAdminNumbers || '')
         .split(/[\n,;]+/)
@@ -1292,15 +1348,18 @@ export async function processWhatsappChatbotMessage(
         ? buildPublicPayUrl(latestCharge.chargeToken, baseHostUrl)
         : undefined;
 
-      const classification = await classifyBillingCustomerReply({
-        tenantId,
-        customerName: displayName,
-        incomingText: cleanText,
-        stage: latestInvoice?.stage || null,
-        supportLink: linkSuporte || undefined,
-        supportWhatsapp: whatsappSuporte || undefined,
-        paymentUrl: latestPayUrl,
-      });
+      const classification =
+        !billingFeedbackEnabled && isOptOutMsg
+          ? { intent: 'OPT_OUT' as const, category: null, replyText: BILLING_OPT_OUT_CONFIRMATION }
+          : await classifyBillingCustomerReply({
+              tenantId,
+              customerName: displayName,
+              incomingText: cleanText,
+              stage: latestInvoice?.stage || null,
+              supportLink: linkSuporte || undefined,
+              supportWhatsapp: whatsappSuporte || undefined,
+              paymentUrl: latestPayUrl,
+            });
 
       if (classification.intent === 'OPT_OUT') {
         handledBillingReply = true;
@@ -1338,7 +1397,11 @@ export async function processWhatsappChatbotMessage(
           errorScreenshot: null,
           metadata: { customerId: customer.id, whatsappNormalized },
         });
-      } else if (classification.intent === 'FEEDBACK' && classification.category) {
+      } else if (
+        billingFeedbackEnabled &&
+        classification.intent === 'FEEDBACK' &&
+        classification.category
+      ) {
         handledBillingReply = true;
         actionTaken = 'BILLING_FEEDBACK';
         if (!db.billingFeedbacks) db.billingFeedbacks = [];

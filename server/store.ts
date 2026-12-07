@@ -786,6 +786,7 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
       apiKeyEnc: '',
       instanceName: 'principal',
       active: false,
+      botEnabled: true,
       autoCollectionEnabled: true,
       botTriggerRule: 'AFTER_COLLECTION_OR_EXACT_MATCH',
       botExactMatchKeywords: DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
@@ -798,14 +799,18 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
         text: DEFAULT_BOT_WELCOME_TEMPLATE,
         mediaType: 'text',
       },
+      botOption1Enabled: true,
       botOption1Renew: {
         text: 'PIX gerado para {{nome}} ({{plano}}) — Valor: {{valor}}\n\nLink de pagamento:\n{{link_pagamento}}\n\nPix Copia e Cola:\n{{pix_copia_cola}}',
         mediaType: 'text',
       },
+      botOption2Enabled: true,
       botOption2Data: {
         text: DEFAULT_OPTION2_DATA_TEMPLATE,
         mediaType: 'text',
       },
+      botOption3Enabled: true,
+      botTrialFollowupEnabled: true,
       botOption3Trial: {
         text: DEFAULT_ACCESS_DELIVERY_TEMPLATE,
         mediaType: 'text',
@@ -817,6 +822,7 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
       botTrialActionName: 'create_test',
       botTrialPackageId: '',
       botTrialBlockDays: 30,
+      botOption0Enabled: true,
       botOption0Handoff: {
         text: 'Atendimento humano solicitado! As respostas automáticas foram pausadas por 4 horas e um operador já foi notificado.',
         mediaType: 'text',
@@ -826,6 +832,7 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
         text: DEFAULT_HUMAN_AGENT_TEMPLATE,
         mediaType: 'text',
       },
+      botOption9Enabled: true,
       botOption9Close: {
         text: 'Atendimento encerrado. Caso precise de algo mais, mande uma mensagem. Tenha um ótimo dia!',
         mediaType: 'text',
@@ -835,6 +842,8 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
         mediaType: 'text',
       },
       botAiEnabled: false,
+      aiBillingMutationEnabled: false,
+      billingFeedbackEnabled: true,
       botAiPrimarySessionTenantId: '',
       botAiPrimaryPhoneNumber: '',
       botAiAdminNumbers: '',
@@ -927,6 +936,17 @@ export function ensureTenantWhatsappConfig(tenantId: string): WhatsappConfig {
       existing.botTrialBlockDays = 30;
     }
     if (existing.botAiEnabled === undefined) existing.botAiEnabled = false;
+    if (existing.botEnabled === undefined) existing.botEnabled = true;
+    if (existing.botOption1Enabled === undefined) existing.botOption1Enabled = true;
+    if (existing.botOption2Enabled === undefined) existing.botOption2Enabled = true;
+    if (existing.botOption3Enabled === undefined) existing.botOption3Enabled = true;
+    if (existing.botTrialFollowupEnabled === undefined) existing.botTrialFollowupEnabled = true;
+    if (existing.botOption0Enabled === undefined) existing.botOption0Enabled = true;
+    if (existing.botOption9Enabled === undefined) existing.botOption9Enabled = true;
+    if (existing.billingFeedbackEnabled === undefined) existing.billingFeedbackEnabled = true;
+    if (existing.aiBillingMutationEnabled === undefined) {
+      existing.aiBillingMutationEnabled = Boolean(existing.botAntiBanAiMutation);
+    }
     if (existing.botAiPrimarySessionTenantId === undefined) existing.botAiPrimarySessionTenantId = '';
     if (existing.botAiPrimaryPhoneNumber === undefined) existing.botAiPrimaryPhoneNumber = '';
     if (existing.botAiAdminNumbers === undefined) existing.botAiAdminNumbers = '';

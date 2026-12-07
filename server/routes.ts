@@ -72,6 +72,7 @@ import {
   connectBaileysSession,
   disconnectBaileysSession,
   getBaileysSessionStatus,
+  getBotDiagnostics,
   isBaileysConnected,
   listBaileysSessionsSnapshot,
   sendBaileysText,
@@ -4085,6 +4086,15 @@ export function createApiRouter(): express.Router {
 
     resetBotSessionForNewCharge(tenantId, customer.whatsapp);
 
+    const preInvoice = upsertInvoiceForCharge({
+      tenantId,
+      customer,
+      planId: customer.planId,
+      charge,
+      stage: 'MANUAL',
+      whatsappSent: isBaileysConnected(tenantId),
+    });
+
     const delivery = await sendWhatsappText({
       config: wpp,
       toWhatsapp: customer.whatsapp,
@@ -4092,14 +4102,9 @@ export function createApiRouter(): express.Router {
     });
     const deliveredViaLiveApi = delivery.delivered;
 
-    upsertInvoiceForCharge({
-      tenantId,
-      customer,
-      planId: customer.planId,
-      charge,
-      stage: 'MANUAL',
-      whatsappSent: deliveredViaLiveApi,
-    });
+    preInvoice.whatsappSent = deliveredViaLiveApi;
+    preInvoice.updatedAt = new Date().toISOString();
+    persistStore();
 
     const log = addIntegrationLog({
       tenantId,
@@ -5413,69 +5418,79 @@ export function createApiRouter(): express.Router {
     res.json(result);
   });
 
+  const serializeWhatsappConfig = (tenantId: string, config: ReturnType<typeof ensureTenantWhatsappConfig>) => ({
+    id: config.id,
+    tenantId: config.tenantId,
+    apiUrl: config.apiUrl,
+    hasApiKey: Boolean(config.apiKeyEnc),
+    apiKeyMasked: maskSecret(config.apiKeyEnc),
+    hasWebhookSecret: Boolean(config.webhookSecretEnc),
+    webhookSecretMasked: maskSecret(config.webhookSecretEnc || ''),
+    hasGeminiApiKey: Boolean(config.geminiApiKeyEnc),
+    geminiApiKeyMasked: maskSecret(config.geminiApiKeyEnc || ''),
+    webhookUrl: `/api/webhooks/evolution/${tenantId}`,
+    instanceName: config.instanceName,
+    active: config.active,
+    botEnabled: config.botEnabled !== false,
+    autoCollectionEnabled: config.autoCollectionEnabled !== false,
+    botTriggerRule: config.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH',
+    botExactMatchKeywords: config.botExactMatchKeywords ?? DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
+    billingMessageTemplate: config.billingMessageTemplate,
+    defaultBillingMessageTemplate: DEFAULT_BILLING_MESSAGE_TEMPLATE,
+    renewalReceiptTemplate: config.renewalReceiptTemplate || '',
+    invoiceCanceledTemplate: config.invoiceCanceledTemplate ?? DEFAULT_INVOICE_CANCELED_TEMPLATE,
+    reminderDaysBefore: config.reminderDaysBefore,
+    antiBanLevel: config.antiBanLevel || 'REINFORCED',
+    botWelcomeMessage: config.botWelcomeMessage || null,
+    botOption1Enabled: config.botOption1Enabled !== false,
+    botOption1Renew: config.botOption1Renew || null,
+    botOption2Enabled: config.botOption2Enabled !== false,
+    botOption2Data: config.botOption2Data || null,
+    botOption3Enabled: config.botOption3Enabled !== false,
+    botTrialFollowupEnabled: config.botTrialFollowupEnabled !== false,
+    botOption3Trial: config.botOption3Trial || null,
+    botOption3TrialBlocked: config.botOption3TrialBlocked || null,
+    botTrialActionName: config.botTrialActionName || 'create_test',
+    botTrialPackageId: config.botTrialPackageId || '',
+    botTrialBlockDays: config.botTrialBlockDays ?? 30,
+    botOption0Enabled: config.botOption0Enabled !== false,
+    botOption0Handoff: config.botOption0Handoff || null,
+    humanAgentWhatsapp: config.humanAgentWhatsapp || '',
+    humanAgentTemplate: config.humanAgentTemplate || {
+      text: DEFAULT_HUMAN_AGENT_TEMPLATE,
+      mediaType: 'text',
+    },
+    botOption9Enabled: config.botOption9Enabled !== false,
+    botOption9Close: config.botOption9Close || null,
+    botFallback: config.botFallback || null,
+    botAiEnabled: Boolean(config.botAiEnabled),
+    aiBillingMutationEnabled: Boolean(config.aiBillingMutationEnabled),
+    billingFeedbackEnabled: config.billingFeedbackEnabled !== false,
+    botAiPrimarySessionTenantId: config.botAiPrimarySessionTenantId || 'CURRENT',
+    botAiPrimaryPhoneNumber: config.botAiPrimaryPhoneNumber || '',
+    botAiAdminNumbers: config.botAiAdminNumbers || '',
+    botAiDailyLimit: config.botAiDailyLimit ?? 30,
+    botOption5DeniedMessage: config.botOption5DeniedMessage || {
+      text: DEFAULT_OPTION5_DENIED_TEMPLATE,
+      mediaType: 'text',
+    },
+    botAiWelcomeMessage: config.botAiWelcomeMessage || {
+      text: DEFAULT_BOT_AI_WELCOME_TEMPLATE,
+      mediaType: 'text',
+    },
+    botAiSystemContext: config.botAiSystemContext || DEFAULT_AI_SYSTEM_CONTEXT,
+    botAntiBanAiMutation: Boolean(config.aiBillingMutationEnabled),
+    defaultAiSystemContext: DEFAULT_AI_SYSTEM_CONTEXT,
+    updatedAt: config.updatedAt,
+    baileys: getBaileysSessionStatus(tenantId),
+  });
+
   // GET /api/whatsapp/config
   router.get('/whatsapp/config', (req: AuthenticatedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const config = ensureTenantWhatsappConfig(tenantId);
     res.json({
-      config: {
-        id: config.id,
-        tenantId: config.tenantId,
-        apiUrl: config.apiUrl,
-        hasApiKey: Boolean(config.apiKeyEnc),
-        apiKeyMasked: maskSecret(config.apiKeyEnc),
-        hasWebhookSecret: Boolean(config.webhookSecretEnc),
-        webhookSecretMasked: maskSecret(config.webhookSecretEnc || ''),
-        hasGeminiApiKey: Boolean(config.geminiApiKeyEnc),
-        geminiApiKeyMasked: maskSecret(config.geminiApiKeyEnc || ''),
-        webhookUrl: `/api/webhooks/evolution/${tenantId}`,
-        instanceName: config.instanceName,
-        active: config.active,
-        autoCollectionEnabled: config.autoCollectionEnabled !== false,
-        botTriggerRule: config.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH',
-        botExactMatchKeywords: config.botExactMatchKeywords ?? DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
-        billingMessageTemplate: config.billingMessageTemplate,
-        defaultBillingMessageTemplate: DEFAULT_BILLING_MESSAGE_TEMPLATE,
-        renewalReceiptTemplate: config.renewalReceiptTemplate || '',
-        invoiceCanceledTemplate: config.invoiceCanceledTemplate ?? DEFAULT_INVOICE_CANCELED_TEMPLATE,
-        reminderDaysBefore: config.reminderDaysBefore,
-        antiBanLevel: config.antiBanLevel || 'REINFORCED',
-        botWelcomeMessage: config.botWelcomeMessage || null,
-        botOption1Renew: config.botOption1Renew || null,
-        botOption2Data: config.botOption2Data || null,
-        botOption3Trial: config.botOption3Trial || null,
-        botOption3TrialBlocked: config.botOption3TrialBlocked || null,
-        botTrialActionName: config.botTrialActionName || 'create_test',
-        botTrialPackageId: config.botTrialPackageId || '',
-        botTrialBlockDays: config.botTrialBlockDays ?? 30,
-        botOption0Handoff: config.botOption0Handoff || null,
-        humanAgentWhatsapp: config.humanAgentWhatsapp || '',
-        humanAgentTemplate: config.humanAgentTemplate || {
-          text: DEFAULT_HUMAN_AGENT_TEMPLATE,
-          mediaType: 'text',
-        },
-        botOption9Close: config.botOption9Close || null,
-        botFallback: config.botFallback || null,
-        botAiEnabled: Boolean(config.botAiEnabled),
-        aiBillingMutationEnabled: Boolean(config.aiBillingMutationEnabled),
-        botAiPrimarySessionTenantId: config.botAiPrimarySessionTenantId || 'CURRENT',
-        botAiPrimaryPhoneNumber: config.botAiPrimaryPhoneNumber || '',
-        botAiAdminNumbers: config.botAiAdminNumbers || '',
-        botAiDailyLimit: config.botAiDailyLimit ?? 30,
-        botOption5DeniedMessage: config.botOption5DeniedMessage || {
-          text: DEFAULT_OPTION5_DENIED_TEMPLATE,
-          mediaType: 'text',
-        },
-        botAiWelcomeMessage: config.botAiWelcomeMessage || {
-          text: DEFAULT_BOT_AI_WELCOME_TEMPLATE,
-          mediaType: 'text',
-        },
-        botAiSystemContext: config.botAiSystemContext || DEFAULT_AI_SYSTEM_CONTEXT,
-        botAntiBanAiMutation: Boolean(config.botAntiBanAiMutation),
-        defaultAiSystemContext: DEFAULT_AI_SYSTEM_CONTEXT,
-        updatedAt: config.updatedAt,
-        baileys: getBaileysSessionStatus(tenantId),
-      },
+      config: serializeWhatsappConfig(tenantId, config),
     });
   });
 
@@ -5514,8 +5529,30 @@ export function createApiRouter(): express.Router {
       config.instanceName = String(req.body.instanceName).trim() || 'principal';
     }
     if (req.body?.active !== undefined) config.active = Boolean(req.body.active);
+    if (req.body?.botEnabled !== undefined) config.botEnabled = Boolean(req.body.botEnabled);
     if (req.body?.autoCollectionEnabled !== undefined) {
       config.autoCollectionEnabled = Boolean(req.body.autoCollectionEnabled);
+    }
+    if (req.body?.botOption1Enabled !== undefined) {
+      config.botOption1Enabled = Boolean(req.body.botOption1Enabled);
+    }
+    if (req.body?.botOption2Enabled !== undefined) {
+      config.botOption2Enabled = Boolean(req.body.botOption2Enabled);
+    }
+    if (req.body?.botOption3Enabled !== undefined) {
+      config.botOption3Enabled = Boolean(req.body.botOption3Enabled);
+    }
+    if (req.body?.botTrialFollowupEnabled !== undefined) {
+      config.botTrialFollowupEnabled = Boolean(req.body.botTrialFollowupEnabled);
+    }
+    if (req.body?.botOption0Enabled !== undefined) {
+      config.botOption0Enabled = Boolean(req.body.botOption0Enabled);
+    }
+    if (req.body?.botOption9Enabled !== undefined) {
+      config.botOption9Enabled = Boolean(req.body.botOption9Enabled);
+    }
+    if (req.body?.billingFeedbackEnabled !== undefined) {
+      config.billingFeedbackEnabled = Boolean(req.body.billingFeedbackEnabled);
     }
     if (req.body?.billingMessageTemplate !== undefined) {
       config.billingMessageTemplate = String(req.body.billingMessageTemplate);
@@ -5601,6 +5638,10 @@ export function createApiRouter(): express.Router {
     }
     if (req.body?.aiBillingMutationEnabled !== undefined) {
       config.aiBillingMutationEnabled = Boolean(req.body.aiBillingMutationEnabled);
+      config.botAntiBanAiMutation = config.aiBillingMutationEnabled;
+    } else if (req.body?.botAntiBanAiMutation !== undefined) {
+      config.aiBillingMutationEnabled = Boolean(req.body.botAntiBanAiMutation);
+      config.botAntiBanAiMutation = config.aiBillingMutationEnabled;
     }
     if (req.body?.botAiPrimarySessionTenantId !== undefined) {
       config.botAiPrimarySessionTenantId =
@@ -5634,9 +5675,6 @@ export function createApiRouter(): express.Router {
       const ctx = String(req.body.botAiSystemContext || '').trim();
       config.botAiSystemContext = ctx || DEFAULT_AI_SYSTEM_CONTEXT;
     }
-    if (req.body?.botAntiBanAiMutation !== undefined) {
-      config.botAntiBanAiMutation = Boolean(req.body.botAntiBanAiMutation);
-    }
 
     config.updatedAt = new Date().toISOString();
     persistStore();
@@ -5646,76 +5684,20 @@ export function createApiRouter(): express.Router {
       action: 'UPDATE_WHATSAPP_CONFIG',
       engine: 'WHATSAPP_BAILEYS',
       status: 'SUCCESS',
-      summary: `Configurações e templates do WhatsApp (Baileys) atualizados (${config.active ? 'Ativo' : 'Inativo'}).`,
+      summary: `Configurações e templates do WhatsApp (Baileys) atualizados (Canal: ${config.active ? 'Ativo' : 'Inativo'}, Chatbot: ${config.botEnabled !== false ? 'Ativo' : 'Inativo'}).`,
       durationMs: 22,
       sandbox: false,
       errorScreenshot: null,
       metadata: {
         instanceName: config.instanceName,
         active: config.active,
+        botEnabled: config.botEnabled !== false,
         botAiEnabled: Boolean(config.botAiEnabled),
       },
     });
 
     res.json({
-      config: {
-        id: config.id,
-        tenantId: config.tenantId,
-        apiUrl: config.apiUrl,
-        hasApiKey: Boolean(config.apiKeyEnc),
-        apiKeyMasked: maskSecret(config.apiKeyEnc),
-        hasWebhookSecret: Boolean(config.webhookSecretEnc),
-        webhookSecretMasked: maskSecret(config.webhookSecretEnc || ''),
-        hasGeminiApiKey: Boolean(config.geminiApiKeyEnc),
-        geminiApiKeyMasked: maskSecret(config.geminiApiKeyEnc || ''),
-        webhookUrl: `/api/webhooks/evolution/${tenantId}`,
-        instanceName: config.instanceName,
-        active: config.active,
-        autoCollectionEnabled: config.autoCollectionEnabled !== false,
-        botTriggerRule: config.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH',
-        botExactMatchKeywords: config.botExactMatchKeywords ?? DEFAULT_BOT_EXACT_MATCH_KEYWORDS,
-        billingMessageTemplate: config.billingMessageTemplate,
-        defaultBillingMessageTemplate: DEFAULT_BILLING_MESSAGE_TEMPLATE,
-        renewalReceiptTemplate: config.renewalReceiptTemplate || '',
-        invoiceCanceledTemplate: config.invoiceCanceledTemplate ?? DEFAULT_INVOICE_CANCELED_TEMPLATE,
-        reminderDaysBefore: config.reminderDaysBefore,
-        antiBanLevel: config.antiBanLevel || 'REINFORCED',
-        botWelcomeMessage: config.botWelcomeMessage || null,
-        botOption1Renew: config.botOption1Renew || null,
-        botOption2Data: config.botOption2Data || null,
-        botOption3Trial: config.botOption3Trial || null,
-        botOption3TrialBlocked: config.botOption3TrialBlocked || null,
-        botTrialActionName: config.botTrialActionName || 'create_test',
-        botTrialPackageId: config.botTrialPackageId || '',
-        botTrialBlockDays: config.botTrialBlockDays ?? 30,
-        botOption0Handoff: config.botOption0Handoff || null,
-        humanAgentWhatsapp: config.humanAgentWhatsapp || '',
-        humanAgentTemplate: config.humanAgentTemplate || {
-          text: DEFAULT_HUMAN_AGENT_TEMPLATE,
-          mediaType: 'text',
-        },
-        botOption9Close: config.botOption9Close || null,
-        botFallback: config.botFallback || null,
-        botAiEnabled: Boolean(config.botAiEnabled),
-        aiBillingMutationEnabled: Boolean(config.aiBillingMutationEnabled),
-        botAiPrimarySessionTenantId: config.botAiPrimarySessionTenantId || 'CURRENT',
-        botAiPrimaryPhoneNumber: config.botAiPrimaryPhoneNumber || '',
-        botAiAdminNumbers: config.botAiAdminNumbers || '',
-        botAiDailyLimit: config.botAiDailyLimit ?? 30,
-        botOption5DeniedMessage: config.botOption5DeniedMessage || {
-          text: DEFAULT_OPTION5_DENIED_TEMPLATE,
-          mediaType: 'text',
-        },
-        botAiWelcomeMessage: config.botAiWelcomeMessage || {
-          text: DEFAULT_BOT_AI_WELCOME_TEMPLATE,
-          mediaType: 'text',
-        },
-        botAiSystemContext: config.botAiSystemContext || DEFAULT_AI_SYSTEM_CONTEXT,
-        botAntiBanAiMutation: Boolean(config.botAntiBanAiMutation),
-        defaultAiSystemContext: DEFAULT_AI_SYSTEM_CONTEXT,
-        updatedAt: config.updatedAt,
-        baileys: getBaileysSessionStatus(tenantId),
-      },
+      config: serializeWhatsappConfig(tenantId, config),
     });
   });
 
@@ -5749,15 +5731,108 @@ export function createApiRouter(): express.Router {
       return;
     }
     alert.status = 'RESOLVED';
-    const session = db.whatsappBotSessions.find(
-      (s) => s.tenantId === tenantId && s.whatsappNormalized === alert.whatsappNormalized,
-    );
-    if (session && req.body?.resumeBot) {
-      session.pausedUntil = null;
-      session.humanHandoffUntil = null;
+    if (req.body?.resumeBot) {
+      for (const session of db.whatsappBotSessions) {
+        if (
+          session.tenantId === tenantId &&
+          whatsappNumbersMatch(session.whatsappNormalized, alert.whatsappNormalized)
+        ) {
+          session.pausedUntil = null;
+          session.humanHandoffUntil = null;
+          session.sessionClosedAt = null;
+        }
+      }
     }
     persistStore();
     res.json({ item: alert });
+  });
+
+  // GET /api/whatsapp/bot-diagnostics
+  router.get('/whatsapp/bot-diagnostics', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const config = ensureTenantWhatsappConfig(tenantId);
+    const baileys = getBaileysSessionStatus(tenantId);
+    const nowMs = Date.now();
+
+    const pausedSessions = db.whatsappBotSessions
+      .filter((s) => s.tenantId === tenantId)
+      .filter((s) => {
+        const handoffActive = Boolean(
+          s.humanHandoffUntil && new Date(s.humanHandoffUntil).getTime() > nowMs,
+        );
+        const pausedActive = Boolean(s.pausedUntil && new Date(s.pausedUntil).getTime() > nowMs);
+        const closed = Boolean(s.sessionClosedAt);
+        return handoffActive || pausedActive || closed;
+      })
+      .map((s) => {
+        const customer = db.customers.find(
+          (c) =>
+            c.tenantId === tenantId &&
+            isCustomerNotDeleted(c) &&
+            whatsappNumbersMatch(c.whatsapp, s.whatsappNormalized),
+        );
+        const handoffActive = Boolean(
+          s.humanHandoffUntil && new Date(s.humanHandoffUntil).getTime() > nowMs,
+        );
+        const pausedActive = Boolean(s.pausedUntil && new Date(s.pausedUntil).getTime() > nowMs);
+        const reason = handoffActive
+          ? 'Atendimento humano manual (2h)'
+          : pausedActive
+            ? 'Pausa após Opção 0 (4h)'
+            : 'Sessão encerrada (Opção 9)';
+        return {
+          id: s.id,
+          whatsappNormalized: s.whatsappNormalized,
+          customerName: customer?.name || s.whatsappNormalized,
+          pausedUntil: s.pausedUntil || null,
+          humanHandoffUntil: s.humanHandoffUntil || null,
+          sessionClosedAt: s.sessionClosedAt || null,
+          lastInteractionAt: s.lastInteractionAt,
+          reason,
+        };
+      })
+      .sort((a, b) => b.lastInteractionAt.localeCompare(a.lastInteractionAt));
+
+    res.json({
+      diagnostics: getBotDiagnostics(tenantId),
+      pausedSessions,
+      botHealth: {
+        baileysStatus: baileys.status,
+        active: config.active,
+        botEnabled: config.botEnabled !== false,
+        botTriggerRule: config.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH',
+        pausedCount: pausedSessions.length,
+      },
+    });
+  });
+
+  // POST /api/whatsapp/bot-sessions/unpause
+  router.post('/whatsapp/bot-sessions/unpause', (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const db = getDb();
+    const targetPhone = req.body?.whatsappNormalized
+      ? String(req.body.whatsappNormalized).trim()
+      : '';
+    let clearedCount = 0;
+
+    for (const session of db.whatsappBotSessions) {
+      if (session.tenantId !== tenantId) continue;
+      if (targetPhone && !whatsappNumbersMatch(session.whatsappNormalized, targetPhone)) continue;
+
+      if (session.pausedUntil || session.humanHandoffUntil || session.sessionClosedAt) {
+        session.pausedUntil = null;
+        session.humanHandoffUntil = null;
+        session.sessionClosedAt = null;
+        clearedCount += 1;
+      }
+    }
+
+    if (clearedCount > 0) {
+      persistStore();
+    }
+
+    res.json({ ok: true, clearedCount });
   });
 
   // =========================================================================

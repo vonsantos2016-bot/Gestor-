@@ -62,6 +62,124 @@ const runtimes = new Map<string, TenantSessionRuntime>();
 export const sentBotMessageIds = new Set<string>();
 const MAX_BOT_IMAGE_BYTES = 8 * 1024 * 1024;
 
+export interface BotDiagnosticEntry {
+  id: string;
+  at: string;
+  remoteJid: string;
+  resolvedPhone: string;
+  textPreview: string;
+  outcome: 'REPLIED' | 'IGNORED' | 'ERROR' | 'HANDOFF_PAUSE';
+  reason: string;
+}
+
+const botDiagnostics = new Map<string, BotDiagnosticEntry[]>();
+
+function recordBotDiagnostic(
+  tenantId: string,
+  entry: Omit<BotDiagnosticEntry, 'id' | 'at'>,
+): void {
+  const list = botDiagnostics.get(tenantId) || [];
+  list.unshift({
+    id: `diag_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    at: new Date().toISOString(),
+    ...entry,
+  });
+  if (list.length > 30) {
+    list.length = 30;
+  }
+  botDiagnostics.set(tenantId, list);
+}
+
+export function getBotDiagnostics(tenantId: string): BotDiagnosticEntry[] {
+  return botDiagnostics.get(tenantId) || [];
+}
+
+export function unwrapBaileysMessageContent(rawMessage: any): any {
+  let current = rawMessage;
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth += 1) {
+    if (current.ephemeralMessage?.message) {
+      current = current.ephemeralMessage.message;
+      continue;
+    }
+    if (current.viewOnceMessage?.message) {
+      current = current.viewOnceMessage.message;
+      continue;
+    }
+    if (current.viewOnceMessageV2?.message) {
+      current = current.viewOnceMessageV2.message;
+      continue;
+    }
+    if (current.viewOnceMessageV2Extension?.message) {
+      current = current.viewOnceMessageV2Extension.message;
+      continue;
+    }
+    if (current.documentWithCaptionMessage?.message) {
+      current = current.documentWithCaptionMessage.message;
+      continue;
+    }
+    if (current.deviceSentMessage?.message) {
+      current = current.deviceSentMessage.message;
+      continue;
+    }
+    if (current.associatedChildMessage?.message) {
+      current = current.associatedChildMessage.message;
+      continue;
+    }
+    if (current.editedMessage?.message?.protocolMessage?.editedMessage) {
+      current = current.editedMessage.message.protocolMessage.editedMessage;
+      continue;
+    }
+    if (current.editedMessage?.message) {
+      current = current.editedMessage.message;
+      continue;
+    }
+    break;
+  }
+  return current;
+}
+
+export function extractBaileysMessageContent(rawMessage: any): {
+  text: string;
+  imageMessage: any;
+} {
+  const m = unwrapBaileysMessageContent(rawMessage);
+  if (!m || typeof m !== 'object') {
+    return { text: '', imageMessage: undefined };
+  }
+
+  let interactiveText = '';
+  if (m.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson) {
+    try {
+      const parsed = JSON.parse(m.interactiveResponseMessage.nativeFlowResponseMessage.paramsJson);
+      interactiveText = String(parsed?.id || parsed?.display_text || '').trim();
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+
+  const text = String(
+    m.conversation ||
+      m.extendedTextMessage?.text ||
+      m.imageMessage?.caption ||
+      m.videoMessage?.caption ||
+      m.documentMessage?.caption ||
+      m.buttonsResponseMessage?.selectedDisplayText ||
+      m.buttonsResponseMessage?.selectedButtonId ||
+      m.templateButtonReplyMessage?.selectedDisplayText ||
+      m.templateButtonReplyMessage?.selectedId ||
+      m.listResponseMessage?.title ||
+      m.listResponseMessage?.singleSelectReply?.selectedRowId ||
+      m.interactiveResponseMessage?.body?.text ||
+      interactiveText ||
+      '',
+  );
+
+  return {
+    text,
+    imageMessage: m.imageMessage,
+  };
+}
+
 function generateBotMessageId(): string {
   const id = `BOT_${Date.now()}_${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
   sentBotMessageIds.add(id);
@@ -251,24 +369,42 @@ export function enqueueBotTaskWithResult<T>(
   });
 }
 
+const QUEUE_TASK_TIMEOUT_MS = 65000;
+
 async function processQueue(tenantId: string) {
   const entry = sessionQueues.get(tenantId);
   if (!entry || entry.processing) return;
   entry.processing = true;
 
-  while (entry.queue.length > 0) {
-    const nextTask = entry.queue.shift();
-    if (nextTask) {
-      try {
-        await nextTask.run();
-      } catch (err) {
-        console.error('Error processing chatbot task in queue:', err);
+  try {
+    while (entry.queue.length > 0) {
+      const nextTask = entry.queue.shift();
+      if (nextTask) {
+        let timeoutHandle: NodeJS.Timeout | undefined;
+        try {
+          await Promise.race([
+            nextTask.run(),
+            new Promise<void>((_, reject) => {
+              timeoutHandle = setTimeout(() => {
+                reject(new Error('Timeout na fila de atendimento WhatsApp (65s)'));
+              }, QUEUE_TASK_TIMEOUT_MS);
+            }),
+          ]);
+        } catch (err) {
+          console.error('Error processing chatbot task in queue:', err);
+        } finally {
+          if (timeoutHandle) clearTimeout(timeoutHandle);
+        }
+        const breathingMs = Math.floor(2000 + Math.random() * 2000);
+        await new Promise((r) => setTimeout(r, breathingMs));
       }
-      const breathingMs = Math.floor(2000 + Math.random() * 2000);
-      await new Promise((r) => setTimeout(r, breathingMs));
+    }
+  } finally {
+    entry.processing = false;
+    if (entry.queue.length > 0) {
+      void processQueue(tenantId);
     }
   }
-  entry.processing = false;
 }
 
 export function isBotQueueBusy(tenantId: string): boolean {
@@ -344,12 +480,35 @@ export interface HumanizedResponseParams {
   antiBanLevel?: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY';
 }
 
+async function safeSendPresenceUpdate(
+  sock: WASocket,
+  type: 'composing' | 'recording' | 'paused',
+  jid: string,
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      sock.sendPresenceUpdate(type, jid),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 1800);
+      }),
+    ]);
+  } catch {
+    // ignore transient presence errors (e.g. @lid JIDs)
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function enviarRespostaHumanizada(params: HumanizedResponseParams): Promise<void> {
   const { sock, remoteJid, msgKey, text, mediaType = 'text', mediaUrl, antiBanLevel = 'REINFORCED' } = params;
 
   if (msgKey) {
     try {
-      await sock.readMessages([msgKey]);
+      await Promise.race([
+        sock.readMessages([msgKey]),
+        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+      ]);
     } catch {
       // ignore
     }
@@ -366,9 +525,9 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
 
   if (mediaType === 'audio' || mediaUrl?.match(/\.(mp3|ogg|wav|m4a)$/i)) {
     const recordingMs = Math.floor((4000 + Math.random() * 5000) * speedMultiplier);
-    await sock.sendPresenceUpdate('recording', remoteJid);
+    await safeSendPresenceUpdate(sock, 'recording', remoteJid);
     await new Promise((r) => setTimeout(r, recordingMs));
-    await sock.sendPresenceUpdate('paused', remoteJid);
+    await safeSendPresenceUpdate(sock, 'paused', remoteJid);
 
     if (mediaUrl) {
       try {
@@ -389,10 +548,10 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
       }
     }
     if (parsedText) {
-      await sock.sendPresenceUpdate('composing', remoteJid);
+      await safeSendPresenceUpdate(sock, 'composing', remoteJid);
       const typingMs = Math.min(14000, Math.max(2500, parsedText.length * 60 * speedMultiplier));
       await new Promise((r) => setTimeout(r, typingMs));
-      await sock.sendPresenceUpdate('paused', remoteJid);
+      await safeSendPresenceUpdate(sock, 'paused', remoteJid);
       const botMsgId = generateBotMessageId();
       const sent = await sock.sendMessage(remoteJid, { text: parsedText }, { messageId: botMsgId });
       trackSentMessage(sent);
@@ -402,9 +561,9 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
 
   if (mediaType === 'image' || mediaUrl?.match(/\.(jpg|jpeg|png|webp)$/i)) {
     const compMs = Math.floor((2500 + Math.random() * 2500) * speedMultiplier);
-    await sock.sendPresenceUpdate('composing', remoteJid);
+    await safeSendPresenceUpdate(sock, 'composing', remoteJid);
     await new Promise((r) => setTimeout(r, compMs));
-    await sock.sendPresenceUpdate('paused', remoteJid);
+    await safeSendPresenceUpdate(sock, 'paused', remoteJid);
 
     if (mediaUrl) {
       try {
@@ -429,9 +588,9 @@ export async function enviarRespostaHumanizada(params: HumanizedResponseParams):
   const speedPerChar = 50 + Math.random() * 25;
   const typingMs = Math.min(14000, Math.max(2500, charCount * speedPerChar * speedMultiplier));
 
-  await sock.sendPresenceUpdate('composing', remoteJid);
+  await safeSendPresenceUpdate(sock, 'composing', remoteJid);
   await new Promise((r) => setTimeout(r, typingMs));
-  await sock.sendPresenceUpdate('paused', remoteJid);
+  await safeSendPresenceUpdate(sock, 'paused', remoteJid);
 
   const botMsgId = generateBotMessageId();
   const sent = await sock.sendMessage(remoteJid, { text: parsedText }, { messageId: botMsgId });
@@ -642,6 +801,39 @@ export async function connectBaileysSession(
   return toSnapshot(rt);
 }
 
+async function resolvePhoneSourceJid(sock: WASocket, msgKey: any): Promise<string> {
+  const replyJid = String(msgKey?.remoteJid || '');
+  const alt =
+    String(msgKey?.remoteJidAlt || '').trim() ||
+    String(msgKey?.senderPn || '').trim() ||
+    String(msgKey?.participantAlt || '').trim();
+  if (alt && !alt.endsWith('@lid')) {
+    return alt;
+  }
+  if (replyJid.endsWith('@lid')) {
+    try {
+      const lidMapping = (sock as any)?.signalRepository?.lidMapping;
+      if (lidMapping && typeof lidMapping.getPNForLID === 'function') {
+        let timer: NodeJS.Timeout | undefined;
+        const mappedPn = await Promise.race([
+          lidMapping.getPNForLID(replyJid),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), 1200);
+          }),
+        ]).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+        if (typeof mappedPn === 'string' && mappedPn.trim() && !mappedPn.endsWith('@lid')) {
+          return mappedPn.trim();
+        }
+      }
+    } catch {
+      // ignore lid lookup failure
+    }
+  }
+  return alt || replyJid;
+}
+
 export async function handleBaileysMessagesUpsert(params: {
   tenantId: string;
   rt?: TenantSessionRuntime;
@@ -652,7 +844,16 @@ export async function handleBaileysMessagesUpsert(params: {
   const rt = params.rt || getOrInitRuntime(tenantId);
   if (upsert.type !== 'notify') return;
   const wpp = ensureTenantWhatsappConfig(tenantId);
-  if (!wpp.active) return;
+  if (!wpp.active) {
+    recordBotDiagnostic(tenantId, {
+      remoteJid: '-',
+      resolvedPhone: '-',
+      textPreview: '',
+      outcome: 'IGNORED',
+      reason: 'WHATSAPP_INACTIVE: Canal WhatsApp (wpp.active) está desativado.',
+    });
+    return;
+  }
 
   const queuedTasks: Promise<void>[] = [];
 
@@ -660,8 +861,7 @@ export async function handleBaileysMessagesUpsert(params: {
     if (!msg?.key) continue;
     const msgId = String(msg.key.id || '');
     const replyJid = msg.key.remoteJid || '';
-    const phoneSourceJid =
-      (msg.key as { remoteJidAlt?: string }).remoteJidAlt || replyJid;
+    const phoneSourceJid = await resolvePhoneSourceJid(sock, msg.key);
 
     if (msg.key.fromMe) {
       // Echo de mensagem enviada pelo próprio bot: ignora silenciosamente sem criar pausa
@@ -691,8 +891,7 @@ export async function handleBaileysMessagesUpsert(params: {
             targetPhoneDigits &&
             whatsappNumbersMatch(targetPhoneDigits, connectedOwnerPhone)),
       );
-      const isUnmappedLid =
-        replyJid.endsWith('@lid') && !(msg.key as { remoteJidAlt?: string }).remoteJidAlt;
+      const isUnmappedLid = phoneSourceJid.endsWith('@lid');
 
       if (!isSelfChat && !isUnmappedLid && targetPhoneDigits.length >= 10) {
         const whatsappNormalized = normalizeBrWhatsapp(targetPhoneDigits);
@@ -725,6 +924,13 @@ export async function handleBaileysMessagesUpsert(params: {
             session.lastInteractionAt = nowIso;
           }
           persistStore();
+          recordBotDiagnostic(tenantId, {
+            remoteJid: replyJid,
+            resolvedPhone: whatsappNormalized,
+            textPreview: '(Mensagem manual do dono)',
+            outcome: 'HANDOFF_PAUSE',
+            reason: 'FROM_ME_HANDOFF: Pausa automática de 2h ativada após resposta manual.',
+          });
         }
       }
       continue;
@@ -752,24 +958,21 @@ export async function handleBaileysMessagesUpsert(params: {
     const isFromMeSelfChat = false;
     const effectiveRemoteJid = phoneSourceJid;
 
-    const m = msg.message;
-    const incomingText =
-      m?.conversation ||
-      m?.extendedTextMessage?.text ||
-      m?.imageMessage?.caption ||
-      m?.videoMessage?.caption ||
-      m?.buttonsResponseMessage?.selectedDisplayText ||
-      m?.listResponseMessage?.title ||
-      '';
+    const extracted = extractBaileysMessageContent(msg.message);
+    const incomingText = extracted.text;
+    const unwrappedImageMsg = extracted.imageMessage;
 
     const aiActiveOnSession = Boolean(
       resolveEffectiveAiConfig(tenantId, connectedOwnerPhone, sock.user?.id),
     );
-    const chatInAiMode = aiActiveOnSession && isChatInAiSupportMode(tenantId, effectiveRemoteJid);
-    const hasImage = Boolean(m?.imageMessage);
+    const chatInAiMode =
+      wpp.botEnabled !== false &&
+      aiActiveOnSession &&
+      isChatInAiSupportMode(tenantId, effectiveRemoteJid);
+    const hasImage = Boolean(unwrappedImageMsg);
 
     const trimmedIncoming = incomingText.trim().toLowerCase();
-    if (!chatInAiMode && !msg.key.fromMe && trimmedIncoming) {
+    if (wpp.botEnabled !== false && !chatInAiMode && !msg.key.fromMe && trimmedIncoming) {
       const db = getDb();
       const cleanPhone = extractJidPhoneDigits(effectiveRemoteJid) || effectiveRemoteJid.replace(/\D/g, '');
 
@@ -811,6 +1014,13 @@ export async function handleBaileysMessagesUpsert(params: {
           )
           .catch(() => undefined);
         trackSentMessage(sent);
+        recordBotDiagnostic(tenantId, {
+          remoteJid: replyJid,
+          resolvedPhone: cleanPhone,
+          textPreview: incomingText.slice(0, 60),
+          outcome: 'REPLIED',
+          reason: 'CAMPAIGN_OPT_OUT',
+        });
         continue;
       }
 
@@ -851,6 +1061,13 @@ export async function handleBaileysMessagesUpsert(params: {
                 .sendMessage(replyJid, { text: autoReply }, { messageId: botMsgId })
                 .catch(() => undefined);
               trackSentMessage(sent);
+              recordBotDiagnostic(tenantId, {
+                remoteJid: replyJid,
+                resolvedPhone: cleanPhone,
+                textPreview: incomingText.slice(0, 60),
+                outcome: 'REPLIED',
+                reason: 'CAMPAIGN_KEYWORD_REPLY',
+              });
               handledCampaignReply = true;
               break;
             }
@@ -865,7 +1082,7 @@ export async function handleBaileysMessagesUpsert(params: {
     if (!incomingText.trim() && !(hasImage && chatInAiMode)) continue;
 
     const startedAt = Date.now();
-    const imageMimeType = m?.imageMessage?.mimetype || 'image/jpeg';
+    const imageMimeType = unwrappedImageMsg?.mimetype || 'image/jpeg';
 
     const taskPromise = enqueueBotTaskWithResult(tenantId, async () => {
       let imageBuffer: Buffer | undefined;
@@ -904,7 +1121,16 @@ export async function handleBaileysMessagesUpsert(params: {
         });
         imageBuffer = undefined;
 
-        if (result.ignored || !result.replyText) return;
+        if (result.ignored || !result.replyText) {
+          recordBotDiagnostic(tenantId, {
+            remoteJid: replyJid,
+            resolvedPhone: result.whatsappNormalized || extractJidPhoneDigits(effectiveRemoteJid),
+            textPreview: incomingText.slice(0, 60),
+            outcome: 'IGNORED',
+            reason: result.reason || 'IGNORED',
+          });
+          return;
+        }
 
         await enviarRespostaHumanizada({
           sock,
@@ -914,6 +1140,14 @@ export async function handleBaileysMessagesUpsert(params: {
           mediaType: result.mediaType || 'text',
           mediaUrl: result.mediaUrl || undefined,
           antiBanLevel: wpp.antiBanLevel || 'REINFORCED',
+        });
+
+        recordBotDiagnostic(tenantId, {
+          remoteJid: replyJid,
+          resolvedPhone: result.whatsappNormalized || extractJidPhoneDigits(effectiveRemoteJid),
+          textPreview: incomingText.slice(0, 60),
+          outcome: 'REPLIED',
+          reason: result.action || 'MENU',
         });
 
         logChatbotInteraction({
@@ -927,16 +1161,24 @@ export async function handleBaileysMessagesUpsert(params: {
         });
       } catch (err) {
         imageBuffer = undefined;
+        const errMsg = err instanceof Error ? err.message : 'erro desconhecido';
+        recordBotDiagnostic(tenantId, {
+          remoteJid: replyJid,
+          resolvedPhone: extractJidPhoneDigits(effectiveRemoteJid),
+          textPreview: incomingText.slice(0, 60),
+          outcome: 'ERROR',
+          reason: errMsg,
+        });
         addIntegrationLog({
           tenantId,
           action: 'WHATSAPP_BOT_ERROR',
           engine: 'WHATSAPP_BAILEYS',
           status: 'ERROR',
-          summary: `Erro ao processar mensagem no chatbot Baileys: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
+          summary: `Erro ao processar mensagem no chatbot Baileys: ${errMsg}`,
           durationMs: Date.now() - startedAt,
           sandbox: false,
           errorScreenshot: null,
-          metadata: { replyJid },
+          metadata: { replyJid, effectiveRemoteJid },
         });
       }
     }).catch(() => undefined);

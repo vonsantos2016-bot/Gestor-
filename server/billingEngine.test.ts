@@ -24,7 +24,16 @@ import {
   isWithinCampaignTimeWindow,
   parseSpintax,
 } from './campaignWorker.ts';
-import { injectAiMenuOptionIfEnabled, processWhatsappChatbotMessage } from './chatbot.ts';
+import {
+  extractBaileysMessageContent,
+  getBotDiagnostics,
+  handleBaileysMessagesUpsert,
+} from './baileysManager.ts';
+import {
+  filterDisabledMenuOptions,
+  injectAiMenuOptionIfEnabled,
+  processWhatsappChatbotMessage,
+} from './chatbot.ts';
 import { encryptSecret } from './crypto.ts';
 import {
   DEFAULT_BILLING_MESSAGE_TEMPLATE,
@@ -3871,14 +3880,290 @@ test('Baileys listener processa Opt-Out (SAIR), Feedbacks de cobrança e respeit
   assert.equal(isExplicitBillingOptOutMessage('oi'), false);
 });
 
+test('Baileys message unwrapping, @lid signalRepository lookup, and presence timeout resilience', async (t) => {
+  // 1. Unwraps ephemeral, viewOnceV2, buttons, interactive & document caption payloads
+  const ephemeralRes = extractBaileysMessageContent({
+    ephemeralMessage: {
+      message: {
+        viewOnceMessageV2: {
+          message: { extendedTextMessage: { text: 'menu' } },
+        },
+      },
+    },
+  });
+  assert.equal(ephemeralRes.text, 'menu');
 
+  const btnRes = extractBaileysMessageContent({
+    buttonsResponseMessage: { selectedDisplayText: '1', selectedButtonId: 'opt_1' },
+  });
+  assert.equal(btnRes.text, '1');
 
+  const docRes = extractBaileysMessageContent({
+    documentWithCaptionMessage: {
+      message: { documentMessage: { caption: 'oi' } },
+    },
+  });
+  assert.equal(docRes.text, 'oi');
 
+  // 2. handleBaileysMessagesUpsert resolves @lid -> PN and still sends reply even when sendPresenceUpdate rejects
+  const db = getDb();
+  const tenantId = newId('tnt_blid');
+  const now = new Date().toISOString();
 
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((item) => item.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((item) => item.tenantId !== tenantId);
+    db.logs = db.logs.filter((item) => item.tenantId !== tenantId);
+  });
 
+  db.tenants.push({
+    id: tenantId,
+    name: 'Baileys LID Resilience Tenant',
+    slug: `blid-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 2,
+    maxClients: 50,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: now,
+  });
 
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.active = true;
+  wpp.botEnabled = true;
+  wpp.antiBanLevel = 'MODERATE';
+  wpp.botTriggerRule = 'AFTER_COLLECTION_OR_EXACT_MATCH';
+  wpp.botExactMatchKeywords = 'oi, menu, teste';
 
+  const sentCalls: Array<{ jid: string; text: string }> = [];
+  const fakeSock = {
+    user: { id: '5571988887777:2@s.whatsapp.net', lid: '111222333444@lid' },
+    signalRepository: {
+      lidMapping: {
+        getPNForLID: async (lid: string) =>
+          lid === '999888777666@lid' ? '5511977778888@s.whatsapp.net' : null,
+      },
+    },
+    readMessages: async () => {
+      throw new Error('presence unavailable');
+    },
+    sendPresenceUpdate: async () => {
+      throw new Error('composing unavailable for lid');
+    },
+    sendMessage: async (jid: string, payload: { text?: string }) => {
+      sentCalls.push({ jid, text: payload.text || '' });
+      return { key: { id: `MOCK_SENT_${sentCalls.length}` } };
+    },
+  } as any;
 
+  await handleBaileysMessagesUpsert({
+    tenantId,
+    sock: fakeSock,
+    upsert: {
+      type: 'notify',
+      messages: [
+        {
+          key: {
+            id: 'INCOMING_LID_1',
+            remoteJid: '999888777666@lid',
+            fromMe: false,
+          },
+          pushName: 'Contato LID',
+          message: {
+            ephemeralMessage: {
+              message: { conversation: 'oi' },
+            },
+          },
+        },
+      ],
+    },
+  });
 
+  assert.equal(sentCalls.length, 1);
+  assert.equal(sentCalls[0]?.jid, '999888777666@lid');
+  assert.match(sentCalls[0]?.text || '', /1 — Renovar Assinatura/);
+  const diags = getBotDiagnostics(tenantId);
+  assert.equal(diags[0]?.outcome, 'REPLIED');
+  assert.equal(diags[0]?.resolvedPhone, '5511977778888');
+});
 
+test('Per-feature ON/OFF switches isolate Chatbot, Menu Options 1/2/3/0/9, and Billing Feedback capture', async (t) => {
+  const db = getDb();
+  const tenantId = newId('tnt_sw');
+  const serverId = newId('srv');
+  const planId = newId('pln');
+  const custId = newId('cus');
+  const now = new Date().toISOString();
 
+  t.after(() => {
+    db.tenants = db.tenants.filter((item) => item.id !== tenantId);
+    db.servers = db.servers.filter((item) => item.id !== serverId);
+    db.plans = db.plans.filter((item) => item.id !== planId);
+    db.customers = db.customers.filter((item) => item.id !== custId);
+    db.invoices = db.invoices.filter((item) => item.tenantId !== tenantId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((item) => item.tenantId !== tenantId);
+    db.whatsappBotSessions = db.whatsappBotSessions.filter((item) => item.tenantId !== tenantId);
+    db.billingFeedbacks = (db.billingFeedbacks || []).filter((item) => item.tenantId !== tenantId);
+    db.logs = db.logs.filter((item) => item.tenantId !== tenantId);
+  });
+
+  db.tenants.push({
+    id: tenantId,
+    name: 'Switch Control Tenant',
+    slug: `sw-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 2,
+    maxClients: 50,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2028-01-01T00:00:00Z',
+    createdAt: now,
+  });
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'srv-sw',
+    type: 'XTREAM_UI',
+    url: 'https://srv-sw.example.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 100,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: { usernameEnc: '', passwordEnc: '', apiKeyEnc: '', proxyEnc: '' },
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Plano Switch',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: 'PKG_SW',
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.customers.push({
+    id: custId,
+    tenantId,
+    serverId,
+    planId,
+    name: 'Ana Switch',
+    whatsapp: '5511966665555',
+    email: 'ana@example.com',
+    username: 'ana_sw',
+    passwordEnc: encryptSecret('pass_sw'),
+    status: 'EXPIRING',
+    expiresAt: '2027-02-01T12:00:00Z',
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  wpp.active = true;
+  wpp.botEnabled = false;
+  wpp.botTriggerRule = 'AFTER_COLLECTION_OR_EXACT_MATCH';
+
+  const jid = '5511966665555@s.whatsapp.net';
+
+  // 1. Chatbot OFF ignores menu triggers cleanly
+  const offRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: jid,
+    incomingText: 'oi',
+  });
+  assert.equal(offRes.ignored, true);
+  assert.ok(offRes.reason?.startsWith('CHATBOT_DISABLED'));
+
+  // 2. Enable bot, disable Option 1 & Option 3 -> Menu omits them automatically & direct '1' is not renewed
+  wpp.botEnabled = true;
+  wpp.botOption1Enabled = false;
+  wpp.botOption2Enabled = true;
+  wpp.botOption3Enabled = false;
+  wpp.botOption0Enabled = true;
+  wpp.botOption9Enabled = true;
+
+  const menuRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: jid,
+    incomingText: 'menu',
+  });
+  assert.equal(menuRes.action, 'MENU');
+  assert.equal(menuRes.replyText?.includes('1 — Renovar Assinatura'), false);
+  assert.equal(menuRes.replyText?.includes('3 — Teste Grátis'), false);
+  assert.equal(menuRes.replyText?.includes('2 — Meus Dados de Acesso'), true);
+  assert.equal(menuRes.replyText?.includes('0 — Falar com Atendente'), true);
+
+  // Disabled Option 1 shows fallback instead of creating PIX
+  const disabledOpt1 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: jid,
+    incomingText: '1',
+  });
+  assert.notEqual(disabledOpt1.action, 'OPTION_1_PIX');
+
+  // Enabled Option 2 continues working normally
+  const enabledOpt2 = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: jid,
+    incomingText: '2',
+  });
+  assert.equal(enabledOpt2.action, 'ACCESS_DATA');
+  assert.match(enabledOpt2.replyText || '', /ana_sw/);
+
+  // 3. filterDisabledMenuOptions strips custom option lines cleanly
+  const filtered = filterDisabledMenuOptions('1 - Renovar\n2 - Dados\n9 - Sair', {
+    opt1: false,
+    opt2: true,
+    opt3: true,
+    opt0: true,
+    opt9: false,
+  });
+  assert.equal(filtered, '2 - Dados');
+
+  // 4. billingFeedbackEnabled = false disables automatic feedback classification while preserving SAIR Opt-Out
+  db.invoices.push({
+    id: newId('inv'),
+    tenantId,
+    customerId: custId,
+    customerName: 'Ana Switch',
+    serverId,
+    planId,
+    pixChargeId: null,
+    txid: 'SW_INV_1',
+    amountCents: 3500,
+    status: 'PENDING',
+    stage: 'D_ZERO',
+    dueDate: '2027-02-01T12:00:00Z',
+    brCode: '000201SW',
+    qrCodeDataUrl: '',
+    paidAt: null,
+    remoteRenewed: false,
+    remoteRenewMessage: null,
+    whatsappSent: true,
+    dispatchDateKey: '2027-02-01',
+    createdAt: now,
+    updatedAt: now,
+  });
+  wpp.billingFeedbackEnabled = false;
+  wpp.botTriggerRule = 'AFTER_COLLECTION_ONLY';
+
+  const noFbRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: jid,
+    incomingText: 'estava travando muito',
+  });
+  assert.notEqual(noFbRes.action, 'BILLING_FEEDBACK');
+  assert.equal((db.billingFeedbacks || []).filter((f) => f.tenantId === tenantId).length, 0);
+
+  const sairRes = await processWhatsappChatbotMessage({
+    tenantId,
+    remoteJid: jid,
+    incomingText: 'SAIR',
+  });
+  assert.equal(sairRes.action, 'BILLING_OPT_OUT');
+});

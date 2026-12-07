@@ -386,6 +386,39 @@ export type BotTriggerRule =
   | 'AFTER_COLLECTION_ONLY'
   | 'ALWAYS_ACTIVE';
 
+export interface BotDiagnosticEntry {
+  id: string;
+  at: string;
+  remoteJid: string;
+  resolvedPhone: string;
+  textPreview: string;
+  outcome: 'REPLIED' | 'IGNORED' | 'ERROR' | 'HANDOFF_PAUSE';
+  reason: string;
+}
+
+export interface PausedBotSessionSummary {
+  id: string;
+  whatsappNormalized: string;
+  customerName: string;
+  pausedUntil: string | null;
+  humanHandoffUntil: string | null;
+  sessionClosedAt: string | null;
+  lastInteractionAt: string;
+  reason: string;
+}
+
+export interface BotDiagnosticsResponse {
+  diagnostics: BotDiagnosticEntry[];
+  pausedSessions: PausedBotSessionSummary[];
+  botHealth: {
+    baileysStatus: BaileysConnectionStatus;
+    active: boolean;
+    botEnabled: boolean;
+    botTriggerRule: BotTriggerRule;
+    pausedCount: number;
+  };
+}
+
 export interface WhatsappConfig {
   id: string;
   tenantId: string;
@@ -397,6 +430,7 @@ export interface WhatsappConfig {
   webhookUrl?: string;
   instanceName: string;
   active: boolean;
+  botEnabled?: boolean;
   autoCollectionEnabled: boolean;
   botTriggerRule?: BotTriggerRule;
   botExactMatchKeywords?: string;
@@ -407,20 +441,27 @@ export interface WhatsappConfig {
   reminderDaysBefore: number;
   antiBanLevel?: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY';
   botWelcomeMessage?: BotMessageTemplate;
+  botOption1Enabled?: boolean;
   botOption1Renew?: BotMessageTemplate;
+  botOption2Enabled?: boolean;
   botOption2Data?: BotMessageTemplate;
+  botOption3Enabled?: boolean;
+  botTrialFollowupEnabled?: boolean;
   botOption3Trial?: BotMessageTemplate;
   botOption3TrialBlocked?: BotMessageTemplate;
   botTrialActionName?: string;
   botTrialPackageId?: string;
   botTrialBlockDays?: number;
+  botOption0Enabled?: boolean;
   botOption0Handoff?: BotMessageTemplate;
   humanAgentWhatsapp?: string;
   humanAgentTemplate?: BotMessageTemplate;
+  botOption9Enabled?: boolean;
   botOption9Close?: BotMessageTemplate;
   botFallback?: BotMessageTemplate;
   botAiEnabled?: boolean;
   aiBillingMutationEnabled?: boolean;
+  billingFeedbackEnabled?: boolean;
   botAiPrimarySessionTenantId?: string;
   botAiPrimaryPhoneNumber?: string;
   botAiAdminNumbers?: string;

@@ -3,6 +3,7 @@ import type {
   BaileysSessionStatus,
   BaileysSessionSummary,
   BillingFeedbackSummaryResponse,
+  BotDiagnosticsResponse,
   CampaignRecord,
   CampaignRecipientRecord,
   CampaignType,
@@ -553,45 +554,55 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getWhatsappConfig: () => request<{ config: WhatsappConfig }>('/api/whatsapp/config'),
-  updateWhatsappConfig: (payload: {
-    apiUrl?: string;
-    apiKey?: string;
-    webhookSecret?: string;
-    instanceName: string;
-    active: boolean;
-    autoCollectionEnabled?: boolean;
-    botTriggerRule?: import('../types').BotTriggerRule;
-    botExactMatchKeywords?: string;
-    billingMessageTemplate: string;
-    renewalReceiptTemplate?: string;
-    invoiceCanceledTemplate?: string;
-    reminderDaysBefore: number;
-    antiBanLevel?: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY';
-    botWelcomeMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
-    botOption1Renew?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
-    botOption2Data?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
-    botOption3Trial?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
-    botOption3TrialBlocked?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
-    botTrialActionName?: string;
-    botTrialPackageId?: string;
-    botTrialBlockDays?: number;
-    botOption0Handoff?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
-    humanAgentWhatsapp?: string;
-    humanAgentTemplate?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
-    botOption9Close?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
-    botFallback?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
-    botAiEnabled?: boolean;
-    aiBillingMutationEnabled?: boolean;
-    botAiPrimarySessionTenantId?: string;
-    botAiPrimaryPhoneNumber?: string;
-    botAiAdminNumbers?: string;
-    botAiDailyLimit?: number;
-    geminiApiKey?: string;
-    botOption5DeniedMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
-    botAiWelcomeMessage?: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
-    botAiSystemContext?: string;
-    botAntiBanAiMutation?: boolean;
-  }) =>
+  updateWhatsappConfig: (
+    payload: Partial<{
+      apiUrl: string;
+      apiKey: string;
+      webhookSecret: string;
+      instanceName: string;
+      active: boolean;
+      botEnabled: boolean;
+      autoCollectionEnabled: boolean;
+      botTriggerRule: import('../types').BotTriggerRule;
+      botExactMatchKeywords: string;
+      billingMessageTemplate: string;
+      renewalReceiptTemplate: string;
+      invoiceCanceledTemplate: string;
+      reminderDaysBefore: number;
+      antiBanLevel: 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY';
+      botWelcomeMessage: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+      botOption1Enabled: boolean;
+      botOption1Renew: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+      botOption2Enabled: boolean;
+      botOption2Data: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+      botOption3Enabled: boolean;
+      botTrialFollowupEnabled: boolean;
+      botOption3Trial: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+      botOption3TrialBlocked: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+      botTrialActionName: string;
+      botTrialPackageId: string;
+      botTrialBlockDays: number;
+      botOption0Enabled: boolean;
+      botOption0Handoff: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+      humanAgentWhatsapp: string;
+      humanAgentTemplate: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+      botOption9Enabled: boolean;
+      botOption9Close: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+      botFallback: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+      botAiEnabled: boolean;
+      aiBillingMutationEnabled: boolean;
+      billingFeedbackEnabled: boolean;
+      botAiPrimarySessionTenantId: string;
+      botAiPrimaryPhoneNumber: string;
+      botAiAdminNumbers: string;
+      botAiDailyLimit: number;
+      geminiApiKey: string;
+      botOption5DeniedMessage: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+      botAiWelcomeMessage: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string };
+      botAiSystemContext: string;
+      botAntiBanAiMutation: boolean;
+    }>,
+  ) =>
     request<{ config: WhatsappConfig }>('/api/whatsapp/config', {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -613,6 +624,12 @@ export const api = {
     request<{ item: OperatorNotification }>(`/api/whatsapp/support-alerts/${id}/resolve`, {
       method: 'POST',
       body: JSON.stringify({ resumeBot }),
+    }),
+  getBotDiagnostics: () => request<BotDiagnosticsResponse>('/api/whatsapp/bot-diagnostics'),
+  unpauseBotSessions: (whatsappNormalized?: string) =>
+    request<{ ok: boolean; clearedCount: number }>('/api/whatsapp/bot-sessions/unpause', {
+      method: 'POST',
+      body: JSON.stringify(whatsappNormalized ? { whatsappNormalized } : {}),
     }),
   getInvoices: (status = 'ALL', params?: { page?: number; limit?: number }) => {
     const qs = new URLSearchParams();

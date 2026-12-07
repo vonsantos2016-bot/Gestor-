@@ -1,24 +1,30 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { Dispatch, FormEvent, SetStateAction } from 'react';
 import {
   AlertCircle,
   BellRing,
   Bot,
   Brain,
   CheckCircle2,
+  Clock,
   Copy,
+  CreditCard,
   Eye,
   EyeOff,
+  Gift,
+  Headphones,
   KeyRound,
   Loader2,
   LogOut,
   MessageSquareText,
   Play,
+  Power,
   QrCode,
   RefreshCw,
   RotateCcw,
   Save,
   Send,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   UserCheck,
@@ -31,6 +37,8 @@ import type {
   BaileysSessionSummary,
   BillingFeedbackCategory,
   BillingFeedbackSummaryResponse,
+  BotDiagnosticsResponse,
+  BotMessageTemplate,
   BotTriggerRule,
   CollectionSequenceResult,
   InvoiceItem,
@@ -42,6 +50,20 @@ interface WhatsappPageProps {
   tenantId: string;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
+
+type ToggleableBooleanField =
+  | 'active'
+  | 'botEnabled'
+  | 'botOption1Enabled'
+  | 'botOption2Enabled'
+  | 'botOption3Enabled'
+  | 'botTrialFollowupEnabled'
+  | 'botOption0Enabled'
+  | 'botOption9Enabled'
+  | 'botAiEnabled'
+  | 'autoCollectionEnabled'
+  | 'aiBillingMutationEnabled'
+  | 'billingFeedbackEnabled';
 
 function getBrazilNinthDigitVariants(
   rawPhone: string,
@@ -73,6 +95,58 @@ function getBrazilNinthDigitVariants(
   return null;
 }
 
+interface FeatureSwitchProps {
+  checked: boolean;
+  label: string;
+  busy?: boolean;
+  tone?: 'blue' | 'emerald' | 'indigo';
+  onChange: () => void;
+}
+
+function FeatureSwitch({
+  checked,
+  label,
+  busy = false,
+  tone = 'emerald',
+  onChange,
+}: FeatureSwitchProps) {
+  const activeBg =
+    tone === 'indigo'
+      ? 'bg-indigo-700'
+      : tone === 'blue'
+        ? 'bg-blue-700'
+        : 'bg-emerald-600';
+
+  return (
+    <div className="flex items-center gap-2.5 shrink-0">
+      <span
+        className={`text-xs font-semibold tabular-nums ${
+          checked ? 'text-slate-900' : 'text-slate-500'
+        }`}
+      >
+        {checked ? 'Ligado' : 'Desligado'}
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        disabled={busy}
+        onClick={onChange}
+        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors disabled:opacity-50 ${
+          checked ? activeBg : 'bg-slate-300'
+        }`}
+      >
+        <span
+          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+            checked ? 'translate-x-5' : 'translate-x-0'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
+
 export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: WhatsappPageProps) {
   const [baileysSession, setBaileysSession] = useState<BaileysSessionStatus>({
     tenantId,
@@ -90,13 +164,30 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [disconnecting, setDisconnecting] = useState(false);
 
   const [testPhone, setTestPhone] = useState('');
-  const [testMessage, setTestMessage] = useState('Teste PainelSync: conexão WhatsApp via Baileys ativa!');
+  const [testMessage, setTestMessage] = useState(
+    'Teste PainelSync: conexão WhatsApp via Baileys ativa!',
+  );
   const [sendingTest, setSendingTest] = useState(false);
 
   const [instanceName, setInstanceName] = useState('atendimento-principal');
   const [active, setActive] = useState(false);
+  const [botEnabled, setBotEnabled] = useState(true);
   const [autoCollectionEnabled, setAutoCollectionEnabled] = useState(true);
-  const [botTriggerRule, setBotTriggerRule] = useState<BotTriggerRule>('AFTER_COLLECTION_OR_EXACT_MATCH');
+  const [botOption1Enabled, setBotOption1Enabled] = useState(true);
+  const [botOption2Enabled, setBotOption2Enabled] = useState(true);
+  const [botOption3Enabled, setBotOption3Enabled] = useState(true);
+  const [botTrialFollowupEnabled, setBotTrialFollowupEnabled] = useState(true);
+  const [botOption0Enabled, setBotOption0Enabled] = useState(true);
+  const [botOption9Enabled, setBotOption9Enabled] = useState(true);
+  const [botAiEnabled, setBotAiEnabled] = useState(false);
+  const [aiBillingMutationEnabled, setAiBillingMutationEnabled] = useState(false);
+  const [billingFeedbackEnabled, setBillingFeedbackEnabled] = useState(true);
+
+  const [togglingField, setTogglingField] = useState<ToggleableBooleanField | null>(null);
+
+  const [botTriggerRule, setBotTriggerRule] = useState<BotTriggerRule>(
+    'AFTER_COLLECTION_OR_EXACT_MATCH',
+  );
   const [botExactMatchKeywords, setBotExactMatchKeywords] = useState(
     'menu, oi, olá, ola, bom dia, boa tarde, boa noite, start, ajuda, help, inicio, início, voltar, teste, teste grátis',
   );
@@ -105,23 +196,59 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [renewalReceiptTemplate, setRenewalReceiptTemplate] = useState('');
   const [invoiceCanceledTemplate, setInvoiceCanceledTemplate] = useState('');
   const [reminderDaysBefore, setReminderDaysBefore] = useState(3);
-  const [antiBanLevel, setAntiBanLevel] = useState<'MODERATE' | 'REINFORCED' | 'MAX_SECURITY'>('REINFORCED');
-  const [botAntiBanAiMutation, setBotAntiBanAiMutation] = useState(false);
-  const [botWelcomeMessage, setBotWelcomeMessage] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
-  const [botOption1Renew, setBotOption1Renew] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
-  const [botOption2Data, setBotOption2Data] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
-  const [botOption3Trial, setBotOption3Trial] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
-  const [botOption3TrialBlocked, setBotOption3TrialBlocked] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [antiBanLevel, setAntiBanLevel] = useState<'MODERATE' | 'REINFORCED' | 'MAX_SECURITY'>(
+    'REINFORCED',
+  );
+
+  const [botWelcomeMessage, setBotWelcomeMessage] = useState<BotMessageTemplate>({
+    text: '',
+    mediaType: 'text',
+    mediaUrl: '',
+  });
+  const [botOption1Renew, setBotOption1Renew] = useState<BotMessageTemplate>({
+    text: '',
+    mediaType: 'text',
+    mediaUrl: '',
+  });
+  const [botOption2Data, setBotOption2Data] = useState<BotMessageTemplate>({
+    text: '',
+    mediaType: 'text',
+    mediaUrl: '',
+  });
+  const [botOption3Trial, setBotOption3Trial] = useState<BotMessageTemplate>({
+    text: '',
+    mediaType: 'text',
+    mediaUrl: '',
+  });
+  const [botOption3TrialBlocked, setBotOption3TrialBlocked] = useState<BotMessageTemplate>({
+    text: '',
+    mediaType: 'text',
+    mediaUrl: '',
+  });
   const [botTrialActionName, setBotTrialActionName] = useState('create_test');
   const [botTrialPackageId, setBotTrialPackageId] = useState('');
   const [botTrialBlockDays, setBotTrialBlockDays] = useState(30);
-  const [botOption0Handoff, setBotOption0Handoff] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botOption0Handoff, setBotOption0Handoff] = useState<BotMessageTemplate>({
+    text: '',
+    mediaType: 'text',
+    mediaUrl: '',
+  });
   const [humanAgentWhatsapp, setHumanAgentWhatsapp] = useState('');
-  const [humanAgentTemplate, setHumanAgentTemplate] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
-  const [botOption9Close, setBotOption9Close] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
-  const [botFallback, setBotFallback] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
-  const [botAiEnabled, setBotAiEnabled] = useState(false);
-  const [aiBillingMutationEnabled, setAiBillingMutationEnabled] = useState(false);
+  const [humanAgentTemplate, setHumanAgentTemplate] = useState<BotMessageTemplate>({
+    text: '',
+    mediaType: 'text',
+    mediaUrl: '',
+  });
+  const [botOption9Close, setBotOption9Close] = useState<BotMessageTemplate>({
+    text: '',
+    mediaType: 'text',
+    mediaUrl: '',
+  });
+  const [botFallback, setBotFallback] = useState<BotMessageTemplate>({
+    text: '',
+    mediaType: 'text',
+    mediaUrl: '',
+  });
   const [botAiPrimarySessionTenantId, setBotAiPrimarySessionTenantId] = useState('CURRENT');
   const [botAiPrimaryPhoneNumber, setBotAiPrimaryPhoneNumber] = useState('');
   const [botAiAdminNumbers, setBotAiAdminNumbers] = useState('');
@@ -136,13 +263,25 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     reply?: string;
     error?: string;
   } | null>(null);
-  const [botOption5DeniedMessage, setBotOption5DeniedMessage] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
-  const [botAiWelcomeMessage, setBotAiWelcomeMessage] = useState<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>({ text: '', mediaType: 'text', mediaUrl: '' });
+  const [botOption5DeniedMessage, setBotOption5DeniedMessage] = useState<BotMessageTemplate>({
+    text: '',
+    mediaType: 'text',
+    mediaUrl: '',
+  });
+  const [botAiWelcomeMessage, setBotAiWelcomeMessage] = useState<BotMessageTemplate>({
+    text: '',
+    mediaType: 'text',
+    mediaUrl: '',
+  });
   const [botAiSystemContext, setBotAiSystemContext] = useState('');
   const [defaultAiSystemContext, setDefaultAiSystemContext] = useState('');
   const [baileysSessions, setBaileysSessions] = useState<BaileysSessionSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  const [botDiagnostics, setBotDiagnostics] = useState<BotDiagnosticsResponse | null>(null);
+  const [loadingDiagnostics, setLoadingDiagnostics] = useState(false);
+  const [unpausingPhone, setUnpausingPhone] = useState<string | null>(null);
 
   const [invoices, setInvoices] = useState<InvoiceItem[]>([]);
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<string>('ALL');
@@ -156,8 +295,12 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const [supportAlerts, setSupportAlerts] = useState<OperatorNotification[]>([]);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
 
-  const [feedbackSummary, setFeedbackSummary] = useState<BillingFeedbackSummaryResponse | null>(null);
-  const [feedbackCategoryFilter, setFeedbackCategoryFilter] = useState<'ALL' | BillingFeedbackCategory>('ALL');
+  const [feedbackSummary, setFeedbackSummary] = useState<BillingFeedbackSummaryResponse | null>(
+    null,
+  );
+  const [feedbackCategoryFilter, setFeedbackCategoryFilter] = useState<
+    'ALL' | BillingFeedbackCategory
+  >('ALL');
   const [loadingFeedbacks, setLoadingFeedbacks] = useState(false);
   const [generatingInsights, setGeneratingInsights] = useState(false);
   const [aiInsights, setAiInsights] = useState<{
@@ -166,6 +309,18 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     generatedByAi: boolean;
   } | null>(null);
   const [reactivatingCustomerId, setReactivatingCustomerId] = useState<string | null>(null);
+
+  const loadDiagnostics = useCallback(async () => {
+    setLoadingDiagnostics(true);
+    try {
+      const res = await api.getBotDiagnostics();
+      setBotDiagnostics(res);
+    } catch {
+      // ignore transient polling failure
+    } finally {
+      setLoadingDiagnostics(false);
+    }
+  }, []);
 
   const loadInvoices = useCallback(
     async (statusFilter: string, pageNum = 1) => {
@@ -187,8 +342,8 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
   const renderBotEditor = (
     title: string,
     desc: string,
-    tpl: { text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string },
-    setTpl: React.Dispatch<React.SetStateAction<{ text: string; mediaType: 'text' | 'image' | 'audio'; mediaUrl?: string }>>
+    tpl: BotMessageTemplate,
+    setTpl: Dispatch<SetStateAction<BotMessageTemplate>>,
   ) => (
     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -200,7 +355,12 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
           <label className="text-[11px] font-medium text-slate-600">Mídia:</label>
           <select
             value={tpl.mediaType}
-            onChange={(e) => setTpl({ ...tpl, mediaType: e.target.value as any })}
+            onChange={(e) =>
+              setTpl({
+                ...tpl,
+                mediaType: e.target.value as 'text' | 'image' | 'audio',
+              })
+            }
             className="px-2 py-1 text-xs font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
           >
             <option value="text">Texto Simples</option>
@@ -220,13 +380,18 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       {tpl.mediaType !== 'text' && (
         <div>
           <label className="block text-[11px] font-medium text-slate-600 mb-1">
-            URL da Mídia ({tpl.mediaType === 'image' ? 'Imagem JPG/PNG/WEBP' : 'Áudio MP3/OGG/M4A/PTT'}):
+            URL da Mídia (
+            {tpl.mediaType === 'image' ? 'Imagem JPG/PNG/WEBP' : 'Áudio MP3/OGG/M4A/PTT'}):
           </label>
           <input
             type="url"
             value={tpl.mediaUrl || ''}
             onChange={(e) => setTpl({ ...tpl, mediaUrl: e.target.value })}
-            placeholder={tpl.mediaType === 'image' ? 'https://exemplo.com/banner.jpg' : 'https://exemplo.com/audio-voz.ogg'}
+            placeholder={
+              tpl.mediaType === 'image'
+                ? 'https://exemplo.com/banner.jpg'
+                : 'https://exemplo.com/audio-voz.ogg'
+            }
             className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
           />
         </div>
@@ -264,13 +429,25 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       api.getInvoices('ALL', { page: 1, limit: 50 }),
       api.getSupportAlerts(),
       api.getBillingFeedbacks().catch(() => null),
+      api.getBotDiagnostics().catch(() => null),
     ])
-      .then(([cfgRes, baileysRes, sessionsRes, invRes, alertRes, fbRes]) => {
+      .then(([cfgRes, baileysRes, sessionsRes, invRes, alertRes, fbRes, diagRes]) => {
         if (!mounted) return;
         const c = cfgRes.config;
         setInstanceName(c.instanceName || 'atendimento-principal');
         setActive(c.active);
+        setBotEnabled(c.botEnabled !== false);
         setAutoCollectionEnabled(c.autoCollectionEnabled !== false);
+        setBotOption1Enabled(c.botOption1Enabled !== false);
+        setBotOption2Enabled(c.botOption2Enabled !== false);
+        setBotOption3Enabled(c.botOption3Enabled !== false);
+        setBotTrialFollowupEnabled(c.botTrialFollowupEnabled !== false);
+        setBotOption0Enabled(c.botOption0Enabled !== false);
+        setBotOption9Enabled(c.botOption9Enabled !== false);
+        setBotAiEnabled(Boolean(c.botAiEnabled));
+        setAiBillingMutationEnabled(Boolean(c.aiBillingMutationEnabled));
+        setBillingFeedbackEnabled(c.billingFeedbackEnabled !== false);
+
         setBotTriggerRule(c.botTriggerRule || 'AFTER_COLLECTION_OR_EXACT_MATCH');
         if (typeof c.botExactMatchKeywords === 'string') {
           setBotExactMatchKeywords(c.botExactMatchKeywords);
@@ -281,7 +458,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         setInvoiceCanceledTemplate(c.invoiceCanceledTemplate || '');
         setReminderDaysBefore(c.reminderDaysBefore);
         setAntiBanLevel(c.antiBanLevel || 'REINFORCED');
-        setBotAntiBanAiMutation(Boolean(c.botAntiBanAiMutation));
         if (c.botWelcomeMessage) {
           setBotWelcomeMessage({
             ...c.botWelcomeMessage,
@@ -306,8 +482,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         if (c.humanAgentTemplate) setHumanAgentTemplate(c.humanAgentTemplate);
         if (c.botOption9Close) setBotOption9Close(c.botOption9Close);
         if (c.botFallback) setBotFallback(c.botFallback);
-        setBotAiEnabled(Boolean(c.botAiEnabled));
-        setAiBillingMutationEnabled(Boolean(c.aiBillingMutationEnabled));
         setBotAiPrimarySessionTenantId(c.botAiPrimarySessionTenantId || 'CURRENT');
         setBotAiPrimaryPhoneNumber(c.botAiPrimaryPhoneNumber || '');
         setBotAiAdminNumbers(c.botAiAdminNumbers || '');
@@ -327,6 +501,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         setInvoiceTotal(invRes.total ?? invRes.items.length);
         setSupportAlerts(alertRes.items);
         if (fbRes) setFeedbackSummary(fbRes);
+        if (diagRes) setBotDiagnostics(diagRes);
       })
       .catch((err) => {
         if (mounted) {
@@ -341,7 +516,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     };
   }, [onNotify]);
 
-  // Poll Baileys session status every 3s while waiting for QR scan or pairing handshake (paused when tab is hidden)
   useEffect(() => {
     if (baileysSession.status !== 'CONNECTING' && baileysSession.status !== 'QR_READY') {
       return;
@@ -359,6 +533,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               'success',
               `WhatsApp conectado com sucesso${res.session.phoneNumber ? ` (+${res.session.phoneNumber})` : ''}!`,
             );
+            void loadDiagnostics();
           }
         })
         .catch(() => undefined);
@@ -376,7 +551,126 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [baileysSession.status, onNotify]);
+  }, [baileysSession.status, loadDiagnostics, onNotify]);
+
+  const getBooleanFlagValue = (field: ToggleableBooleanField): boolean => {
+    switch (field) {
+      case 'active':
+        return active;
+      case 'botEnabled':
+        return botEnabled;
+      case 'botOption1Enabled':
+        return botOption1Enabled;
+      case 'botOption2Enabled':
+        return botOption2Enabled;
+      case 'botOption3Enabled':
+        return botOption3Enabled;
+      case 'botTrialFollowupEnabled':
+        return botTrialFollowupEnabled;
+      case 'botOption0Enabled':
+        return botOption0Enabled;
+      case 'botOption9Enabled':
+        return botOption9Enabled;
+      case 'botAiEnabled':
+        return botAiEnabled;
+      case 'autoCollectionEnabled':
+        return autoCollectionEnabled;
+      case 'aiBillingMutationEnabled':
+        return aiBillingMutationEnabled;
+      case 'billingFeedbackEnabled':
+        return billingFeedbackEnabled;
+    }
+  };
+
+  const setBooleanFlagValue = (field: ToggleableBooleanField, value: boolean) => {
+    switch (field) {
+      case 'active':
+        setActive(value);
+        break;
+      case 'botEnabled':
+        setBotEnabled(value);
+        break;
+      case 'botOption1Enabled':
+        setBotOption1Enabled(value);
+        break;
+      case 'botOption2Enabled':
+        setBotOption2Enabled(value);
+        break;
+      case 'botOption3Enabled':
+        setBotOption3Enabled(value);
+        break;
+      case 'botTrialFollowupEnabled':
+        setBotTrialFollowupEnabled(value);
+        break;
+      case 'botOption0Enabled':
+        setBotOption0Enabled(value);
+        break;
+      case 'botOption9Enabled':
+        setBotOption9Enabled(value);
+        break;
+      case 'botAiEnabled':
+        setBotAiEnabled(value);
+        break;
+      case 'autoCollectionEnabled':
+        setAutoCollectionEnabled(value);
+        break;
+      case 'aiBillingMutationEnabled':
+        setAiBillingMutationEnabled(value);
+        break;
+      case 'billingFeedbackEnabled':
+        setBillingFeedbackEnabled(value);
+        break;
+    }
+  };
+
+  const handleToggleFeature = async (field: ToggleableBooleanField, label: string) => {
+    const prev = getBooleanFlagValue(field);
+    const next = !prev;
+    setBooleanFlagValue(field, next);
+    setTogglingField(field);
+    try {
+      await api.updateWhatsappConfig({ [field]: next });
+      onNotify('success', `${label}: ${next ? 'Ligado' : 'Desligado'}.`);
+      void loadDiagnostics();
+    } catch (err) {
+      setBooleanFlagValue(field, prev);
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : `Erro ao alterar estado de "${label}".`,
+      );
+    } finally {
+      setTogglingField(null);
+    }
+  };
+
+  const handleUnpauseSessions = async (whatsappNormalized?: string) => {
+    setUnpausingPhone(whatsappNormalized || '__ALL__');
+    try {
+      const res = await api.unpauseBotSessions(whatsappNormalized);
+      await Promise.all([loadDiagnostics(), loadAlerts()]);
+      onNotify(
+        'success',
+        res.clearedCount > 0
+          ? `${res.clearedCount} sessão(ões) despausada(s). O bot voltará a responder imediatamente.`
+          : 'Nenhuma sessão pausada encontrada para limpar.',
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao despausar sessões.');
+    } finally {
+      setUnpausingPhone(null);
+    }
+  };
+
+  const handleSwitchRecommendedRule = async () => {
+    setBotTriggerRule('AFTER_COLLECTION_OR_EXACT_MATCH');
+    try {
+      await api.updateWhatsappConfig({ botTriggerRule: 'AFTER_COLLECTION_OR_EXACT_MATCH' });
+      onNotify('success', 'Regra alterada para "Após cobrança + Combinação exata".');
+      void loadDiagnostics();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao atualizar regra.');
+    }
+  };
 
   const handleConnectQr = async (forceNew = true) => {
     setConnecting(true);
@@ -386,6 +680,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       if (res.session.status === 'CONNECTED') {
         setActive(true);
         onNotify('success', 'Sessão WhatsApp já está conectada.');
+        void loadDiagnostics();
       } else {
         onNotify('success', 'Gerando QR Code do WhatsApp... Aguarde alguns segundos.');
       }
@@ -407,10 +702,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     try {
       const res = await api.connectBaileys({ pairingPhone: digits, forceNew: true });
       setBaileysSession(res.session);
-      onNotify(
-        'success',
-        `Solicitando código para ${digits}... Aguarde ~3 segundos.`,
-      );
+      onNotify('success', `Solicitando código para ${digits}... Aguarde ~3 segundos.`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao gerar código de pareamento.');
     } finally {
@@ -430,6 +722,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       setBaileysSession(res.session);
       setActive(false);
       onNotify('success', 'WhatsApp desconectado e sessão encerrada.');
+      void loadDiagnostics();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Falha ao desconectar WhatsApp.');
     } finally {
@@ -454,10 +747,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     }
   };
 
-  const toggleOption5Ai = () => {
-    setBotAiEnabled((prev) => !prev);
-  };
-
   const saveWhatsappSettings = async () => {
     setSaving(true);
     try {
@@ -468,6 +757,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       const res = await api.updateWhatsappConfig({
         instanceName,
         active,
+        botEnabled,
         autoCollectionEnabled,
         botTriggerRule,
         botExactMatchKeywords,
@@ -477,20 +767,27 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         reminderDaysBefore,
         antiBanLevel,
         botWelcomeMessage: cleanWelcomeMessage,
+        botOption1Enabled,
         botOption1Renew,
+        botOption2Enabled,
         botOption2Data,
+        botOption3Enabled,
+        botTrialFollowupEnabled,
         botOption3Trial,
         botOption3TrialBlocked,
         botTrialActionName: botTrialActionName.trim() || 'create_test',
         botTrialPackageId: botTrialPackageId.trim(),
         botTrialBlockDays: Math.max(1, Number(botTrialBlockDays) || 30),
+        botOption0Enabled,
         botOption0Handoff,
         humanAgentWhatsapp: humanAgentWhatsapp.replace(/\D/g, ''),
         humanAgentTemplate,
+        botOption9Enabled,
         botOption9Close,
         botFallback,
         botAiEnabled,
         aiBillingMutationEnabled,
+        billingFeedbackEnabled,
         botAiPrimarySessionTenantId: botAiPrimarySessionTenantId || 'CURRENT',
         botAiPrimaryPhoneNumber: botAiPrimaryPhoneNumber.replace(/\D/g, ''),
         botAiAdminNumbers: botAiAdminNumbers.trim(),
@@ -499,7 +796,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         botOption5DeniedMessage,
         botAiWelcomeMessage,
         botAiSystemContext,
-        botAntiBanAiMutation,
       });
       if (res.config.baileys) {
         setBaileysSession(res.config.baileys);
@@ -512,6 +808,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       }
       setGeminiApiKey(res.config.geminiApiKeyMasked || (res.config.hasGeminiApiKey ? '••••••••' : ''));
       onNotify('success', 'Configurações e templates de WhatsApp (Baileys) salvos.');
+      void loadDiagnostics();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Falha ao salvar configuração.');
     } finally {
@@ -527,10 +824,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
       const keyParam = trimmed && trimmed !== '••••••••' ? trimmed : undefined;
       const result = await api.testAiConnection(keyParam);
       setAiTestResult(result);
-      onNotify(
-        'success',
-        `IA Operacional (${result.model}) em ${result.latencyMs ?? 0}ms!`,
-      );
+      onNotify('success', `IA Operacional (${result.model}) em ${result.latencyMs ?? 0}ms!`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Falha ao testar conexão com o Gemini.';
       setAiTestResult({
@@ -542,11 +836,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     } finally {
       setTestingAi(false);
     }
-  };
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    await saveWhatsappSettings();
   };
 
   const handleRunCollectionSequence = async () => {
@@ -597,7 +886,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     setResolvingId(alertId);
     try {
       await api.resolveSupportAlert(alertId, true);
-      await loadAlerts();
+      await Promise.all([loadAlerts(), loadDiagnostics()]);
       onNotify('success', 'Chamado atendido e bot reativado para este cliente.');
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao resolver chamado.');
@@ -632,6 +921,8 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
 
   const openAlerts = supportAlerts.filter((a) => a.status === 'OPEN');
   const isConnected = baileysSession.status === 'CONNECTED';
+  const pausedSessions = botDiagnostics?.pausedSessions || [];
+  const diagnosticLogs = botDiagnostics?.diagnostics || [];
 
   const statusIndicator = (() => {
     switch (baileysSession.status) {
@@ -673,298 +964,28 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
     }
   })();
 
-  const connectionCard = (
-    <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
-            <Smartphone className="w-5 h-5 text-emerald-700" />
-          </div>
-          <div>
-            <h3 className="font-display text-base font-bold text-slate-900">
-              Conexão Direta WhatsApp (Biblioteca Baileys)
-            </h3>
-            <p className="text-xs text-slate-600 mt-0.5">
-              Conecte seu número diretamente sem servidor externo ou API paga. Suporta QR Code ou
-              Código de Pareamento para conectar pelo próprio celular.
-            </p>
-          </div>
-        </div>
-        <div>{statusIndicator}</div>
-      </div>
-
-      {baileysSession.lastError && (
-        <div className="px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{baileysSession.lastError}</span>
-        </div>
-      )}
-
-      {isConnected ? (
-        <div className="space-y-4">
-          <div className="p-4 rounded-lg bg-emerald-50/70 border border-emerald-200 flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-0.5">
-              <p className="text-sm font-semibold text-emerald-950">
-                Sessão WhatsApp ativa e pronta para disparos e chatbot
-              </p>
-              <p className="text-xs text-emerald-800 font-mono">
-                Número: +{baileysSession.phoneNumber || 'Desconhecido'}
-                {baileysSession.pushName ? ` · Nome: ${baileysSession.pushName}` : ''}
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={disconnecting}
-              onClick={() => void handleDisconnect()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              {disconnecting ? 'Desconectando...' : 'Desconectar WhatsApp'}
-            </button>
-          </div>
-
-          <form
-            onSubmit={handleTestSend}
-            className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3"
-          >
-            <p className="text-xs font-semibold text-slate-800">Testar Envio de Mensagem</p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input
-                type="text"
-                required
-                value={testPhone}
-                onChange={(e) => setTestPhone(e.target.value)}
-                placeholder="5511999998888"
-                className="px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-600"
-              />
-              <input
-                type="text"
-                required
-                value={testMessage}
-                onChange={(e) => setTestMessage(e.target.value)}
-                placeholder="Mensagem de teste..."
-                className="sm:col-span-2 px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-600"
-              />
-            </div>
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={sendingTest}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-50"
-              >
-                <Send className="w-3.5 h-3.5" />
-                {sendingTest ? 'Enviando...' : 'Enviar Mensagem de Teste'}
-              </button>
-            </div>
-          </form>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
-            <button
-              type="button"
-              onClick={() => setConnectMethod('qr')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-                connectMethod === 'qr'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <QrCode className="w-3.5 h-3.5" />
-              Conectar via QR Code
-            </button>
-            <button
-              type="button"
-              onClick={() => setConnectMethod('pairing')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-                connectMethod === 'pairing'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              Conectar por Número (Mesmo Celular)
-            </button>
-          </div>
-
-          {connectMethod === 'qr' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
-              <div className="space-y-3">
-                <ol className="text-xs text-slate-700 space-y-1.5 list-decimal pl-4">
-                  <li>Clique em <strong>Gerar QR Code</strong> ao lado.</li>
-                  <li>Abra o WhatsApp no seu celular.</li>
-                  <li>
-                    Toque em <strong>Aparelhos conectados</strong> &gt;{' '}
-                    <strong>Conectar aparelho</strong>.
-                  </li>
-                  <li>Aponte a câmera para o QR Code na tela.</li>
-                </ol>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={connecting}
-                    onClick={() => void handleConnectQr(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-50"
-                  >
-                    <QrCode className="w-4 h-4" />
-                    {connecting
-                      ? 'Iniciando...'
-                      : baileysSession.qrCodeDataUrl
-                        ? 'Atualizar QR Code'
-                        : 'Gerar QR Code'}
-                  </button>
-                  {(baileysSession.status === 'CONNECTING' || baileysSession.status === 'QR_READY') && (
-                    <button
-                      type="button"
-                      disabled={disconnecting}
-                      onClick={() => void handleDisconnect()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
-                    >
-                      Cancelar
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-center p-4 rounded-xl bg-slate-50 border border-slate-200 min-h-[240px]">
-                {baileysSession.qrCodeDataUrl ? (
-                  <div className="text-center space-y-2">
-                    <img
-                      src={baileysSession.qrCodeDataUrl}
-                      alt="QR Code de conexão WhatsApp Baileys"
-                      className="w-56 h-56 mx-auto rounded-lg border border-slate-200 bg-white p-2"
-                    />
-                    <p className="text-[11px] text-slate-500">
-                      Atualizando automaticamente a cada 2s...
-                    </p>
-                  </div>
-                ) : baileysSession.status === 'CONNECTING' ? (
-                  <div className="text-center space-y-2 text-slate-500">
-                    <Loader2 className="w-8 h-8 animate-spin mx-auto text-blue-600" />
-                    <p className="text-xs">Gerando QR Code com servidores do WhatsApp...</p>
-                  </div>
-                ) : (
-                  <div className="text-center space-y-1.5 text-slate-400">
-                    <QrCode className="w-10 h-10 mx-auto" />
-                    <p className="text-xs">Clique em &ldquo;Gerar QR Code&rdquo; para parear</p>
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : (
-            <form onSubmit={handleConnectPairingCode} className="space-y-4">
-              <p className="text-xs text-slate-600">
-                Ideal se você estiver usando o painel pelo celular: informe seu WhatsApp com DDI e
-                DDD (apenas números, ex.: <code className="font-mono">5571999999999</code>) e
-                digite o código gerado em{' '}
-                <strong>Aparelhos conectados &gt; Conectar com número de telefone</strong>.
-              </p>
-
-              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
-                <p className="font-semibold">Atenção ao 9º dígito (Brasil):</p>
-                <p>
-                  Se o WhatsApp exibir <em>&ldquo;Não foi possível conectar o dispositivo&rdquo;</em>,
-                  teste o mesmo número <strong>com</strong> e <strong>sem o 9º dígito</strong>{' '}
-                  (ex.: <code className="font-mono">5571999999999</code> ou{' '}
-                  <code className="font-mono">557199999999</code>), pois o WhatsApp exige o
-                  formato exato cadastrado no servidor deles.
-                </p>
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="tel"
-                  required
-                  value={pairingPhone}
-                  onChange={(e) => setPairingPhone(e.target.value)}
-                  placeholder="5571999999999"
-                  className="flex-1 px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                />
-                <button
-                  type="submit"
-                  disabled={connecting}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-50 shrink-0"
-                >
-                  <KeyRound className="w-4 h-4" />
-                  {connecting ? 'Gerando...' : 'Gerar Código de Pareamento'}
-                </button>
-              </div>
-
-              {(() => {
-                const variants = getBrazilNinthDigitVariants(pairingPhone);
-                if (!variants) return null;
-                return (
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-slate-500">Testar formato rápido:</span>
-                    <button
-                      type="button"
-                      disabled={connecting}
-                      onClick={() => void requestPairingForNumber(variants.withNine)}
-                      className="px-2.5 py-1.5 font-mono font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md disabled:opacity-50"
-                    >
-                      Com 9º dígito ({variants.withNine})
-                    </button>
-                    <button
-                      type="button"
-                      disabled={connecting}
-                      onClick={() => void requestPairingForNumber(variants.withoutNine)}
-                      className="px-2.5 py-1.5 font-mono font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md disabled:opacity-50"
-                    >
-                      Sem 9º dígito ({variants.withoutNine})
-                    </button>
-                  </div>
-                );
-              })()}
-
-              {(baileysSession.status === 'CONNECTING' || baileysSession.status === 'QR_READY') &&
-                !baileysSession.pairingCode && (
-                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3 text-xs text-slate-600">
-                    <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
-                    <span>
-                      Iniciando sessão limpa e aguardando 3 segundos para solicitar o código de
-                      pareamento ao WhatsApp...
-                    </span>
-                  </div>
-                )}
-
-              {baileysSession.pairingCode && (
-                <div className="p-4 rounded-xl bg-slate-900 text-white space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
-                      <p className="text-[11px] uppercase tracking-wider text-slate-400">
-                        Código de Pareamento WhatsApp
-                      </p>
-                      <p className="font-mono text-2xl font-bold tracking-[0.25em] mt-1">
-                        {baileysSession.pairingCode}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleCopy(baileysSession.pairingCode!, 'Código de pareamento copiado!')
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 rounded-lg"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      Copiar Código
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-300">
-                    Se o celular retornar erro ao digitar este código, tente o botão{' '}
-                    <strong>Sem 9º dígito</strong> / <strong>Com 9º dígito</strong> acima ou conecte
-                    pela aba <strong>Conectar via QR Code</strong>.
-                  </p>
-                </div>
-              )}
-            </form>
-          )}
-        </div>
-      )}
-    </section>
+  const saveBar = (
+    <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-5 py-3.5">
+      <p className="text-xs text-slate-600">
+        Os interruptores <strong className="text-slate-900">Ligado / Desligado</strong> salvam
+        automaticamente ao clicar. Para salvar textos, templates e parâmetros numéricos editados,
+        clique em salvar.
+      </p>
+      <button
+        type="button"
+        disabled={saving}
+        onClick={() => void saveWhatsappSettings()}
+        className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50 shrink-0"
+      >
+        <Save className="w-4 h-4" />
+        {saving ? 'Salvando...' : 'Salvar Textos e Configurações'}
+      </button>
+    </div>
   );
 
   return (
     <div className="space-y-6 max-w-5xl">
+      {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="font-display text-xl font-bold text-slate-900">
@@ -973,63 +994,365 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               : 'Conectar WhatsApp · Baileys Nativo'}
           </h2>
           <p className="text-sm text-slate-600">
-            Conexão direta via biblioteca Baileys, régua completa D-{reminderDaysBefore} / D-1 /
-            D-0 / D+1 / D+3 com delay anti-banimento (8s–18s), link público de pagamento e chatbot
-            de autoatendimento.
+            Cada função do WhatsApp e do Chatbot possui seu próprio cartão com interruptor
+            independente de Liga/Desliga, evitando conflitos e redundâncias.
           </p>
         </div>
         <div className="pt-1">{statusIndicator}</div>
       </div>
 
-      {connectionCard}
-
-      <form onSubmit={handleSubmit} className="space-y-6">
-        {/* Card 2: Configuração Geral do Chatbot, Blindagem Anti-Ban, Templates & Cobranças */}
-        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-          <div className="flex items-start gap-2.5">
-            <Bot className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" />
+      {/* Card 1: Conexão Direta WhatsApp (Canal Baileys) & Diagnóstico ao Vivo */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+              <Smartphone className="w-5 h-5 text-emerald-700" />
+            </div>
             <div>
               <h3 className="font-display text-base font-bold text-slate-900">
-                Chatbot de Autoatendimento Nativo (Baileys) & Cobranças
+                Canal de Envio WhatsApp (Baileys Nativo)
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Menu principal sempre ativo com as opções: <strong>1</strong> Renovar/PIX,{' '}
-                <strong>2</strong> Meus Dados de Acesso, <strong>3</strong> Teste Grátis (1 por
-                número a cada {botTrialBlockDays} dias), <strong>0</strong> Falar com Atendente e{' '}
-                <strong>9</strong> Encerrar Atendimento.
-                {botAiEnabled
-                  ? ' A Opção 5 ✨ está ativa e é anexada automaticamente ao final do menu.'
-                  : ''}
+                Conecta seu número diretamente via QR Code ou Código de Pareamento e controla a
+                liberação de envios no canal.
               </p>
             </div>
           </div>
 
-          {openAlerts.length > 0 && (
-            <div className="pt-3 border-t border-slate-100 space-y-2">
-              <p className="text-xs font-semibold text-amber-800 flex items-center gap-1.5">
-                <BellRing className="w-3.5 h-3.5" />
-                Solicitações de Atendente Humano (Opção 0):
+          <div className="flex items-center gap-4">
+            <FeatureSwitch
+              checked={active}
+              label="Ativar ou Desativar Canal de Envios WhatsApp"
+              busy={togglingField === 'active'}
+              onChange={() => void handleToggleFeature('active', 'Canal WhatsApp (Baileys)')}
+            />
+          </div>
+        </div>
+
+        {baileysSession.lastError && (
+          <div className="px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{baileysSession.lastError}</span>
+          </div>
+        )}
+
+        {isConnected ? (
+          <div className="space-y-4">
+            <div className="p-4 rounded-lg bg-emerald-50/70 border border-emerald-200 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <p className="text-sm font-semibold text-emerald-950">
+                  Sessão WhatsApp conectada ao servidor
+                </p>
+                <p className="text-xs text-emerald-800 font-mono">
+                  Número: +{baileysSession.phoneNumber || 'Desconhecido'}
+                  {baileysSession.pushName ? ` · Nome: ${baileysSession.pushName}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={disconnecting}
+                onClick={() => void handleDisconnect()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                {disconnecting ? 'Desconectando...' : 'Desconectar WhatsApp'}
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleTestSend}
+              className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3"
+            >
+              <p className="text-xs font-semibold text-slate-800">Testar Envio de Mensagem</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={testPhone}
+                  onChange={(e) => setTestPhone(e.target.value)}
+                  placeholder="5511999998888"
+                  className="px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-600"
+                />
+                <input
+                  type="text"
+                  required
+                  value={testMessage}
+                  onChange={(e) => setTestMessage(e.target.value)}
+                  placeholder="Mensagem de teste..."
+                  className="sm:col-span-2 px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={sendingTest}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {sendingTest ? 'Enviando...' : 'Enviar Mensagem de Teste'}
+                </button>
+              </div>
+            </form>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+              <button
+                type="button"
+                onClick={() => setConnectMethod('qr')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                  connectMethod === 'qr'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                Conectar via QR Code
+              </button>
+              <button
+                type="button"
+                onClick={() => setConnectMethod('pairing')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                  connectMethod === 'pairing'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Conectar por Número (Mesmo Celular)
+              </button>
+            </div>
+
+            {connectMethod === 'qr' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+                <div className="space-y-3">
+                  <ol className="text-xs text-slate-700 space-y-1.5 list-decimal pl-4">
+                    <li>
+                      Clique em <strong>Gerar QR Code</strong> ao lado.
+                    </li>
+                    <li>Abra o WhatsApp no seu celular.</li>
+                    <li>
+                      Toque em <strong>Aparelhos conectados</strong> &gt;{' '}
+                      <strong>Conectar aparelho</strong>.
+                    </li>
+                    <li>Aponte a câmera para o QR Code na tela.</li>
+                  </ol>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={connecting}
+                      onClick={() => void handleConnectQr(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      <QrCode className="w-4 h-4" />
+                      {connecting
+                        ? 'Iniciando...'
+                        : baileysSession.qrCodeDataUrl
+                          ? 'Atualizar QR Code'
+                          : 'Gerar QR Code'}
+                    </button>
+                    {(baileysSession.status === 'CONNECTING' ||
+                      baileysSession.status === 'QR_READY') && (
+                      <button
+                        type="button"
+                        disabled={disconnecting}
+                        onClick={() => void handleDisconnect()}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-center p-4 rounded-xl bg-slate-50 border border-slate-200 min-h-[240px]">
+                  {baileysSession.qrCodeDataUrl ? (
+                    <div className="text-center space-y-2">
+                      <img
+                        src={baileysSession.qrCodeDataUrl}
+                        alt="QR Code de conexão WhatsApp Baileys"
+                        className="w-56 h-56 mx-auto rounded-lg border border-slate-200 bg-white p-2"
+                      />
+                      <p className="text-[11px] text-slate-500">
+                        Atualizando automaticamente a cada 3s...
+                      </p>
+                    </div>
+                  ) : baileysSession.status === 'CONNECTING' ? (
+                    <div className="text-center space-y-2 text-slate-500">
+                      <Loader2 className="w-8 h-8 animate-spin mx-auto text-blue-600" />
+                      <p className="text-xs">Gerando QR Code com servidores do WhatsApp...</p>
+                    </div>
+                  ) : (
+                    <div className="text-center space-y-1.5 text-slate-400">
+                      <QrCode className="w-10 h-10 mx-auto" />
+                      <p className="text-xs">Clique em &ldquo;Gerar QR Code&rdquo; para parear</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleConnectPairingCode} className="space-y-4">
+                <p className="text-xs text-slate-600">
+                  Informe seu WhatsApp com DDI e DDD (ex.:{' '}
+                  <code className="font-mono">5571999999999</code>) e digite o código gerado em{' '}
+                  <strong>Aparelhos conectados &gt; Conectar com número de telefone</strong>.
+                </p>
+
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                  <p className="font-semibold">Atenção ao 9º dígito (Brasil):</p>
+                  <p>
+                    Se o WhatsApp exibir <em>&ldquo;Não foi possível conectar o dispositivo&rdquo;</em>
+                    , teste <strong>com</strong> e <strong>sem o 9º dígito</strong>.
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="tel"
+                    required
+                    value={pairingPhone}
+                    onChange={(e) => setPairingPhone(e.target.value)}
+                    placeholder="5571999999999"
+                    className="flex-1 px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                  />
+                  <button
+                    type="submit"
+                    disabled={connecting}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-50 shrink-0"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    {connecting ? 'Gerando...' : 'Gerar Código de Pareamento'}
+                  </button>
+                </div>
+
+                {(() => {
+                  const variants = getBrazilNinthDigitVariants(pairingPhone);
+                  if (!variants) return null;
+                  return (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-slate-500">Testar formato rápido:</span>
+                      <button
+                        type="button"
+                        disabled={connecting}
+                        onClick={() => void requestPairingForNumber(variants.withNine)}
+                        className="px-2.5 py-1.5 font-mono font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md disabled:opacity-50"
+                      >
+                        Com 9º dígito ({variants.withNine})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={connecting}
+                        onClick={() => void requestPairingForNumber(variants.withoutNine)}
+                        className="px-2.5 py-1.5 font-mono font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md disabled:opacity-50"
+                      >
+                        Sem 9º dígito ({variants.withoutNine})
+                      </button>
+                    </div>
+                  );
+                })()}
+
+                {(baileysSession.status === 'CONNECTING' || baileysSession.status === 'QR_READY') &&
+                  !baileysSession.pairingCode && (
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3 text-xs text-slate-600">
+                      <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
+                      <span>
+                        Iniciando sessão limpa e aguardando 3 segundos para solicitar o código de
+                        pareamento ao WhatsApp...
+                      </span>
+                    </div>
+                  )}
+
+                {baileysSession.pairingCode && (
+                  <div className="p-4 rounded-xl bg-slate-900 text-white space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                          Código de Pareamento WhatsApp
+                        </p>
+                        <p className="font-mono text-2xl font-bold tracking-[0.25em] mt-1">
+                          {baileysSession.pairingCode}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy(baileysSession.pairingCode!, 'Código de pareamento copiado!')
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 rounded-lg"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        Copiar Código
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* Diagnóstico em Tempo Real & Sessões Pausadas */}
+        <div className="pt-4 border-t border-slate-100 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-slate-700" />
+                Auditoria ao Vivo &amp; Sessões Pausadas
+              </h4>
+              <p className="text-[11px] text-slate-500">
+                Exibe clientes com bot pausado (atendimento humano / encerrado) e o motivo exato das
+                últimas mensagens recebidas.
               </p>
-              <div className="divide-y divide-amber-100 border border-amber-200 rounded-lg bg-amber-50/60">
-                {openAlerts.map((alert) => (
+            </div>
+            <div className="flex items-center gap-2">
+              {pausedSessions.length > 0 && (
+                <button
+                  type="button"
+                  disabled={unpausingPhone !== null}
+                  onClick={() => void handleUnpauseSessions()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg disabled:opacity-50"
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  {unpausingPhone === '__ALL__'
+                    ? 'Despausando...'
+                    : `Despausar Todas (${pausedSessions.length})`}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={loadingDiagnostics}
+                onClick={() => void loadDiagnostics()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingDiagnostics ? 'animate-spin' : ''}`} />
+                Atualizar Auditoria
+              </button>
+            </div>
+          </div>
+
+          {pausedSessions.length > 0 && (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-2">
+              <p className="text-xs font-semibold text-amber-900 tabular-nums">
+                {pausedSessions.length} contato(s) com resposta automática pausada:
+              </p>
+              <div className="divide-y divide-amber-100 bg-white border border-amber-200 rounded-lg overflow-hidden">
+                {pausedSessions.slice(0, 8).map((s) => (
                   <div
-                    key={alert.id}
-                    className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    key={s.id}
+                    className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
                   >
                     <div>
-                      <p className="font-semibold text-slate-900">
-                        {alert.customerName}{' '}
-                        <span className="font-mono text-slate-500">({alert.whatsappNormalized})</span>
-                      </p>
-                      <p className="text-slate-600">{alert.message}</p>
+                      <span className="font-semibold text-slate-900">{s.customerName}</span>{' '}
+                      <span className="font-mono text-slate-500">({s.whatsappNormalized})</span>{' '}
+                      <span className="text-amber-800">· {s.reason}</span>
                     </div>
                     <button
                       type="button"
-                      disabled={resolvingId === alert.id}
-                      onClick={() => void handleResolveAlert(alert.id)}
-                      className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50"
+                      disabled={unpausingPhone !== null}
+                      onClick={() => void handleUnpauseSessions(s.whatsappNormalized)}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded"
                     >
-                      {resolvingId === alert.id ? 'Retomando...' : 'Marcar como Atendido / Retomar Bot'}
+                      {unpausingPhone === s.whatsappNormalized ? 'Liberando...' : 'Despausar'}
                     </button>
                   </div>
                 ))}
@@ -1037,562 +1360,679 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
             </div>
           )}
 
-          {/* Configuração Geral do Chatbot e Sessão */}
-          <div className="pt-4 border-t border-slate-100 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Identificação da Sessão
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={instanceName}
-                  onChange={(e) => setInstanceName(e.target.value)}
-                  placeholder="atendimento-principal"
-                  className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                />
+          {diagnosticLogs.length > 0 && (
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-700">
+                Últimas mensagens recebidas no Baileys (motivo de resposta ou bloqueio)
               </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Dias de Antecedência da Cobrança (D-{reminderDaysBefore})
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={15}
-                  value={reminderDaysBefore}
-                  onChange={(e) => setReminderDaysBefore(Number.parseInt(e.target.value, 10) || 3)}
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <label className="flex items-center gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={active}
-                  onChange={(e) => setActive(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 text-blue-700"
-                />
-                <span className="text-sm text-slate-700">
-                  Ativar Chatbot e envios via WhatsApp Baileys (autoatendimento, cobranças e loja)
-                </span>
-              </label>
-
-              <label className="flex items-center gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoCollectionEnabled}
-                  onChange={(e) => setAutoCollectionEnabled(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 text-blue-700"
-                />
-                <span className="text-sm text-slate-700">
-                  Permitir disparos automáticos da régua (D-{reminderDaysBefore}, D-1, D-0, D+1 e D+3)
-                </span>
-              </label>
-
-              <div className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-start justify-between gap-4 mt-2">
-                <div className="flex items-start gap-2.5 flex-1 min-w-[240px]">
-                  <div className="w-8 h-8 rounded-lg bg-indigo-100 border border-indigo-200 flex items-center justify-center shrink-0 mt-0.5">
-                    <Brain className="w-4 h-4 text-indigo-700" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-bold text-indigo-950">
-                      IA Controladora da Régua (Mutação Anti-Ban + Remarketing D-/D+ + Opt-Out)
-                    </p>
-                    <p className="text-[11px] text-indigo-800 mt-0.5 leading-relaxed">
-                      Usa Gemini 3.1 Flash Lite para variar abertura e estrutura de cada cobrança
-                      (anti-ban), ajustar o tom conforme o estágio (preventivo em D-3/D-1, objetivo
-                      em D-0 e recuperação amigável em D+1/D+3), respeitar pedidos de <strong>SAIR</strong>{' '}
-                      e classificar feedbacks dos clientes automaticamente.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0 pt-1">
-                  <span className="text-xs font-semibold text-indigo-950">
-                    {aiBillingMutationEnabled ? 'Ativa' : 'Inativa'}
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={aiBillingMutationEnabled}
-                    aria-label="Ativar ou Desativar IA Controladora da Régua"
-                    onClick={() => setAiBillingMutationEnabled((prev) => !prev)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors ${
-                      aiBillingMutationEnabled ? 'bg-indigo-700' : 'bg-slate-300'
-                    }`}
+              <div className="divide-y divide-slate-100 max-h-48 overflow-y-auto">
+                {diagnosticLogs.slice(0, 10).map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2"
                   >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
-                        aiBillingMutationEnabled ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`font-bold ${
+                            entry.outcome === 'REPLIED'
+                              ? 'text-emerald-700'
+                              : entry.outcome === 'ERROR'
+                                ? 'text-red-700'
+                                : 'text-amber-700'
+                          }`}
+                        >
+                          {entry.outcome}
+                        </span>
+                        <span className="font-mono text-slate-600">{entry.resolvedPhone}</span>
+                        {entry.textPreview && (
+                          <span className="text-slate-700 truncate">
+                            &ldquo;{entry.textPreview}&rdquo;
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-slate-500">{entry.reason}</p>
+                    </div>
+                    <span className="font-mono text-slate-400 shrink-0 tabular-nums">
+                      {new Date(entry.at).toLocaleTimeString('pt-BR')}
+                    </span>
+                  </div>
+                ))}
               </div>
             </div>
+          )}
+        </div>
+      </section>
 
-            {/* Regras de Disparo do Chatbot */}
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-              <label className="block text-xs font-semibold text-slate-900">
-                Regras de Disparo do Chatbot
-              </label>
-              <p className="text-[11px] text-slate-600">
-                Define quando o chatbot responde às mensagens recebidas no WhatsApp conectado.
+      {/* Card 2: Chatbot de Autoatendimento — Motor Geral & Regras de Disparo */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center shrink-0">
+              <Bot className="w-4 h-4 text-blue-700" />
+            </div>
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900">
+                Chatbot de Autoatendimento — Motor Geral &amp; Regras
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Interruptor mestre das respostas automáticas do menu, palavras-chave de entrada e
+                cadência anti-banimento.
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                {[
-                  {
-                    id: 'AFTER_COLLECTION_OR_EXACT_MATCH',
-                    label: 'Após cobrança + Combinação exata [Recomendado]',
-                    desc: 'Responde clientes após cobrança ou quem enviar oi, menu, 1, 2, 3, 0 ou 9',
-                  },
-                  {
-                    id: 'AFTER_COLLECTION_ONLY',
-                    label: 'Somente após cobrança',
-                    desc: 'Silêncio para contatos sem cobrança ativa (exceto Opção 5 se ativa)',
-                  },
-                  {
-                    id: 'ALWAYS_ACTIVE',
-                    label: 'Sempre ativo (Qualquer mensagem)',
-                    desc: 'Responde qualquer mensagem recebida no privado com o menu ou fallback',
-                  },
-                ].map((rule) => {
-                  const selected = botTriggerRule === rule.id;
-                  return (
-                    <button
-                      key={rule.id}
-                      type="button"
-                      onClick={() => setBotTriggerRule(rule.id as BotTriggerRule)}
-                      className={`p-3 text-left rounded-lg border transition-all ${
-                        selected
-                          ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                          : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      <p className="text-xs font-bold">{rule.label}</p>
-                      <p className={`text-[10px] mt-0.5 ${selected ? 'text-slate-300' : 'text-slate-500'}`}>
-                        {rule.desc}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="pt-2">
-                <label
-                  htmlFor="bot-exact-match-keywords"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Palavras / Frases de Combinação Exata
-                </label>
-                <input
-                  id="bot-exact-match-keywords"
-                  type="text"
-                  value={botExactMatchKeywords}
-                  onChange={(e) => setBotExactMatchKeywords(e.target.value)}
-                  placeholder="Ex: oi, menu, atendimento, suporte"
-                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                />
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Separe múltiplos termos por vírgula. O robô compara ignorando maiúsculas/minúsculas e espaços nas pontas.
-                </p>
-              </div>
-            </div>
-
-            {/* Nível de Blindagem Anti-Banimento */}
-            <div className="p-4 rounded-xl bg-blue-50/60 border border-blue-200 space-y-2">
-              <label className="block text-xs font-semibold text-blue-900">
-                Nível de Blindagem Anti-Banimento (Baileys)
-              </label>
-              <p className="text-[11px] text-blue-700">
-                Regula o tempo de leitura simulada, digitação progressiva e espaçamento da fila de mensagens para máxima segurança contra bloqueios do WhatsApp.
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                {[
-                  { id: 'MODERATE', label: 'Moderado', desc: 'Respostas mais rápidas (foco em velocidade)' },
-                  { id: 'REINFORCED', label: 'Reforçado [Recomendado]', desc: 'Simulação de leitura, digitação natural e fila FIFO' },
-                  { id: 'MAX_SECURITY', label: 'Máxima Segurança', desc: 'Delays estendidos e respiro prolongado entre mensagens' },
-                ].map((lvl) => {
-                  const selected = antiBanLevel === lvl.id;
-                  return (
-                    <button
-                      key={lvl.id}
-                      type="button"
-                      onClick={() => setAntiBanLevel(lvl.id as any)}
-                      className={`p-3 text-left rounded-lg border transition-all ${
-                        selected
-                          ? 'bg-blue-700 text-white border-blue-700 shadow-sm'
-                          : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      <p className="text-xs font-bold">{lvl.label}</p>
-                      <p className={`text-[10px] mt-0.5 ${selected ? 'text-blue-100' : 'text-slate-500'}`}>{lvl.desc}</p>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Mutação Anti-Ban por IA */}
-            <div className="p-4 rounded-xl bg-purple-50/75 border border-purple-200 space-y-2">
-              <label className="flex items-start gap-3 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={botAntiBanAiMutation}
-                  onChange={(e) => setBotAntiBanAiMutation(e.target.checked)}
-                  className="w-4 h-4 mt-0.5 rounded border-slate-300 text-purple-700 focus:ring-purple-600 shrink-0"
-                />
-                <div>
-                  <span className="text-xs font-bold text-purple-950 flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-purple-700" />
-                    Mutação Anti-Ban por IA (Variação automática de texto)
-                  </span>
-                  <p className="text-[11px] text-purple-800 mt-0.5">
-                    Utiliza o Gemini 3.1 Flash Lite para reescrever sutilmente cada mensagem da régua de cobrança, variando a introdução e o vocabulário enquanto mantém 100% intactos e verbatim o nome do cliente, valor, data de vencimento e URL de pagamento Pix, blindando seu chip contra banimentos.
-                  </p>
-                </div>
-              </label>
             </div>
           </div>
 
-          {/* Editor de Falas, Menus e Mídias do Chatbot */}
-          <div className="pt-4 border-t border-slate-100 space-y-4">
-            <div className="space-y-1">
-              <h4 className="font-display text-xs font-bold text-slate-900">
-                Templates das Mensagens do Chatbot (1, 2, 3, 0, 9 e Cobranças)
-              </h4>
-              <p className="text-xs text-slate-600">
-                Personalize todas as respostas enviadas pelo robô em tempo real. Suporta Spintax (<code className="font-mono text-blue-700">{'{Olá|Oi|Tudo bem?}'}</code>) e envio de áudio PTT ou imagem.
+          <FeatureSwitch
+            checked={botEnabled}
+            label="Ativar ou Desativar Chatbot de Autoatendimento"
+            busy={togglingField === 'botEnabled'}
+            tone="blue"
+            onChange={() => void handleToggleFeature('botEnabled', 'Chatbot de Autoatendimento')}
+          />
+        </div>
+
+        <div className={`space-y-4 ${botEnabled ? '' : 'opacity-60'}`}>
+          {botTriggerRule === 'AFTER_COLLECTION_ONLY' && botExactMatchKeywords.trim().length > 0 && (
+            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+              <div>
+                <p className="font-bold">
+                  Atenção: Regra atual é &ldquo;Somente após cobrança&rdquo;
+                </p>
+                <p className="text-[11px] text-amber-800 mt-0.5">
+                  Com esta opção marcada, mensagens com suas palavras-chave (
+                  <code className="font-mono">{botExactMatchKeywords}</code>) são ignoradas se o
+                  contato ainda não tiver recebido uma cobrança pendente hoje.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSwitchRecommendedRule()}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg shrink-0"
+              >
+                Ativar Combinação Exata (Recomendado)
+              </button>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Identificação da Sessão Baileys
+            </label>
+            <input
+              type="text"
+              required
+              value={instanceName}
+              onChange={(e) => setInstanceName(e.target.value)}
+              placeholder="atendimento-principal"
+              className="w-full sm:max-w-sm px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+            />
+          </div>
+
+          {/* Regras de Disparo */}
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <label className="block text-xs font-semibold text-slate-900">
+              Regras de Disparo do Chatbot
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {[
+                {
+                  id: 'AFTER_COLLECTION_OR_EXACT_MATCH',
+                  label: 'Após cobrança + Combinação exata [Recomendado]',
+                  desc: 'Responde clientes após cobrança ou quem enviar suas palavras-chave / números do menu',
+                },
+                {
+                  id: 'AFTER_COLLECTION_ONLY',
+                  label: 'Somente após cobrança',
+                  desc: 'Ignora contatos sem fatura pendente enviada (exceto Opção 5 se ativa)',
+                },
+                {
+                  id: 'ALWAYS_ACTIVE',
+                  label: 'Sempre ativo (Qualquer mensagem)',
+                  desc: 'Responde qualquer mensagem recebida no privado com o menu ou fallback',
+                },
+              ].map((rule) => {
+                const selected = botTriggerRule === rule.id;
+                return (
+                  <button
+                    key={rule.id}
+                    type="button"
+                    onClick={() => setBotTriggerRule(rule.id as BotTriggerRule)}
+                    className={`p-3 text-left rounded-lg border transition-all ${
+                      selected
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <p className="text-xs font-bold">{rule.label}</p>
+                    <p
+                      className={`text-[10px] mt-0.5 ${
+                        selected ? 'text-slate-300' : 'text-slate-500'
+                      }`}
+                    >
+                      {rule.desc}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-1">
+              <label
+                htmlFor="bot-exact-match-keywords"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Palavras / Frases de Combinação Exata
+              </label>
+              <input
+                id="bot-exact-match-keywords"
+                type="text"
+                value={botExactMatchKeywords}
+                onChange={(e) => setBotExactMatchKeywords(e.target.value)}
+                placeholder="Ex: oi, menu, teste, IPTV, suporte"
+                className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                Separe múltiplos termos por vírgula. O robô compara ignorando maiúsculas, minúsculas
+                e acentos.
               </p>
-              <div className="flex flex-wrap items-center gap-1.5 pt-1 pb-2">
-                <span className="text-[11px] font-medium text-slate-500">Variáveis disponíveis:</span>
-                {[
-                  '{{nome}}',
-                  '{{usuario}}',
-                  '{{senha}}',
-                  '{{servidor}}',
-                  '{{plano}}',
-                  '{{valor}}',
-                  '{{vencimento}}',
-                  '{{pix_copia_cola}}',
-                  '{{link_pagamento}}',
-                  '{{dias}}',
-                ].map((v) => (
+            </div>
+          </div>
+
+          {/* Blindagem Anti-Ban */}
+          <div className="p-4 rounded-xl bg-blue-50/60 border border-blue-200 space-y-2">
+            <label className="block text-xs font-semibold text-blue-900">
+              Cadência &amp; Blindagem Anti-Banimento (Baileys)
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {[
+                {
+                  id: 'MODERATE',
+                  label: 'Moderado',
+                  desc: 'Respostas mais rápidas (foco em velocidade)',
+                },
+                {
+                  id: 'REINFORCED',
+                  label: 'Reforçado [Recomendado]',
+                  desc: 'Simulação de leitura, digitação natural e fila FIFO',
+                },
+                {
+                  id: 'MAX_SECURITY',
+                  label: 'Máxima Segurança',
+                  desc: 'Delays estendidos e respiro prolongado entre mensagens',
+                },
+              ].map((lvl) => {
+                const selected = antiBanLevel === lvl.id;
+                return (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    onClick={() =>
+                      setAntiBanLevel(lvl.id as 'MODERATE' | 'REINFORCED' | 'MAX_SECURITY')
+                    }
+                    className={`p-3 text-left rounded-lg border transition-all ${
+                      selected
+                        ? 'bg-blue-700 text-white border-blue-700'
+                        : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <p className="text-xs font-bold">{lvl.label}</p>
+                    <p
+                      className={`text-[10px] mt-0.5 ${
+                        selected ? 'text-blue-100' : 'text-slate-500'
+                      }`}
+                    >
+                      {lvl.desc}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Variáveis Rápidas */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-medium text-slate-500">
+              Variáveis para copiar nos templates:
+            </span>
+            {[
+              '{{nome}}',
+              '{{usuario}}',
+              '{{senha}}',
+              '{{servidor}}',
+              '{{plano}}',
+              '{{valor}}',
+              '{{vencimento}}',
+              '{{pix_copia_cola}}',
+              '{{link_pagamento}}',
+              '{{dias}}',
+            ].map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => void handleCopy(v, `Variável ${v} copiada!`)}
+                className="px-2 py-0.5 text-[11px] font-mono text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors"
+              >
+                {v}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {renderBotEditor(
+              'Menu Principal / Boas-vindas',
+              'Exibido quando o cliente envia oi/menu. Opções desligadas abaixo são ocultadas automaticamente deste menu.',
+              botWelcomeMessage,
+              setBotWelcomeMessage,
+            )}
+            {renderBotEditor(
+              'Opção Inválida / Fallback',
+              'Enviada quando o cliente digita algo fora das opções ativas após o menu ter sido exibido.',
+              botFallback,
+              setBotFallback,
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Card 3: Opção 1 — Renovar / PIX */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+              <CreditCard className="w-4 h-4 text-emerald-700" />
+            </div>
+            <div>
+              <h3 className="font-display text-sm font-bold text-slate-900">
+                Opção 1 — Renovação &amp; Pagamento PIX
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Quando o cliente digita 1, gera cobrança PIX automática no gateway ativo e responde
+                com o link + Copia e Cola.
+              </p>
+            </div>
+          </div>
+
+          <FeatureSwitch
+            checked={botOption1Enabled}
+            label="Ativar ou Desativar Opção 1 Renovação PIX"
+            busy={togglingField === 'botOption1Enabled'}
+            onChange={() =>
+              void handleToggleFeature('botOption1Enabled', 'Opção 1 (Renovação PIX)')
+            }
+          />
+        </div>
+
+        <div className={botOption1Enabled ? '' : 'opacity-60'}>
+          {renderBotEditor(
+            'Template da Opção 1 — Renovar / PIX',
+            'Variáveis suportadas: {{nome}}, {{plano}}, {{valor}}, {{link_pagamento}}, {{pix_copia_cola}}.',
+            botOption1Renew,
+            setBotOption1Renew,
+          )}
+        </div>
+      </section>
+
+      {/* Card 4: Opção 2 — Meus Dados de Acesso */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+              <KeyRound className="w-4 h-4 text-slate-700" />
+            </div>
+            <div>
+              <h3 className="font-display text-sm font-bold text-slate-900">
+                Opção 2 — Meus Dados de Acesso
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Envia usuário, senha, servidor e vencimento do cliente (também utilizado pelo
+                botão Reenviar Acesso).
+              </p>
+            </div>
+          </div>
+
+          <FeatureSwitch
+            checked={botOption2Enabled}
+            label="Ativar ou Desativar Opção 2 Meus Dados"
+            busy={togglingField === 'botOption2Enabled'}
+            tone="blue"
+            onChange={() =>
+              void handleToggleFeature('botOption2Enabled', 'Opção 2 (Meus Dados)')
+            }
+          />
+        </div>
+
+        <div className={botOption2Enabled ? '' : 'opacity-60'}>
+          {renderBotEditor(
+            'Template da Opção 2 — Meus Dados de Acesso',
+            'Variáveis: {{nome}}, {{usuario}}, {{senha}}, {{servidor}}, {{plano}}, {{vencimento}}.',
+            botOption2Data,
+            setBotOption2Data,
+          )}
+        </div>
+      </section>
+
+      {/* Card 5: Opção 3 — Teste Grátis Automático + Follow-up Pós-Teste */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+              <Gift className="w-4 h-4 text-amber-700" />
+            </div>
+            <div>
+              <h3 className="font-display text-sm font-bold text-slate-900">
+                Opção 3 — Teste Grátis Automático (manager-api)
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Cria acesso temporário automático no servidor online com trava anti-abuso por
+                número.
+              </p>
+            </div>
+          </div>
+
+          <FeatureSwitch
+            checked={botOption3Enabled}
+            label="Ativar ou Desativar Opção 3 Teste Grátis"
+            busy={togglingField === 'botOption3Enabled'}
+            onChange={() =>
+              void handleToggleFeature('botOption3Enabled', 'Opção 3 (Teste Grátis)')
+            }
+          />
+        </div>
+
+        <div className={`space-y-4 ${botOption3Enabled ? '' : 'opacity-60'}`}>
+          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-slate-900">
+                Follow-up automático pós-teste (após 3 horas)
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Envia mensagem perguntando como foi a experiência de teste com opção rápida de
+                assinar (Opção 1).
+              </p>
+            </div>
+            <FeatureSwitch
+              checked={botTrialFollowupEnabled}
+              label="Ativar ou Desativar Follow-up Pós-Teste 3h"
+              busy={togglingField === 'botTrialFollowupEnabled'}
+              tone="blue"
+              onChange={() =>
+                void handleToggleFeature('botTrialFollowupEnabled', 'Follow-up Pós-Teste (3h)')
+              }
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                Parâmetro <code className="font-mono">action</code> de teste
+              </label>
+              <input
+                type="text"
+                value={botTrialActionName}
+                onChange={(e) => setBotTrialActionName(e.target.value)}
+                placeholder="create_test"
+                className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                ID do Pacote / Plano de Teste (opcional)
+              </label>
+              <input
+                type="text"
+                value={botTrialPackageId}
+                onChange={(e) => setBotTrialPackageId(e.target.value)}
+                placeholder="Ex: 1 (vazio se padrão)"
+                className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                Dias de bloqueio por número
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={botTrialBlockDays}
+                onChange={(e) =>
+                  setBotTrialBlockDays(Math.max(1, Number.parseInt(e.target.value, 10) || 30))
+                }
+                className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {renderBotEditor(
+              'Entrega do Teste Grátis',
+              'Enviada após gerar usuário e senha na manager-api.',
+              botOption3Trial,
+              setBotOption3Trial,
+            )}
+            {renderBotEditor(
+              'Trava Anti-Abuso (Teste Já Utilizado)',
+              `Enviada se o número já utilizou teste nos últimos ${botTrialBlockDays} dias.`,
+              botOption3TrialBlocked,
+              setBotOption3TrialBlocked,
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Card 6: Opção 0 — Atendente Humano */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+              <Headphones className="w-4 h-4 text-slate-700" />
+            </div>
+            <div>
+              <h3 className="font-display text-sm font-bold text-slate-900">
+                Opção 0 — Falar com Atendente Humano (Redirecionamento)
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Abre chamado no painel, pausa o bot temporariamente para esse contato e envia o
+                link do atendente.
+              </p>
+            </div>
+          </div>
+
+          <FeatureSwitch
+            checked={botOption0Enabled}
+            label="Ativar ou Desativar Opção 0 Atendente Humano"
+            busy={togglingField === 'botOption0Enabled'}
+            tone="blue"
+            onChange={() =>
+              void handleToggleFeature('botOption0Enabled', 'Opção 0 (Atendente Humano)')
+            }
+          />
+        </div>
+
+        {openAlerts.length > 0 && (
+          <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 space-y-2">
+            <p className="text-xs font-semibold text-amber-800 flex items-center gap-1.5">
+              <BellRing className="w-3.5 h-3.5" />
+              Chamados Abertos (Opção 0):
+            </p>
+            <div className="divide-y divide-amber-100 border border-amber-200 rounded-lg bg-white overflow-hidden">
+              {openAlerts.map((alert) => (
+                <div
+                  key={alert.id}
+                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900">
+                      {alert.customerName}{' '}
+                      <span className="font-mono text-slate-500">({alert.whatsappNormalized})</span>
+                    </p>
+                    <p className="text-slate-600">{alert.message}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={resolvingId === alert.id}
+                    onClick={() => void handleResolveAlert(alert.id)}
+                    className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50"
+                  >
+                    {resolvingId === alert.id ? 'Retomando...' : 'Marcar como Atendido / Retomar Bot'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className={`space-y-3 ${botOption0Enabled ? '' : 'opacity-60'}`}>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                WhatsApp do Atendente Humano
+              </label>
+              <input
+                type="text"
+                value={humanAgentWhatsapp}
+                onChange={(e) => setHumanAgentWhatsapp(e.target.value)}
+                placeholder="5571999998888 (vazio usa suporte padrão)"
+                className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Mídia da Opção 0
+                </label>
+                <select
+                  value={humanAgentTemplate.mediaType}
+                  onChange={(e) =>
+                    setHumanAgentTemplate({
+                      ...humanAgentTemplate,
+                      mediaType: e.target.value as 'text' | 'image' | 'audio',
+                    })
+                  }
+                  className="w-full px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                >
+                  <option value="text">Texto Simples</option>
+                  <option value="image">Texto + Imagem</option>
+                  <option value="audio">Áudio PTT (Voz)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <label className="block text-[11px] font-medium text-slate-700">
+                Template da Mensagem da Opção 0
+              </label>
+              <div className="flex flex-wrap items-center gap-1">
+                {['{{nome}}', '{{whatsapp_atendente}}', '{{link_atendente}}'].map((v) => (
                   <button
                     key={v}
                     type="button"
                     onClick={() => void handleCopy(v, `Variável ${v} copiada!`)}
-                    className="px-2 py-0.5 text-[11px] font-mono text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors"
-                    title="Clique para copiar"
+                    className="px-1.5 py-0.5 text-[10px] font-mono text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded"
                   >
                     {v}
                   </button>
                 ))}
               </div>
             </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {renderBotEditor(
-                'Menu Principal / Boas-vindas',
-                'Exibida quando o cliente envia oi/menu. (Se a Opção 5 ✨ estiver ativa, ela é anexada automaticamente no final).',
-                botWelcomeMessage,
-                setBotWelcomeMessage,
-              )}
-              {renderBotEditor(
-                'Opção 1 — Renovar / PIX',
-                'Mensagem enviada ao solicitar renovação e gerar o PIX automático.',
-                botOption1Renew,
-                setBotOption1Renew,
-              )}
-              {renderBotEditor(
-                'Opção 2 — Meus Dados de Acesso',
-                'Mensagem com os dados da conta, usuário, senha, servidor e vencimento. Também usada automaticamente pelo botão "Reenviar Acesso" no gerenciamento de clientes.',
-                botOption2Data,
-                setBotOption2Data,
-              )}
-              {renderBotEditor(
-                'Opção 3 — Teste Grátis (Entrega)',
-                'Mensagem enviada após criar o teste na manager-api com usuário, senha, plano e vencimento.',
-                botOption3Trial,
-                setBotOption3Trial,
-              )}
-              {renderBotEditor(
-                'Opção 3 — Aviso de Teste Já Utilizado (Trava Anti-Abuso)',
-                `Enviada se o número já solicitou teste grátis nos últimos ${botTrialBlockDays} dias.`,
-                botOption3TrialBlocked,
-                setBotOption3TrialBlocked,
-              )}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 md:col-span-2">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <h4 className="font-semibold text-xs text-slate-900">
-                      Opção 0 — Falar com Atendente (Redirecionamento WhatsApp)
-                    </h4>
-                    <p className="text-[11px] text-slate-500">
-                      Transfere o atendimento humano para outro aparelho e encerra o fluxo automático para evitar respostas duplicadas.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <label className="text-[11px] font-medium text-slate-600">Mídia:</label>
-                    <select
-                      value={humanAgentTemplate.mediaType}
-                      onChange={(e) =>
-                        setHumanAgentTemplate({
-                          ...humanAgentTemplate,
-                          mediaType: e.target.value as any,
-                        })
-                      }
-                      className="px-2 py-1 text-xs font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                    >
-                      <option value="text">Texto Simples</option>
-                      <option value="image">Texto + Imagem</option>
-                      <option value="audio">Áudio PTT (Voz)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                    WhatsApp do Atendente Humano (Opção 0)
-                  </label>
-                  <input
-                    type="text"
-                    value={humanAgentWhatsapp}
-                    onChange={(e) => setHumanAgentWhatsapp(e.target.value)}
-                    placeholder="5571999998888 (aceita qualquer formatação; vazio usa o suporte padrão)"
-                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                    <label className="block text-[11px] font-medium text-slate-700">
-                      Template da Mensagem da Opção 0
-                    </label>
-                    <div className="flex flex-wrap items-center gap-1">
-                      {['{{nome}}', '{{whatsapp_atendente}}', '{{link_atendente}}'].map((v) => (
-                        <button
-                          key={v}
-                          type="button"
-                          onClick={() => void handleCopy(v, `Variável ${v} copiada!`)}
-                          className="px-1.5 py-0.5 text-[10px] font-mono text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded"
-                        >
-                          {v}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <textarea
-                    rows={5}
-                    value={humanAgentTemplate.text}
-                    onChange={(e) =>
-                      setHumanAgentTemplate({ ...humanAgentTemplate, text: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-
-                {humanAgentTemplate.mediaType !== 'text' && (
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      URL da Mídia (Opção 0):
-                    </label>
-                    <input
-                      type="url"
-                      value={humanAgentTemplate.mediaUrl || ''}
-                      onChange={(e) =>
-                        setHumanAgentTemplate({ ...humanAgentTemplate, mediaUrl: e.target.value })
-                      }
-                      placeholder={
-                        humanAgentTemplate.mediaType === 'image'
-                          ? 'https://exemplo.com/suporte.jpg'
-                          : 'https://exemplo.com/audio-suporte.ogg'
-                      }
-                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                    />
-                  </div>
-                )}
-              </div>
-              {renderBotEditor(
-                'Opção 9 — Encerrar Atendimento',
-                'Mensagem de encerramento de sessão e despedida.',
-                botOption9Close,
-                setBotOption9Close,
-              )}
-              {renderBotEditor(
-                'Opção Inválida / Fallback',
-                'Enviada quando o cliente digita algo fora das opções do menu após o menu já ter sido exibido.',
-                botFallback,
-                setBotFallback,
-              )}
-            </div>
-
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-              <div>
-                <h4 className="font-semibold text-xs text-slate-900">
-                  Configuração da Opção 3 — Teste Grátis (Integração manager-api)
-                </h4>
-                <p className="text-[11px] text-slate-500">
-                  Usa automaticamente a URL e a Chave do painel/pessoal já configuradas no servidor do cliente (ou primeiro servidor online) para gerar o teste via <code className="font-mono text-slate-700">/manager-api</code>.
-                </p>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                    Parâmetro <code className="font-mono">action</code> de teste
-                  </label>
-                  <input
-                    type="text"
-                    value={botTrialActionName}
-                    onChange={(e) => setBotTrialActionName(e.target.value)}
-                    placeholder="create_test"
-                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                    ID do Pacote / Plano de Teste (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    value={botTrialPackageId}
-                    onChange={(e) => setBotTrialPackageId(e.target.value)}
-                    placeholder="Ex: 1 (deixe vazio se padrão)"
-                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                    Dias de bloqueio por número
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={365}
-                    value={botTrialBlockDays}
-                    onChange={(e) =>
-                      setBotTrialBlockDays(Math.max(1, Number.parseInt(e.target.value, 10) || 30))
-                    }
-                    className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-2">
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                  <label className="block text-xs font-medium text-slate-700">
-                    Template da Mensagem de Cobrança Automática
-                  </label>
-                  {defaultBillingMessageTemplate && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBillingMessageTemplate(defaultBillingMessageTemplate);
-                        onNotify('success', 'Template padrão de cobrança restaurado no editor.');
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      Restaurar Padrão
-                    </button>
-                  )}
-                </div>
-                <textarea
-                  rows={7}
-                  value={billingMessageTemplate}
-                  onChange={(e) => setBillingMessageTemplate(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                />
-                <p className="mt-1 text-[11px] text-slate-500 font-mono">
-                  Variáveis: {'{{nome}}'}, {'{{usuario}}'}, {'{{senha}}'}, {'{{servidor}}'},{' '}
-                  {'{{plano}}'}, {'{{valor}}'}, {'{{vencimento}}'}, {'{{dias}}'},{' '}
-                  {'{{pix_copia_cola}}'}, {'{{link_pagamento}}'}
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Template do Comprovante de Renovação (Webhook Pix Pago)
-                </label>
-                <textarea
-                  rows={7}
-                  value={renewalReceiptTemplate}
-                  onChange={(e) => setRenewalReceiptTemplate(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                />
-                <p className="mt-1 text-[11px] text-slate-500 font-mono">
-                  Variáveis: {'{{nome}}'}, {'{{usuario}}'}, {'{{plano}}'}, {'{{valor}}'},{' '}
-                  {'{{vencimento}}'}, {'{{dias}}'}, {'{{txid}}'}
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Mensagem de Fatura Cancelada
-                </label>
-                <textarea
-                  rows={7}
-                  value={invoiceCanceledTemplate}
-                  onChange={(e) => setInvoiceCanceledTemplate(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                />
-                <p className="mt-1 text-[11px] text-slate-500 font-mono">
-                  Variáveis: {'{{nome}}'}, {'{{valor}}'}, {'{{vencimento}}'}, {'{{plano}}'},{' '}
-                  {'{{whatsapp_suporte}}'}, {'{{link_suporte}}'}
-                </p>
-              </div>
-            </div>
+            <textarea
+              rows={4}
+              value={humanAgentTemplate.text}
+              onChange={(e) =>
+                setHumanAgentTemplate({ ...humanAgentTemplate, text: e.target.value })
+              }
+              className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+            />
           </div>
-        </section>
 
-        {/* Card 3: Módulo Opcional Separado — Opção 5 (Assistente IA) */}
-        <section className="bg-white border border-indigo-200 rounded-xl p-6 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-200 flex items-center justify-center shrink-0">
-                <Sparkles className="w-4 h-4 text-indigo-700" />
-              </div>
-              <div>
-                <h3 className="font-display text-sm font-bold text-indigo-950">
-                  Módulo Opcional: Opção 5 (5 ✨) — Assistente IA de Suporte e Integração
-                </h3>
-                <p className="text-xs text-indigo-800 mt-0.5">
-                  Recurso 100% independente do chatbot principal. Quando ativo, apenas anexa{' '}
-                  <strong>5 ✨ Ajuda para Integrar Painel / Gateway</strong> ao final do Menu
-                  Principal e responde dúvidas técnicas com leitura de prints (Gemini Vision).
-                  Quando desativado, as opções <strong>1, 2, 3, 0 e 9</strong> continuam operando normalmente.
-                </p>
-              </div>
+          {humanAgentTemplate.mediaType !== 'text' && (
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                URL da Mídia (Opção 0):
+              </label>
+              <input
+                type="url"
+                value={humanAgentTemplate.mediaUrl || ''}
+                onChange={(e) =>
+                  setHumanAgentTemplate({ ...humanAgentTemplate, mediaUrl: e.target.value })
+                }
+                placeholder="https://exemplo.com/suporte.jpg"
+                className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+              />
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="text-xs font-semibold text-indigo-950">
-                {botAiEnabled ? 'Ativa' : 'Desativada'}
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={botAiEnabled}
-                aria-label="Ativar ou Desativar Opção 5 Assistente IA"
-                onClick={toggleOption5Ai}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors ${
-                  botAiEnabled ? 'bg-indigo-700' : 'bg-slate-300'
-                }`}
-              >
-                <span
-                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
-                    botAiEnabled ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
+          )}
+        </div>
+      </section>
+
+      {/* Card 7: Opção 9 — Encerrar Atendimento */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+              <LogOut className="w-4 h-4 text-slate-700" />
+            </div>
+            <div>
+              <h3 className="font-display text-sm font-bold text-slate-900">
+                Opção 9 — Encerrar Atendimento
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Envia despedida e fecha a sessão atual até o cliente chamar por palavra-chave ou
+                receber nova cobrança.
+              </p>
             </div>
           </div>
 
+          <FeatureSwitch
+            checked={botOption9Enabled}
+            label="Ativar ou Desativar Opção 9 Encerrar"
+            busy={togglingField === 'botOption9Enabled'}
+            tone="blue"
+            onChange={() =>
+              void handleToggleFeature('botOption9Enabled', 'Opção 9 (Encerrar Atendimento)')
+            }
+          />
+        </div>
+
+        <div className={botOption9Enabled ? '' : 'opacity-60'}>
+          {renderBotEditor(
+            'Template da Opção 9 — Encerrar Atendimento',
+            'Variável disponível: {{nome}}.',
+            botOption9Close,
+            setBotOption9Close,
+          )}
+        </div>
+      </section>
+
+      {/* Card 8: Opção 5 (5 ✨) — Assistente IA (Suporte Painel & Gateway) */}
+      <section className="bg-white border border-indigo-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-200 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4 text-indigo-700" />
+            </div>
+            <div>
+              <h3 className="font-display text-sm font-bold text-indigo-950">
+                Opção 5 (5 ✨) — Assistente IA de Suporte e Integração
+              </h3>
+              <p className="text-xs text-indigo-800 mt-0.5">
+                Módulo opcional anexado ao menu principal para tirar dúvidas técnicas de painel e
+                gateway com leitura de prints (Gemini Vision).
+              </p>
+            </div>
+          </div>
+
+          <FeatureSwitch
+            checked={botAiEnabled}
+            label="Ativar ou Desativar Opção 5 Assistente IA"
+            busy={togglingField === 'botAiEnabled'}
+            tone="indigo"
+            onChange={() => void handleToggleFeature('botAiEnabled', 'Opção 5 (Assistente IA)')}
+          />
+        </div>
+
+        <div className={`space-y-4 ${botAiEnabled ? '' : 'opacity-60'}`}>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
               <label className="block text-[11px] font-medium text-slate-700 mb-1">
@@ -1611,7 +2051,8 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                 className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
               >
                 <option value="CURRENT">
-                  Sessão atual ({baileysSession.phoneNumber ? `+${baileysSession.phoneNumber}` : instanceName})
+                  Sessão atual (
+                  {baileysSession.phoneNumber ? `+${baileysSession.phoneNumber}` : instanceName})
                 </option>
                 {baileysSessions.map((s) => (
                   <option key={s.tenantId} value={s.tenantId}>
@@ -1632,9 +2073,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                 placeholder="Ex: 5571999999999, 5511988887777"
                 className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
               />
-              <p className="text-[10px] text-slate-500 mt-1">
-                O próprio número conectado no Baileys já possui acesso Admin automático.
-              </p>
             </div>
 
             <div>
@@ -1656,7 +2094,7 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
             </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-white border border-indigo-200 space-y-3">
+          <div className="p-4 rounded-xl bg-slate-50 border border-indigo-200 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-end gap-3">
               <div className="flex-1">
                 <label className="block text-[11px] font-semibold text-slate-800 mb-1">
@@ -1667,21 +2105,17 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                     type={showGeminiKey ? 'text' : 'password'}
                     value={geminiApiKey}
                     onChange={(e) => setGeminiApiKey(e.target.value)}
-                    placeholder="Ex: AQ... ou AIza... (deixe vazio para usar chave global/Super Admin)"
-                    className="w-full px-3 py-2 pr-10 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    placeholder="Deixe vazio para usar chave global/Super Admin"
+                    className="w-full px-3 py-2 pr-10 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
                   />
                   <button
                     type="button"
                     onClick={() => setShowGeminiKey(!showGeminiKey)}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                    title={showGeminiKey ? 'Ocultar chave' : 'Mostrar chave'}
                   >
                     {showGeminiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <p className="text-[10px] text-slate-500 mt-1">
-                  Compatível com chaves novas do Google AI Studio (<code className="font-mono">AQ.</code>) e legadas (<code className="font-mono">AIza</code>). Prioridade: Tenant → Super Admin → Variável de Ambiente.
-                </p>
               </div>
               <button
                 type="button"
@@ -1729,15 +2163,14 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {renderBotEditor(
-              'Opção 5 — Mensagem de Acesso Não Liberado',
-              'Enviada quando o número não pertence a um Tenant ativo com Suporte IA liberado (nem ao Admin).',
+              'Opção 5 — Acesso Não Liberado',
+              'Enviada quando o número não possui suporte IA liberado.',
               botOption5DeniedMessage,
               setBotOption5DeniedMessage,
             )}
-
             {renderBotEditor(
               'Opção 5 — Saudação Inicial no Modo IA',
-              'Primeira pergunta enviada quando o usuário digita 5 ou solicita ajuda com painel/gateway.',
+              'Primeira pergunta quando o usuário digita 5.',
               botAiWelcomeMessage,
               setBotAiWelcomeMessage,
             )}
@@ -1749,16 +2182,13 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                 <h4 className="font-semibold text-xs text-slate-900">
                   Contexto / Base de Conhecimento da IA (System Instruction)
                 </h4>
-                <p className="text-[11px] text-slate-500">
-                  Pré-preenchido automaticamente com todos os gateways, campos OAuth/PIX, painéis REST (/manager-api) e Web Session RPA do PainelSync.
-                </p>
               </div>
               {defaultAiSystemContext && (
                 <button
                   type="button"
                   onClick={() => {
                     setBotAiSystemContext(defaultAiSystemContext);
-                    onNotify('success', 'Base de conhecimento padrão do PainelSync restaurada no editor.');
+                    onNotify('success', 'Base de conhecimento padrão restaurada no editor.');
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md"
                 >
@@ -1768,52 +2198,154 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               )}
             </div>
             <textarea
-              rows={6}
+              rows={5}
               value={botAiSystemContext}
               onChange={(e) => setBotAiSystemContext(e.target.value)}
               className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
             />
           </div>
-        </section>
-
-        {/* Botão Único Unificado de Salvamento */}
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg shadow-sm transition-colors disabled:opacity-50"
-          >
-            <Save className="w-4 h-4" />
-            {saving ? 'Salvando...' : 'Salvar Todas as Configurações'}
-          </button>
         </div>
-      </form>
+      </section>
 
-      {/* Automated Collection Sequence & Invoices */}
+      {/* Card 9: Régua de Cobrança Automática, Mutação Anti-Ban IA & Faturas */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h3 className="font-display text-base font-bold text-slate-900">
-              Régua de Cobrança & Faturas (Pix + WhatsApp)
-            </h3>
-            <p className="text-xs text-slate-600 mt-0.5">
-              Avalia clientes em D-{reminderDaysBefore}, D-1, D-0, D+1 e D+3 com delay anti-banimento
-              (8s–18s), gera o link público e acompanha o bloqueio/renovação automática.
-            </p>
-            <p className="text-xs text-slate-500 font-mono mt-1">
-              Cron automático: 09:00 (America/Sao_Paulo) · Endpoint: POST /api/cron/regua-cobranca
-            </p>
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+              <Clock className="w-4 h-4 text-emerald-700" />
+            </div>
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900">
+                Régua de Cobrança Automática (D-{reminderDaysBefore}, D-1, D-0, D+1, D+3) &amp;
+                Faturas
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Cron diário às 09:00 (America/Sao_Paulo) com delay anti-banimento (8s–18s), geração
+                de PIX e link público de pagamento.
+              </p>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleRunCollectionSequence}
-            disabled={runningCron}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
-          >
-            <Play className="w-3.5 h-3.5" />
-            {runningCron ? 'Processando Régua...' : 'Executar Régua Agora'}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <FeatureSwitch
+              checked={autoCollectionEnabled}
+              label="Ativar ou Desativar Disparos Automáticos da Régua"
+              busy={togglingField === 'autoCollectionEnabled'}
+              onChange={() =>
+                void handleToggleFeature(
+                  'autoCollectionEnabled',
+                  'Régua de Cobrança Automática',
+                )
+              }
+            />
+            <button
+              type="button"
+              onClick={handleRunCollectionSequence}
+              disabled={runningCron}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              <Play className="w-3.5 h-3.5" />
+              {runningCron ? 'Processando Régua...' : 'Executar Régua Agora'}
+            </button>
+          </div>
+        </div>
+
+        {/* Subcontrole unificado: Mutação Anti-Ban + Remarketing IA */}
+        <div className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-2.5 flex-1 min-w-[240px]">
+            <Brain className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-bold text-indigo-950">
+                Mutação Anti-Ban &amp; Remarketing por IA (Gemini 3.1 Flash Lite)
+              </p>
+              <p className="text-[11px] text-indigo-800 mt-0.5">
+                Varia saudação e redação em cada disparo da régua preservando nome, valor,
+                vencimento, link e PIX Copia e Cola intactos, adaptando o tom conforme o estágio
+                (D- ou D+).
+              </p>
+            </div>
+          </div>
+          <FeatureSwitch
+            checked={aiBillingMutationEnabled}
+            label="Ativar ou Desativar Mutação Anti-Ban IA na Régua"
+            busy={togglingField === 'aiBillingMutationEnabled'}
+            tone="indigo"
+            onChange={() =>
+              void handleToggleFeature(
+                'aiBillingMutationEnabled',
+                'Mutação Anti-Ban por IA (Régua)',
+              )
+            }
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Dias de Antecedência da Régua (D-{reminderDaysBefore})
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={15}
+              value={reminderDaysBefore}
+              onChange={(e) => setReminderDaysBefore(Number.parseInt(e.target.value, 10) || 3)}
+              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <label className="block text-xs font-medium text-slate-700">
+                Template de Cobrança Automática
+              </label>
+              {defaultBillingMessageTemplate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBillingMessageTemplate(defaultBillingMessageTemplate);
+                    onNotify('success', 'Template padrão de cobrança restaurado.');
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Restaurar Padrão
+                </button>
+              )}
+            </div>
+            <textarea
+              rows={6}
+              value={billingMessageTemplate}
+              onChange={(e) => setBillingMessageTemplate(e.target.value)}
+              className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Comprovante de Renovação (PIX Pago)
+            </label>
+            <textarea
+              rows={6}
+              value={renewalReceiptTemplate}
+              onChange={(e) => setRenewalReceiptTemplate(e.target.value)}
+              className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Mensagem de Fatura Cancelada
+            </label>
+            <textarea
+              rows={6}
+              value={invoiceCanceledTemplate}
+              onChange={(e) => setInvoiceCanceledTemplate(e.target.value)}
+              className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+            />
+          </div>
         </div>
 
         {lastRunSummary && (
@@ -1829,12 +2361,12 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
               {lastRunSummary.dPlus1Sent}, D+3: {lastRunSummary.dPlus3Sent})
             </span>
             <span>·</span>
-            <span>Ignoradas (já enviadas hoje): {lastRunSummary.skippedDuplicate}</span>
+            <span>Já enviadas hoje: {lastRunSummary.skippedDuplicate}</span>
             {typeof lastRunSummary.skippedOptOut === 'number' && lastRunSummary.skippedOptOut > 0 && (
               <>
                 <span>·</span>
                 <span className="text-amber-700 font-medium">
-                  Ignoradas (Opt-Out): {lastRunSummary.skippedOptOut}
+                  Opt-Out ignorados: {lastRunSummary.skippedOptOut}
                 </span>
               </>
             )}
@@ -1859,7 +2391,10 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
         </div>
       </section>
 
-      {/* Card 5: Feedbacks Recebidos dos Clientes & Opt-Outs */}
+      {/* Barra unificada para salvar textos/templates editados */}
+      {saveBar}
+
+      {/* Card 10: Captura de Feedbacks & Opt-Outs (SAIR) */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-2.5">
@@ -1868,16 +2403,28 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
             </div>
             <div>
               <h3 className="font-display text-base font-bold text-slate-900">
-                Feedbacks Recebidos dos Clientes &amp; Opt-Outs
+                Captura de Feedbacks &amp; Gestão de Opt-Outs (SAIR)
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Motivos de não renovação capturados automaticamente via WhatsApp e clientes que
-                solicitaram parar avisos da régua.
+                Classifica motivos de não renovação respondidos na cobrança e respeita pedidos de
+                interrupção automática.
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <FeatureSwitch
+              checked={billingFeedbackEnabled}
+              label="Ativar ou Desativar Captura de Feedbacks de Cobrança"
+              busy={togglingField === 'billingFeedbackEnabled'}
+              tone="blue"
+              onChange={() =>
+                void handleToggleFeature(
+                  'billingFeedbackEnabled',
+                  'Captura Automática de Feedbacks',
+                )
+              }
+            />
             <button
               type="button"
               onClick={() => void loadBillingFeedbacks()}
@@ -1903,15 +2450,38 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
           </div>
         </div>
 
-        {/* Resumo numérico */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {[
-            { label: 'Total Feedbacks', value: feedbackSummary?.stats.totalFeedbacks ?? 0, tone: 'text-slate-900' },
-            { label: 'Sinal Travando', value: feedbackSummary?.stats.byCategory.SINAL_TRAVANDO ?? 0, tone: 'text-rose-700' },
-            { label: 'Financeiro', value: feedbackSummary?.stats.byCategory.FINANCEIRO ?? 0, tone: 'text-amber-700' },
-            { label: 'Preço', value: feedbackSummary?.stats.byCategory.PRECO ?? 0, tone: 'text-orange-700' },
-            { label: 'Atendimento', value: feedbackSummary?.stats.byCategory.ATENDIMENTO ?? 0, tone: 'text-indigo-700' },
-            { label: 'Opt-Outs Ativos', value: feedbackSummary?.stats.totalOptOuts ?? 0, tone: 'text-slate-800' },
+            {
+              label: 'Total Feedbacks',
+              value: feedbackSummary?.stats.totalFeedbacks ?? 0,
+              tone: 'text-slate-900',
+            },
+            {
+              label: 'Sinal Travando',
+              value: feedbackSummary?.stats.byCategory.SINAL_TRAVANDO ?? 0,
+              tone: 'text-rose-700',
+            },
+            {
+              label: 'Financeiro',
+              value: feedbackSummary?.stats.byCategory.FINANCEIRO ?? 0,
+              tone: 'text-amber-700',
+            },
+            {
+              label: 'Preço',
+              value: feedbackSummary?.stats.byCategory.PRECO ?? 0,
+              tone: 'text-orange-700',
+            },
+            {
+              label: 'Atendimento',
+              value: feedbackSummary?.stats.byCategory.ATENDIMENTO ?? 0,
+              tone: 'text-indigo-700',
+            },
+            {
+              label: 'Opt-Outs Ativos',
+              value: feedbackSummary?.stats.totalOptOuts ?? 0,
+              tone: 'text-slate-800',
+            },
           ].map((stat) => (
             <div key={stat.label} className="p-3 rounded-lg bg-slate-50 border border-slate-200">
               <p className="text-[11px] font-medium text-slate-500">{stat.label}</p>
@@ -1920,7 +2490,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
           ))}
         </div>
 
-        {/* Insights IA */}
         {aiInsights && (
           <div className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1943,7 +2512,6 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
           </div>
         )}
 
-        {/* Filtro de categoria & Lista de Feedbacks */}
         <div className="space-y-3 pt-1">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
@@ -2024,11 +2592,12 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
                       </span>
                     </div>
                     <p className="text-xs text-slate-800">
-                      <span className="font-medium text-slate-500">Cliente:</span> &ldquo;{fb.message}&rdquo;
+                      <span className="font-medium text-slate-500">Cliente:</span> &ldquo;{fb.message}
+                      &rdquo;
                     </p>
                     {fb.aiReply && (
                       <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-100 rounded-md px-2.5 py-1.5">
-                        <span className="font-semibold text-slate-700">Resposta automática enviada:</span>{' '}
+                        <span className="font-semibold text-slate-700">Resposta enviada:</span>{' '}
                         {fb.aiReply}
                       </p>
                     )}
@@ -2039,10 +2608,9 @@ export function WhatsappPage({ mode = 'connection', tenantId, onNotify }: Whatsa
           })()}
         </div>
 
-        {/* Lista de Opt-Outs com reativação */}
         <div className="pt-3 border-t border-slate-100 space-y-2.5">
           <h4 className="text-xs font-bold text-slate-900">
-            Clientes em Opt-Out (Não recebem mais cobranças no WhatsApp)
+            Clientes em Opt-Out (Não recebem cobranças no WhatsApp)
           </h4>
           {!feedbackSummary?.optOutCustomers || feedbackSummary.optOutCustomers.length === 0 ? (
             <p className="text-xs text-slate-500">

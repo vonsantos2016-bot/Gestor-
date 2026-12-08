@@ -25,6 +25,7 @@ import {
   buildPublicPayUrl,
   formatBillingMessage,
   formatBrl,
+  formatInvoiceCanceledMessage,
   formatRenewalReceiptMessage,
   sendWhatsappText,
 } from './whatsapp.ts';
@@ -922,3 +923,551 @@ export async function runBillingCollectionSequence(options?: {
     invoices: createdInvoices,
   };
 }
+
+export interface MarkInvoicePaidParams {
+  tenantId: string;
+  invoiceId: string;
+  paymentMethod?: string;
+  renewCustomer?: boolean;
+  sendWhatsappReceipt?: boolean;
+  notes?: string;
+}
+
+export interface MarkInvoicePaidResult {
+  ok: boolean;
+  invoice?: Invoice;
+  customer?: Customer;
+  remoteRenewed: boolean;
+  whatsappReceiptSent: boolean;
+  message: string;
+}
+
+export async function markInvoiceAsPaidManually(
+  params: MarkInvoicePaidParams,
+): Promise<MarkInvoicePaidResult> {
+  const start = Date.now();
+  const db = getDb();
+  const { tenantId, invoiceId, paymentMethod = 'PIX_MANUAL', notes } = params;
+  const renewCustomer = params.renewCustomer !== false;
+  const sendWhatsappReceipt = params.sendWhatsappReceipt !== false;
+
+  const invoice = db.invoices.find((inv) => inv.id === invoiceId && inv.tenantId === tenantId);
+  if (!invoice) {
+    return {
+      ok: false,
+      remoteRenewed: false,
+      whatsappReceiptSent: false,
+      message: 'Fatura não encontrada.',
+    };
+  }
+
+  if (invoice.status === 'PAID') {
+    return {
+      ok: false,
+      invoice,
+      remoteRenewed: invoice.remoteRenewed,
+      whatsappReceiptSent: false,
+      message: 'Esta fatura já está marcada como paga.',
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  invoice.status = 'PAID';
+  invoice.paidAt = invoice.paidAt || nowIso;
+  invoice.updatedAt = nowIso;
+
+  // Mark linked PixCharge as PAID
+  for (const ch of db.pixCharges) {
+    if (
+      ch.tenantId === tenantId &&
+      (ch.id === invoice.pixChargeId || (invoice.txid && ch.txid === invoice.txid))
+    ) {
+      ch.status = 'PAID';
+      ch.paidAt = ch.paidAt || invoice.paidAt;
+    }
+  }
+
+  const customer = db.customers.find(
+    (c) => c.id === invoice.customerId && c.tenantId === tenantId && isCustomerNotDeleted(c),
+  );
+
+  let remoteRenewed = false;
+  let whatsappReceiptSent = false;
+
+  if (customer && renewCustomer) {
+    const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
+    const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
+    const days = plan?.durationDays || 30;
+    let externalExpiresAt: string | undefined;
+
+    if (server && !server.sandbox) {
+      try {
+        const adapter = getExternalPanelAdapter(server);
+        const remoteResult = await adapter.renovarCliente(
+          server,
+          customer.externalId,
+          days,
+          customer.username,
+        );
+        if (remoteResult.ok) {
+          remoteRenewed = true;
+          externalExpiresAt = remoteResult.newExpiresAt;
+          if (remoteResult.creditsRemaining !== undefined) {
+            server.creditsRemaining = remoteResult.creditsRemaining;
+            server.updatedAt = nowIso;
+          }
+          invoice.remoteRenewed = true;
+          invoice.remoteRenewMessage = remoteResult.message;
+        } else {
+          remoteRenewed = false;
+          customer.syncError = true;
+          invoice.remoteRenewed = false;
+          invoice.remoteRenewMessage = remoteResult.message;
+          addIntegrationLog({
+            tenantId,
+            action: 'INVOICE_REMOTE_RENEW',
+            engine: server.integrationMode,
+            status: 'ERROR',
+            summary: `Baixa manual da fatura ${invoice.txid} confirmada, mas renovação remota de "${customer.name}" falhou: ${remoteResult.message}`,
+            durationMs: Date.now() - start,
+            sandbox: false,
+            errorScreenshot: null,
+            metadata: {
+              customerId: customer.id,
+              serverId: server.id,
+              txid: invoice.txid,
+              httpStatus: remoteResult.httpStatus ?? null,
+            },
+          });
+        }
+      } catch (err) {
+        remoteRenewed = false;
+        customer.syncError = true;
+        const msg = err instanceof Error ? err.message : 'Erro ao renovar no servidor remoto.';
+        invoice.remoteRenewed = false;
+        invoice.remoteRenewMessage = msg;
+      }
+    } else {
+      remoteRenewed = true;
+      invoice.remoteRenewed = true;
+      invoice.remoteRenewMessage = server?.sandbox
+        ? 'Renovado em modo Sandbox.'
+        : 'Renovado localmente.';
+    }
+
+    if (remoteRenewed) {
+      const baseTime = Math.max(Date.now(), new Date(customer.expiresAt).getTime());
+      customer.expiresAt =
+        externalExpiresAt || new Date(baseTime + days * 24 * 60 * 60 * 1000).toISOString();
+      customer.status = 'ACTIVE';
+      customer.syncError = false;
+      customer.lastSyncedAt = nowIso;
+    }
+    customer.updatedAt = nowIso;
+
+    if (sendWhatsappReceipt && customer.whatsapp) {
+      const wpp = ensureTenantWhatsappConfig(tenantId);
+      if (wpp.active) {
+        const receiptText = formatRenewalReceiptMessage({
+          template: wpp.renewalReceiptTemplate,
+          customerName: customer.name,
+          username: customer.username,
+          planName: plan?.name || 'Mensal',
+          amountCents: invoice.amountCents,
+          newExpiresAtIso: customer.expiresAt,
+          durationDays: days,
+          txid: invoice.txid,
+        });
+
+        const delivery = await sendWhatsappText({
+          config: wpp,
+          toWhatsapp: customer.whatsapp,
+          text: receiptText,
+        });
+        whatsappReceiptSent = delivery.delivered;
+      }
+    }
+  } else if (customer && !renewCustomer && sendWhatsappReceipt && customer.whatsapp) {
+    const wpp = ensureTenantWhatsappConfig(tenantId);
+    if (wpp.active) {
+      const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
+      const receiptText = formatRenewalReceiptMessage({
+        template: wpp.renewalReceiptTemplate,
+        customerName: customer.name,
+        username: customer.username,
+        planName: plan?.name || 'Mensal',
+        amountCents: invoice.amountCents,
+        newExpiresAtIso: customer.expiresAt,
+        durationDays: plan?.durationDays || 30,
+        txid: invoice.txid,
+      });
+
+      const delivery = await sendWhatsappText({
+        config: wpp,
+        toWhatsapp: customer.whatsapp,
+        text: receiptText,
+      });
+      whatsappReceiptSent = delivery.delivered;
+    }
+  }
+
+  addIntegrationLog({
+    tenantId,
+    action: 'INVOICE_MARKED_PAID_MANUAL',
+    engine: 'BILLING_MANUAL',
+    status: 'SUCCESS',
+    summary: `Fatura ${invoice.txid} (${invoice.customerName} - ${formatBrl(invoice.amountCents)}) marcada como paga manualmente [${paymentMethod}].${renewCustomer ? (remoteRenewed ? ' Cliente renovado.' : ' Falha ao renovar no servidor.') : ' Sem renovação.'}${whatsappReceiptSent ? ' Comprovante enviado via WhatsApp.' : ''}`,
+    durationMs: Math.max(10, Date.now() - start),
+    sandbox: false,
+    errorScreenshot: null,
+    metadata: {
+      invoiceId: invoice.id,
+      txid: invoice.txid,
+      customerId: invoice.customerId,
+      paymentMethod,
+      renewCustomer,
+      remoteRenewed,
+      whatsappReceiptSent,
+      notes: notes || null,
+    },
+  });
+
+  persistStore();
+
+  return {
+    ok: true,
+    invoice,
+    customer,
+    remoteRenewed,
+    whatsappReceiptSent,
+    message: `Fatura ${invoice.txid} marcada como paga com sucesso.${renewCustomer ? (remoteRenewed ? ' Cliente renovado.' : ' (Aviso: falha na renovação remota).') : ''}${whatsappReceiptSent ? ' Comprovante enviado via WhatsApp.' : ''}`,
+  };
+}
+
+export interface CreateManualInvoiceParams {
+  tenantId: string;
+  customerId: string;
+  planId?: string;
+  amountCents?: number;
+  dueDate?: string;
+  sendWhatsapp?: boolean;
+  notes?: string;
+  baseHostUrl?: string;
+}
+
+export interface CreateManualInvoiceResult {
+  ok: boolean;
+  invoice: Invoice;
+  charge: PixCharge;
+  whatsappSent: boolean;
+  whatsappReason?: string;
+  message: string;
+}
+
+export async function createManualInvoice(
+  params: CreateManualInvoiceParams,
+): Promise<CreateManualInvoiceResult> {
+  const start = Date.now();
+  const db = getDb();
+  const { tenantId, customerId } = params;
+  const sendWhatsapp = params.sendWhatsapp !== false;
+
+  const tenant = db.tenants.find((t) => t.id === tenantId);
+  const customer = db.customers.find(
+    (c) => c.id === customerId && c.tenantId === tenantId && isCustomerNotDeleted(c),
+  );
+
+  if (!customer) {
+    throw new Error('Cliente não encontrado.');
+  }
+
+  const plan =
+    (params.planId && db.plans.find((p) => p.id === params.planId && p.tenantId === tenantId)) ||
+    db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
+
+  const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
+  const gateway =
+    db.gateways.find((g) => g.tenantId === tenantId && g.active) ||
+    db.gateways.find((g) => g.tenantId === tenantId);
+
+  const amountCents =
+    params.amountCents && params.amountCents > 0
+      ? Math.round(params.amountCents)
+      : customer.planPriceCents || plan?.priceCents || 3500;
+
+  const dueDate =
+    params.dueDate ||
+    customer.expiresAt ||
+    new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+
+  const chargeToken = crypto.randomBytes(12).toString('hex');
+  const fallbackTxid = `MAN${Date.now()}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+  let generatedTxid = fallbackTxid;
+  let generatedBrCode = `00020126580014br.gov.bcb.pix0136${crypto.randomUUID()}520400005303986540${(amountCents / 100).toFixed(2)}5802BR5913PAINELSYNC6009SAOPAULO62070503***6304`;
+  let generatedQrCode = '';
+  let providerRefId: string | undefined;
+  let isSandbox = !gateway || gateway.sandbox;
+
+  if (gateway) {
+    try {
+      const webhookUrl = params.baseHostUrl
+        ? `${params.baseHostUrl}/api/webhooks/pix/${tenantId}/${gateway.provider}`
+        : undefined;
+
+      const generated = await getPaymentGatewayStrategy(gateway.provider).gerarCobranca({
+        gateway,
+        amountCents,
+        merchantName: tenant?.name || 'PainelSync',
+        description: `${plan?.name || 'Assinatura'} - ${customer.name}`,
+        customerName: customer.name,
+        customerEmail: customer.email || undefined,
+        customerPhone: customer.whatsapp || undefined,
+        customerId: customer.id,
+        customerCpfCnpj: customer.cpfCnpj || undefined,
+        webhookUrl,
+        txidPrefix: 'MAN',
+      });
+
+      generatedTxid = generated.txid;
+      generatedBrCode = generated.brCode;
+      generatedQrCode = generated.qrCodeDataUrl || '';
+      providerRefId = generated.providerReferenceId;
+      isSandbox = gateway.sandbox;
+    } catch {
+      // Fallback to manual sandbox PIX if provider API fails
+      isSandbox = true;
+    }
+  }
+
+  const charge: PixCharge = {
+    id: newId('pix'),
+    tenantId,
+    gatewayId: gateway?.id || 'manual',
+    provider: gateway?.provider || 'MERCADO_PAGO',
+    customerId: customer.id,
+    description: `${plan?.name || 'Fatura Manual'} - ${customer.name}`,
+    chargeToken,
+    txid: generatedTxid,
+    providerReferenceId: providerRefId,
+    amountCents,
+    brCode: generatedBrCode,
+    qrCodeDataUrl: generatedQrCode,
+    status: 'PENDING',
+    sandbox: isSandbox,
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    paidAt: null,
+    createdAt: new Date().toISOString(),
+  };
+
+  db.pixCharges.unshift(charge);
+
+  const invoice = upsertInvoiceForCharge({
+    tenantId,
+    customer,
+    planId: plan?.id || customer.planId,
+    charge,
+    stage: 'MANUAL',
+    whatsappSent: false,
+  });
+  invoice.dueDate = dueDate;
+
+  let whatsappDelivered = false;
+  let whatsappReason = sendWhatsapp
+    ? 'WhatsApp (Baileys) não conectado.'
+    : 'Envio no WhatsApp desmarcado.';
+
+  if (sendWhatsapp && customer.whatsapp) {
+    const wpp = ensureTenantWhatsappConfig(tenantId);
+    if (wpp.active) {
+      const paymentUrl = buildPublicPayUrl(chargeToken, params.baseHostUrl);
+      const baseFormattedMsg = formatBillingMessage({
+        template: wpp.billingMessageTemplate,
+        customerName: customer.name,
+        username: customer.username,
+        password: decryptSecret(customer.passwordEnc),
+        serverName: server?.name,
+        whatsapp: customer.whatsapp,
+        planName: plan?.name || 'Mensal',
+        amountCents,
+        expiresAtIso: dueDate,
+        durationDays: plan?.durationDays || 30,
+        brCode: generatedBrCode,
+        paymentUrl,
+        stage: 'MANUAL',
+      });
+
+      resetBotSessionForNewCharge(tenantId, customer.whatsapp);
+
+      const delivery = await sendWhatsappText({
+        config: wpp,
+        toWhatsapp: customer.whatsapp,
+        text: baseFormattedMsg,
+      });
+
+      whatsappDelivered = delivery.delivered;
+      whatsappReason = delivery.reason;
+      if (delivery.delivered) {
+        invoice.whatsappSent = true;
+      }
+    }
+  }
+
+  addIntegrationLog({
+    tenantId,
+    action: 'INVOICE_MANUAL_CREATED',
+    engine: gateway ? `PIX_${gateway.provider}` : 'PIX_MANUAL',
+    status: 'SUCCESS',
+    summary: `Fatura manual ${invoice.txid} criada para "${customer.name}" (${formatBrl(amountCents)}).${sendWhatsapp ? (whatsappDelivered ? ' Enviada no WhatsApp.' : ` WhatsApp: ${whatsappReason}`) : ''}`,
+    durationMs: Math.max(15, Date.now() - start),
+    sandbox: isSandbox,
+    errorScreenshot: null,
+    metadata: {
+      invoiceId: invoice.id,
+      txid: invoice.txid,
+      customerId: customer.id,
+      amountCents,
+      whatsappSent: whatsappDelivered,
+    },
+  });
+
+  persistStore();
+
+  return {
+    ok: true,
+    invoice,
+    charge,
+    whatsappSent: whatsappDelivered,
+    whatsappReason,
+    message: `Fatura criada com sucesso.${sendWhatsapp ? (whatsappDelivered ? ' Cobrança enviada no WhatsApp!' : ` (Aviso: ${whatsappReason})`) : ''}`,
+  };
+}
+
+export async function sendInvoiceViaWhatsapp(params: {
+  tenantId: string;
+  invoiceId: string;
+  baseHostUrl?: string;
+}): Promise<{ ok: boolean; whatsappSent: boolean; message: string }> {
+  const start = Date.now();
+  const db = getDb();
+  const { tenantId, invoiceId, baseHostUrl } = params;
+
+  const invoice = db.invoices.find((inv) => inv.id === invoiceId && inv.tenantId === tenantId);
+  if (!invoice) {
+    return { ok: false, whatsappSent: false, message: 'Fatura não encontrada.' };
+  }
+
+  const customer = db.customers.find(
+    (c) => c.id === invoice.customerId && c.tenantId === tenantId && isCustomerNotDeleted(c),
+  );
+  if (!customer) {
+    return { ok: false, whatsappSent: false, message: 'Cliente da fatura não encontrado.' };
+  }
+
+  if (!customer.whatsapp) {
+    return {
+      ok: false,
+      whatsappSent: false,
+      message: 'Cliente não possui WhatsApp cadastrado.',
+    };
+  }
+
+  const wpp = ensureTenantWhatsappConfig(tenantId);
+  if (!wpp.active) {
+    return {
+      ok: false,
+      whatsappSent: false,
+      message: 'WhatsApp (Baileys) não está ativo ou conectado.',
+    };
+  }
+
+  const plan = db.plans.find((p) => p.id === invoice.planId && p.tenantId === tenantId);
+  const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
+  const charge = db.pixCharges.find(
+    (ch) =>
+      ch.tenantId === tenantId &&
+      (ch.id === invoice.pixChargeId || (invoice.txid && ch.txid === invoice.txid)),
+  );
+
+  let messageText = '';
+  if (invoice.status === 'PAID') {
+    messageText = formatRenewalReceiptMessage({
+      template: wpp.renewalReceiptTemplate,
+      customerName: customer.name,
+      username: customer.username,
+      planName: plan?.name || 'Mensal',
+      amountCents: invoice.amountCents,
+      newExpiresAtIso: customer.expiresAt,
+      durationDays: plan?.durationDays || 30,
+      txid: invoice.txid,
+    });
+  } else if (invoice.status === 'CANCELED') {
+    messageText = formatInvoiceCanceledMessage({
+      template: wpp.invoiceCanceledTemplate,
+      customerName: customer.name,
+      planName: plan?.name || 'Mensal',
+      amountCents: invoice.amountCents,
+      dueDateIso: invoice.dueDate,
+    });
+  } else {
+    // PENDING or EXPIRED
+    const paymentUrl = buildPublicPayUrl(charge?.chargeToken || invoice.txid, baseHostUrl);
+    messageText = formatBillingMessage({
+      template: wpp.billingMessageTemplate,
+      customerName: customer.name,
+      username: customer.username,
+      password: decryptSecret(customer.passwordEnc),
+      serverName: server?.name,
+      whatsapp: customer.whatsapp,
+      planName: plan?.name || 'Mensal',
+      amountCents: invoice.amountCents,
+      expiresAtIso: invoice.dueDate,
+      durationDays: plan?.durationDays || 30,
+      brCode: invoice.brCode,
+      paymentUrl,
+      stage: invoice.stage || 'MANUAL',
+    });
+  }
+
+  resetBotSessionForNewCharge(tenantId, customer.whatsapp);
+
+  const delivery = await sendWhatsappText({
+    config: wpp,
+    toWhatsapp: customer.whatsapp,
+    text: messageText,
+  });
+
+  if (delivery.delivered) {
+    invoice.whatsappSent = true;
+    invoice.updatedAt = new Date().toISOString();
+    persistStore();
+  }
+
+  addIntegrationLog({
+    tenantId,
+    action: 'INVOICE_WHATSAPP_DISPATCH',
+    engine: 'BAILEYS',
+    status: delivery.delivered ? 'SUCCESS' : 'ERROR',
+    summary: delivery.delivered
+      ? `Fatura ${invoice.txid} enviada via WhatsApp para ${customer.name} (${customer.whatsapp}).`
+      : `Falha ao enviar fatura ${invoice.txid} via WhatsApp: ${delivery.reason}`,
+    durationMs: Math.max(15, Date.now() - start),
+    sandbox: !delivery.delivered,
+    errorScreenshot: null,
+    metadata: {
+      invoiceId: invoice.id,
+      txid: invoice.txid,
+      status: invoice.status,
+      delivered: delivery.delivered,
+    },
+  });
+
+  return {
+    ok: delivery.delivered,
+    whatsappSent: delivery.delivered,
+    message: delivery.delivered
+      ? 'Fatura enviada com sucesso no WhatsApp do cliente!'
+      : `Não foi possível enviar no WhatsApp: ${delivery.reason}`,
+  };
+}
+

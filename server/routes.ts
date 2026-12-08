@@ -57,8 +57,11 @@ import {
   type BridgeTokenRecord,
 } from './advancedPanelEngine.ts';
 import {
+  createManualInvoice,
+  markInvoiceAsPaidManually,
   reconcilePaidPixAndRenew,
   runBillingCollectionSequence,
+  sendInvoiceViaWhatsapp,
   upsertInvoiceForCharge,
 } from './billingEngine.ts';
 import {
@@ -5098,6 +5101,130 @@ export function createApiRouter(): express.Router {
       pendingTotalCents,
       totalCount: tenantInvoices.length,
     });
+  });
+
+  // POST /api/invoices (Create manual invoice)
+  router.post('/invoices', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const { customerId, planId, amountCents, dueDate, sendWhatsapp, notes } = req.body || {};
+    if (!customerId || !String(customerId).trim()) {
+      res.status(400).json({ error: 'Informe o cliente para gerar a fatura.' });
+      return;
+    }
+
+    const host = req.get('host');
+    const baseHostUrl = host ? `${req.protocol}://${host}` : undefined;
+
+    try {
+      const result = await createManualInvoice({
+        tenantId,
+        customerId: String(customerId).trim(),
+        planId: planId ? String(planId).trim() : undefined,
+        amountCents: typeof amountCents === 'number' ? amountCents : undefined,
+        dueDate: dueDate ? String(dueDate).trim() : undefined,
+        sendWhatsapp: sendWhatsapp !== false,
+        notes: notes ? String(notes).trim() : undefined,
+        baseHostUrl,
+      });
+
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Falha ao criar fatura.' });
+    }
+  });
+
+  // POST /api/invoices/bulk-mark-paid
+  router.post('/invoices/bulk-mark-paid', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = rawIds.map((item) => String(item || '').trim()).filter(Boolean);
+    const { paymentMethod, renewCustomer, sendWhatsappReceipt, notes } = req.body || {};
+
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Nenhuma fatura selecionada para baixa manual.' });
+      return;
+    }
+
+    let successCount = 0;
+    const results = [];
+
+    for (const invoiceId of ids) {
+      const resSingle = await markInvoiceAsPaidManually({
+        tenantId,
+        invoiceId,
+        paymentMethod: paymentMethod ? String(paymentMethod).trim() : undefined,
+        renewCustomer: renewCustomer !== false,
+        sendWhatsappReceipt: sendWhatsappReceipt !== false,
+        notes: notes ? String(notes).trim() : undefined,
+      });
+      results.push({ id: invoiceId, ...resSingle });
+      if (resSingle.ok) successCount += 1;
+    }
+
+    res.json({
+      ok: true,
+      totalCount: ids.length,
+      successCount,
+      results,
+      message: `${successCount} de ${ids.length} fatura(s) marcada(s) como paga(s).`,
+    });
+  });
+
+  // POST /api/invoices/:id/mark-paid
+  router.post('/invoices/:id/mark-paid', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const invoiceId = String(req.params.id || '').trim();
+    const { paymentMethod, renewCustomer, sendWhatsappReceipt, notes } = req.body || {};
+
+    try {
+      const result = await markInvoiceAsPaidManually({
+        tenantId,
+        invoiceId,
+        paymentMethod: paymentMethod ? String(paymentMethod).trim() : undefined,
+        renewCustomer: renewCustomer !== false,
+        sendWhatsappReceipt: sendWhatsappReceipt !== false,
+        notes: notes ? String(notes).trim() : undefined,
+      });
+
+      if (!result.ok) {
+        res.status(400).json({ error: result.message });
+        return;
+      }
+
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Erro ao marcar fatura como paga.',
+      });
+    }
+  });
+
+  // POST /api/invoices/:id/send-whatsapp
+  router.post('/invoices/:id/send-whatsapp', async (req: AuthenticatedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const invoiceId = String(req.params.id || '').trim();
+    const host = req.get('host');
+    const baseHostUrl = host ? `${req.protocol}://${host}` : undefined;
+
+    try {
+      const result = await sendInvoiceViaWhatsapp({
+        tenantId,
+        invoiceId,
+        baseHostUrl,
+      });
+
+      if (!result.ok) {
+        res.status(400).json({ error: result.message, whatsappSent: false });
+        return;
+      }
+
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Erro ao enviar fatura pelo WhatsApp.',
+        whatsappSent: false,
+      });
+    }
   });
 
   // POST /api/invoices/:id/cancel

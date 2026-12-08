@@ -648,6 +648,66 @@ export const api = {
       totalCount?: number;
     }>(`/api/invoices${query ? `?${query}` : ''}`);
   },
+  createInvoice: (payload: {
+    customerId: string;
+    planId?: string;
+    amountCents?: number;
+    dueDate?: string;
+    sendWhatsapp?: boolean;
+    notes?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      invoice: InvoiceItem;
+      whatsappSent: boolean;
+      whatsappReason?: string;
+      message: string;
+    }>('/api/invoices', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  markInvoicePaid: (
+    id: string,
+    payload?: {
+      paymentMethod?: string;
+      renewCustomer?: boolean;
+      sendWhatsappReceipt?: boolean;
+      notes?: string;
+    },
+  ) =>
+    request<{
+      ok: boolean;
+      invoice: InvoiceItem;
+      remoteRenewed: boolean;
+      whatsappReceiptSent: boolean;
+      message: string;
+    }>(`/api/invoices/${encodeURIComponent(id)}/mark-paid`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  bulkMarkInvoicesPaid: (payload: {
+    ids: string[];
+    paymentMethod?: string;
+    renewCustomer?: boolean;
+    sendWhatsappReceipt?: boolean;
+    notes?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      totalCount: number;
+      successCount: number;
+      message: string;
+    }>('/api/invoices/bulk-mark-paid', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  sendInvoiceWhatsapp: (id: string) =>
+    request<{ ok: boolean; whatsappSent: boolean; message: string }>(
+      `/api/invoices/${encodeURIComponent(id)}/send-whatsapp`,
+      {
+        method: 'POST',
+      },
+    ),
   cancelInvoice: (id: string, sendWhatsapp = true) =>
     request<{ invoice: InvoiceItem; whatsappSent: boolean; whatsappReason: string }>(
       `/api/invoices/${encodeURIComponent(id)}/cancel`,

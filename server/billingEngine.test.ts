@@ -15,9 +15,12 @@ import {
   isExplicitBillingOptOutMessage,
 } from './aiBillingController.ts';
 import {
+  createManualInvoice,
   determineCollectionStage,
+  markInvoiceAsPaidManually,
   reconcilePaidPixAndRenew,
   runBillingCollectionSequence,
+  sendInvoiceViaWhatsapp,
 } from './billingEngine.ts';
 import {
   formatCampaignMessage,
@@ -4167,3 +4170,166 @@ test('Per-feature ON/OFF switches isolate Chatbot, Menu Options 1/2/3/0/9, and B
   });
   assert.equal(sairRes.action, 'BILLING_OPT_OUT');
 });
+
+test('markInvoiceAsPaidManually, createManualInvoice, and sendInvoiceViaWhatsapp execute manual billing operations reliably', async () => {
+  const db = getDb();
+  const tenantId = `tenant_man_${Date.now()}`;
+  const now = new Date().toISOString();
+
+  // Create tenant
+  db.tenants.push({
+    id: tenantId,
+    name: 'Manual Billing Tenant',
+    slug: `slug-man-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2027-01-01T00:00:00Z',
+    createdAt: now,
+  });
+
+  // Create server (sandbox)
+  const serverId = newId('srv');
+  db.servers.push({
+    id: serverId,
+    tenantId,
+    name: 'Servidor Teste',
+    type: 'XTREAM_UI',
+    url: 'https://test-panel.local',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 90,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: {
+      usernameEnc: encryptSecret('admin'),
+      passwordEnc: encryptSecret('pass123'),
+      apiKeyEnc: '',
+      proxyEnc: '',
+    },
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Create plan (30 days)
+  const planId = newId('pln');
+  db.plans.push({
+    id: planId,
+    tenantId,
+    serverId,
+    name: 'Plano Ouro Mensal',
+    durationDays: 30,
+    priceCents: 4500,
+    externalPlanId: '30D',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Create customer with past/near expiration
+  const custId = newId('cst');
+  const pastExpiresAt = '2026-05-10T12:00:00.000Z';
+  db.customers.push({
+    id: custId,
+    tenantId,
+    serverId,
+    planId,
+    name: 'Carlos Oliveira Manual',
+    whatsapp: '5511999998888',
+    email: 'carlos@exemplo.com',
+    username: 'carlos999',
+    passwordEnc: encryptSecret('pass123'),
+    status: 'EXPIRED',
+    expiresAt: pastExpiresAt,
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // 1. Test createManualInvoice
+  const createRes = await createManualInvoice({
+    tenantId,
+    customerId: custId,
+    planId,
+    amountCents: 4500,
+    dueDate: '2026-05-15T23:59:59.000Z',
+    sendWhatsapp: false,
+    notes: 'Criada manualmente pelo operador',
+  });
+
+  assert.equal(createRes.ok, true);
+  assert.equal(createRes.invoice.customerId, custId);
+  assert.equal(createRes.invoice.amountCents, 4500);
+  assert.equal(createRes.invoice.status, 'PENDING');
+  assert.equal(createRes.invoice.stage, 'MANUAL');
+  assert.equal(createRes.charge.status, 'PENDING');
+  assert.equal(createRes.charge.amountCents, 4500);
+
+  const invoiceId = createRes.invoice.id;
+
+  // 2. Test markInvoiceAsPaidManually with renewCustomer = true
+  const payRes = await markInvoiceAsPaidManually({
+    tenantId,
+    invoiceId,
+    paymentMethod: 'PIX_MANUAL',
+    renewCustomer: true,
+    sendWhatsappReceipt: false,
+    notes: 'Comprovante recebido no direct',
+  });
+
+  assert.equal(payRes.ok, true);
+  assert.equal(payRes.invoice?.status, 'PAID');
+  assert.ok(payRes.invoice?.paidAt);
+  assert.equal(payRes.remoteRenewed, true);
+
+  // Check customer was renewed
+  const updatedCustomer = db.customers.find((c) => c.id === custId && c.tenantId === tenantId)!;
+  assert.equal(updatedCustomer.status, 'ACTIVE');
+  assert.notEqual(updatedCustomer.expiresAt, pastExpiresAt);
+  assert.ok(new Date(updatedCustomer.expiresAt).getTime() > Date.now());
+
+  // Check linked charge was also marked PAID
+  const linkedCharge = db.pixCharges.find((ch) => ch.id === createRes.charge.id)!;
+  assert.equal(linkedCharge.status, 'PAID');
+  assert.ok(linkedCharge.paidAt);
+
+  // 3. Test idempotent protection: cannot mark already-paid invoice again
+  const secondPayRes = await markInvoiceAsPaidManually({
+    tenantId,
+    invoiceId,
+  });
+  assert.equal(secondPayRes.ok, false);
+  assert.match(secondPayRes.message, /já está marcada como paga/i);
+
+  // 4. Test markInvoiceAsPaidManually with renewCustomer = false
+  const invoice2 = await createManualInvoice({
+    tenantId,
+    customerId: custId,
+    amountCents: 1500,
+    sendWhatsapp: false,
+  });
+  const currentExpiry = updatedCustomer.expiresAt;
+
+  const payNoRenewRes = await markInvoiceAsPaidManually({
+    tenantId,
+    invoiceId: invoice2.invoice.id,
+    paymentMethod: 'DINHEIRO',
+    renewCustomer: false,
+    sendWhatsappReceipt: false,
+  });
+  assert.equal(payNoRenewRes.ok, true);
+  assert.equal(payNoRenewRes.invoice?.status, 'PAID');
+  // Customer expiry was NOT touched
+  assert.equal(updatedCustomer.expiresAt, currentExpiry);
+
+  // 5. Test sendInvoiceViaWhatsapp validation
+  const wppRes = await sendInvoiceViaWhatsapp({
+    tenantId,
+    invoiceId: invoice2.invoice.id,
+  });
+  // Since test tenant Baileys is offline, returns descriptive failure without crashing
+  assert.equal(wppRes.whatsappSent, false);
+  assert.match(wppRes.message, /não está ativo|desativado|WhatsApp/i);
+});
+

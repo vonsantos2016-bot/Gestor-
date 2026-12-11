@@ -13,6 +13,7 @@ import {
   parsePlans,
 } from './PanelAdapter.ts';
 import {
+  blockCustomerViaHttp,
   createQuickTestViaHttp,
   extractApiKeyFromContent,
   extractDataTableConfigFromHtml,
@@ -2227,5 +2228,144 @@ test('reconcilePaidPixAndRenew: usa PanelAdapter unificado e impede renovação 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('parseHtmlCustomers não classifica "Desbloqueado", "Unblocked" ou tooltips "Bloquear/Desbloquear" como BLOCKED', () => {
+  const html = `
+    <table>
+      <thead>
+        <tr><th>ID</th><th>Usuario</th><th>Vencimento</th><th>Status</th><th>Observacoes</th><th>Acoes</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>101</td>
+          <td>cliente_desbloq</td>
+          <td>2099-05-01 23:59:59</td>
+          <td><span class="badge">Desbloqueado</span></td>
+          <td>Maria - sem bloqueio</td>
+          <td><button>Bloquear / Desbloquear</button></td>
+        </tr>
+        <tr>
+          <td>102</td>
+          <td>cliente_bloq</td>
+          <td>2099-05-01 23:59:59</td>
+          <td><span class="badge">Bloqueado</span></td>
+          <td>Joao</td>
+          <td><button>Desbloquear</button></td>
+        </tr>
+      </tbody>
+    </table>
+    <table>
+      <thead>
+        <tr><th>ID</th><th>Login</th><th>Validade</th><th>Cliente</th><th>Acoes</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>103</td>
+          <td>sem_col_status</td>
+          <td>2099-05-01 23:59:59</td>
+          <td>Pedro - nao bloquear ainda</td>
+          <td>Bloquear / Desbloquear</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+  const parsed = parseHtmlCustomers(html).customers;
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed.find((c) => c.username === 'cliente_desbloq')?.status, 'ACTIVE');
+  assert.equal(parsed.find((c) => c.username === 'cliente_bloq')?.status, 'BLOCKED');
+  assert.equal(parsed.find((c) => c.username === 'sem_col_status')?.status, 'ACTIVE');
+});
+
+test('blockCustomerViaHttp (toggle_block_client): evita alternância se estado remoto já bate e não faz GET+POST duplo em resposta 2xx', async () => {
+  const originalFetch = globalThis.fetch;
+  let toggleCalls = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url === 'https://93.184.216.34/iptv/clients') {
+      return new Response(
+        `<html><body>
+          <script>window._csrf_token = "csrf_toggle_safe";</script>
+          <table>
+            <thead><tr><th>ID</th><th>Usuario</th><th>Vencimento</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr><td>501</td><td>usr_already_blocked</td><td>2099-01-01 00:00:00</td><td>Bloqueado</td></tr>
+              <tr><td>502</td><td>usr_already_active</td><td>2099-01-01 00:00:00</td><td>Ativo</td></tr>
+            </tbody>
+          </table>
+        </body></html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    if (url.includes('/sys/api.php') && url.includes('action=toggle_block_client')) {
+      toggleCalls += 1;
+      // Retorna 200 com body ambíguo (sem success:true) -> NÃO deve disparar POST após GET!
+      return new Response(JSON.stringify({ ok: 'done_unknown_format' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+  }) as typeof fetch;
+
+  const server: ServerRecord = {
+    id: 'srv_toggle_safe_test',
+    tenantId: 'tnt_test',
+    name: 'Toggle Safe Panel',
+    type: 'XUI_ONE',
+    url: 'https://93.184.216.34',
+    integrationMode: 'WEB_SESSION',
+    sandbox: false,
+    creditsTotal: 10,
+    creditsRemaining: 10,
+    status: 'ONLINE',
+    lastSyncAt: null,
+    sessionCookie: 'PHPSESSID=valid_sess',
+    credentials: {
+      usernameEnc: encryptSecret('admin'),
+      passwordEnc: encryptSecret('secret'),
+      apiKeyEnc: '',
+      proxyEnc: '',
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  try {
+    // 1. Tentar bloquear cliente que JÁ está Bloqueado no painel -> deve pular o toggle (0 chamadas toggle)
+    const alreadyBlocked = await blockCustomerViaHttp(server, {
+      externalId: '501',
+      username: 'usr_already_blocked',
+      unblock: false,
+    });
+    assert.equal(alreadyBlocked.ok, true);
+    assert.equal(toggleCalls, 0);
+
+    // 2. Tentar desbloquear cliente que JÁ está Ativo no painel -> deve pular o toggle (0 chamadas toggle)
+    const alreadyActive = await blockCustomerViaHttp(server, {
+      externalId: '502',
+      username: 'usr_already_active',
+      unblock: true,
+    });
+    assert.equal(alreadyActive.ok, true);
+    assert.equal(toggleCalls, 0);
+
+    // 3. Tentar bloquear cliente Ativo cuja resposta 2xx não bate strictConfirm -> deve chamar GET apenas 1 vez (nunca GET+POST)
+    const blockActive = await blockCustomerViaHttp(server, {
+      externalId: '502',
+      username: 'usr_already_active',
+      unblock: false,
+    });
+    assert.equal(blockActive.ok, false);
+    assert.equal(toggleCalls, 1);
+  } finally {
+    clearRpaSessionCache('srv_toggle_safe_test');
+    globalThis.fetch = originalFetch;
+  }
+});
+
 
 

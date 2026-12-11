@@ -41,7 +41,7 @@ export function WorkspaceSectionsPage({
   const [exportingCsv, setExportingCsv] = useState(false);
 
   const [companyName, setCompanyName] = useState(tenant.name);
-  const [autoBlockAfterDays, setAutoBlockAfterDays] = useState(tenant.autoBlockAfterDays ?? 3);
+  const [autoBlockAfterDays, setAutoBlockAfterDays] = useState(tenant.autoBlockAfterDays ?? 0);
   const [savingCompany, setSavingCompany] = useState(false);
 
   const [aiNumbers, setAiNumbers] = useState<string[]>(tenant.aiSupportNumbers || []);
@@ -73,7 +73,7 @@ export function WorkspaceSectionsPage({
         .getCompanySettings()
         .then((res) => {
           setCompanyName(res.tenant.name);
-          setAutoBlockAfterDays(res.tenant.autoBlockAfterDays ?? 3);
+          setAutoBlockAfterDays(res.tenant.autoBlockAfterDays ?? 0);
           setAiNumbers(res.tenant.aiSupportNumbers || []);
           onTenantUpdated?.(res.tenant);
         })
@@ -396,7 +396,10 @@ export function WorkspaceSectionsPage({
               min={0}
               max={60}
               value={autoBlockAfterDays}
-              onChange={(e) => setAutoBlockAfterDays(Number.parseInt(e.target.value, 10) || 0)}
+              onChange={(e) => {
+                const parsed = Number.parseInt(e.target.value, 10);
+                setAutoBlockAfterDays(Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(60, parsed)));
+              }}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
             />
             <p className="mt-1 text-xs text-slate-500">

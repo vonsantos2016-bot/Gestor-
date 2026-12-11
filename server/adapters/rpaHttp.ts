@@ -3473,6 +3473,7 @@ export async function blockCustomerViaHttp(
     }
 
     let userId = params.externalId ? String(params.externalId).trim() : '';
+    let lookedUpCustomer: ParsedExternalCustomer | undefined;
     if (!userId && params.username) {
       const lookup = await lookupCustomerInPanelSession({
         server,
@@ -3483,6 +3484,7 @@ export async function blockCustomerViaHttp(
         session,
         username: params.username,
       });
+      lookedUpCustomer = lookup.customer;
       if (lookup.customer?.externalId) userId = lookup.customer.externalId;
     }
 
@@ -3552,9 +3554,54 @@ export async function blockCustomerViaHttp(
         return { ok: false, httpStatus: 401, message: 'Token CSRF não disponível para /sys/api.php.' };
       }
 
-      for (const method of ['GET', 'POST'] as const) {
+      const blockAction = authSession.writeConfig.block?.action || 'toggle_block_client';
+      const isToggleAction = blockAction.toLowerCase().includes('toggle');
+
+      // Segurança anti-inversão para endpoints toggle: verifica estado atual no painel antes de alternar
+      if (isToggleAction) {
+        if (!lookedUpCustomer && (params.username || userId)) {
+          const lookup = await lookupCustomerInPanelSession({
+            server,
+            baseUrl,
+            clientsPath,
+            clientsHtml: authSession.clientsHtml,
+            clientsFinalUrl: authSession.clientsFinalUrl,
+            session,
+            externalId: userId,
+            username: params.username,
+          });
+          lookedUpCustomer = lookup.customer;
+        }
+        if (lookedUpCustomer) {
+          const remoteIsBlocked = lookedUpCustomer.status === 'BLOCKED';
+          if (remoteIsBlocked && !params.unblock) {
+            await persistHttpSessionState(server, session, baseUrl);
+            return {
+              ok: true,
+              httpStatus: 200,
+              actionUsed: 'already_blocked_skip_toggle',
+              message: `Cliente ${params.username || userId} já está bloqueado no painel externo.`,
+            };
+          }
+          if (!remoteIsBlocked && params.unblock) {
+            await persistHttpSessionState(server, session, baseUrl);
+            return {
+              ok: true,
+              httpStatus: 200,
+              actionUsed: 'already_unblocked_skip_toggle',
+              message: `Cliente ${params.username || userId} já está desbloqueado no painel externo.`,
+            };
+          }
+        }
+      }
+
+      const preferredMethod = authSession.writeConfig.block?.method === 'POST' ? 'POST' : 'GET';
+      const methods: Array<'GET' | 'POST'> =
+        preferredMethod === 'POST' ? ['POST', 'GET'] : ['GET', 'POST'];
+
+      for (const method of methods) {
         const qs = new URLSearchParams({
-          action: authSession.writeConfig.block?.action || 'toggle_block_client',
+          action: blockAction,
           user_id: userId,
           client_id: userId,
           _csrf_token: session.csrfToken,
@@ -3591,6 +3638,16 @@ export async function blockCustomerViaHttp(
           };
         }
         if (interpreted.isBusinessError || interpreted.isRateLimited) {
+          return { ok: false, httpStatus: interpreted.httpStatus, message: interpreted.message };
+        }
+        // Nunca dispara o segundo método HTTP em ação toggle se o painel respondeu 2xx (evita duplo toggle)
+        if (
+          isToggleAction &&
+          step.response.status >= 200 &&
+          step.response.status < 300 &&
+          !interpreted.isActionUnknown &&
+          !interpreted.isAuthError
+        ) {
           return { ok: false, httpStatus: interpreted.httpStatus, message: interpreted.message };
         }
       }

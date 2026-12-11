@@ -104,6 +104,7 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
   const [addOpen, setAddOpen] = useState(false);
   const [editCustomer, setEditCustomer] = useState<CustomerItem | null>(null);
   const [renewTarget, setRenewTarget] = useState<CustomerItem | null>(null);
+  const [blockTarget, setBlockTarget] = useState<CustomerItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CustomerItem | null>(null);
   const [deleteError, setDeleteError] = useState<{ message: string; canForceLocal: boolean } | null>(
     null,
@@ -337,6 +338,7 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
         setCustomers((prev) => prev.map((row) => (row.id === cus.id ? res.item : row)));
       }
       onNotify('success', res.log.summary);
+      setBlockTarget(null);
     } catch (err) {
       setCustomers((prev) => prev.map((row) => (row.id === cus.id ? previous : row)));
       onNotify('error', err instanceof Error ? err.message : 'Erro ao alterar bloqueio.');
@@ -655,10 +657,16 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
                             tooltip={
                               cus.status === 'BLOCKED'
                                 ? 'Reativa o acesso do cliente no painel externo.'
-                                : 'Bloqueia temporariamente o acesso do cliente no painel externo.'
+                                : 'Bloqueia temporariamente o acesso do cliente no painel externo (pede confirmação antes).'
                             }
                             disabled={isBusy}
-                            onClick={() => handleBlockToggle(cus)}
+                            onClick={() => {
+                              if (cus.status === 'BLOCKED') {
+                                void handleBlockToggle(cus);
+                              } else {
+                                setBlockTarget(cus);
+                              }
+                            }}
                             icon={<Ban className="w-3.5 h-3.5" />}
                             className="text-amber-800 bg-amber-50 hover:bg-amber-100"
                           />
@@ -767,6 +775,57 @@ export function CustomersPage({ onNotify }: CustomersPageProps) {
                   className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
                 >
                   {busyId === renewTarget.id ? 'Renovando...' : 'Confirmar +30 Dias'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm External-First Block Dialog */}
+      {blockTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50">
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-md bg-white border border-slate-200 rounded-xl overflow-hidden"
+          >
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Confirmar Bloqueio de Acesso
+              </h3>
+              <button
+                type="button"
+                onClick={() => setBlockTarget(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <p className="text-sm text-slate-700">
+                Deseja bloquear o acesso de <strong>{blockTarget.name}</strong> (
+                <span className="font-mono text-xs">{blockTarget.username}</span>) no painel externo?
+                O cliente perderá a conexão imediatamente até ser desbloqueado.
+              </p>
+
+              <div className="flex justify-end gap-3 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={busyId === blockTarget.id}
+                  onClick={() => setBlockTarget(null)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === blockTarget.id}
+                  onClick={() => void handleBlockToggle(blockTarget)}
+                  className="px-4 py-2 text-xs font-medium text-white bg-amber-700 hover:bg-amber-800 rounded-lg disabled:opacity-50"
+                >
+                  {busyId === blockTarget.id ? 'Bloqueando...' : 'Confirmar Bloqueio'}
                 </button>
               </div>
             </div>

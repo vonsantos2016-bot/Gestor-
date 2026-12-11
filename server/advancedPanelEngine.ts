@@ -1799,13 +1799,27 @@ function mapRawCustomers(
       obj.vencimento ??
       obj.valid_until;
     const expiresAt = parseFlexibleExpiry(rawExpiry);
-    const rawStatus = String(obj.status ?? obj.state ?? '').toUpperCase();
-    const status: ExternalParsedCustomer['status'] =
-      rawStatus.includes('BLOCK') || rawStatus.includes('SUSP') || obj.enabled === false || obj.enabled === 0
-        ? 'BLOCKED'
-        : new Date(expiresAt).getTime() <= Date.now()
-          ? 'EXPIRED'
-          : 'ACTIVE';
+    const rawStatus = String(obj.status ?? obj.state ?? '')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toUpperCase();
+    const statusSaysUnblockedOrActive =
+      /\b(UNBLOCK(?:ED)?|DESBLOQUEAD[OA]|DESBLOQUEAR|ENABLED|ACTIVE|ATIV[OA]|LIBERAD[OA])\b/i.test(
+        rawStatus,
+      );
+    const isExplicitlyBlocked =
+      obj.enabled === false ||
+      obj.enabled === 0 ||
+      (!statusSaysUnblockedOrActive &&
+        /\b(BLOCK(?:ED)?|BLOQ(?:UEAD[OA])?|SUSP(?:END(?:ED)?|ENS[OA])?|DISABLED|DESATIVAD[OA]|BANNED|BANID[OA]|INACTIVE|INATIV[OA])\b/i.test(
+          rawStatus,
+        ));
+    const status: ExternalParsedCustomer['status'] = isExplicitlyBlocked
+      ? 'BLOCKED'
+      : new Date(expiresAt).getTime() <= Date.now()
+        ? 'EXPIRED'
+        : 'ACTIVE';
 
     mapped.push({
       externalId,

@@ -43,6 +43,7 @@ import {
   ensureTenantWhatsappConfig,
   getDb,
   newId,
+  persistStore,
 } from './store.ts';
 import {
   normalizeSupportWhatsapp,
@@ -4332,4 +4333,198 @@ test('markInvoiceAsPaidManually, createManualInvoice, and sendInvoiceViaWhatsapp
   assert.equal(wppRes.whatsappSent, false);
   assert.match(wppRes.message, /não está ativo|desativado|WhatsApp/i);
 });
+
+test('Auto-bloqueio da régua NÃO bloqueia clientes quando autoBlockAfterDays é undefined ou 0, e registra log quando ativo (>0)', async (t) => {
+  const db = getDb();
+  const ref = new Date('2026-11-29T15:00:00Z');
+  const now = ref.toISOString();
+
+  const tenantUndefId = newId('tnt');
+  const tenantZeroId = newId('tnt');
+  const srvUndefId = newId('srv');
+  const srvZeroId = newId('srv');
+  const plnUndefId = newId('pln');
+  const plnZeroId = newId('pln');
+  const gtwUndefId = newId('gtw');
+  const gtwZeroId = newId('gtw');
+  const cusUndefId = newId('cus');
+  const cusZeroId = newId('cus');
+
+  t.after(() => {
+    db.invoices = db.invoices.filter((i) => i.tenantId !== tenantUndefId && i.tenantId !== tenantZeroId);
+    db.pixCharges = db.pixCharges.filter((p) => p.tenantId !== tenantUndefId && p.tenantId !== tenantZeroId);
+    db.customers = db.customers.filter((c) => c.tenantId !== tenantUndefId && c.tenantId !== tenantZeroId);
+    db.gateways = db.gateways.filter((g) => g.tenantId !== tenantUndefId && g.tenantId !== tenantZeroId);
+    db.plans = db.plans.filter((p) => p.tenantId !== tenantUndefId && p.tenantId !== tenantZeroId);
+    db.servers = db.servers.filter((s) => s.tenantId !== tenantUndefId && s.tenantId !== tenantZeroId);
+    db.whatsappConfigs = db.whatsappConfigs.filter((w) => w.tenantId !== tenantUndefId && w.tenantId !== tenantZeroId);
+    db.logs = db.logs.filter((l) => l.tenantId !== tenantUndefId && l.tenantId !== tenantZeroId);
+    db.tenants = db.tenants.filter((ten) => ten.id !== tenantUndefId && ten.id !== tenantZeroId);
+    persistStore();
+  });
+
+  // 1. Tenant com autoBlockAfterDays = undefined
+  db.tenants.push({
+    id: tenantUndefId,
+    name: 'Tenant Sem AutoBlock',
+    slug: `no-ab-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    expiresAt: '2027-01-01T00:00:00Z',
+    createdAt: now,
+  });
+  db.servers.push({
+    id: srvUndefId,
+    tenantId: tenantUndefId,
+    name: 'Srv Undef',
+    type: 'XUI_ONE',
+    url: 'https://sandbox.exemplo.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 100,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: { usernameEnc: '', passwordEnc: '', apiKeyEnc: '', proxyEnc: '' },
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.plans.push({
+    id: plnUndefId,
+    tenantId: tenantUndefId,
+    serverId: srvUndefId,
+    name: 'Mensal',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: '30D',
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.gateways.push({
+    id: gtwUndefId,
+    tenantId: tenantUndefId,
+    provider: 'MERCADO_PAGO',
+    label: 'MP',
+    sandbox: true,
+    active: true,
+    apiKeyEnc: '',
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.customers.push({
+    id: cusUndefId,
+    tenantId: tenantUndefId,
+    serverId: srvUndefId,
+    planId: plnUndefId,
+    name: 'Cliente D+3 Não Deve Bloquear',
+    whatsapp: '5571999990001',
+    email: '',
+    username: 'user_no_ab_undef',
+    passwordEnc: encryptSecret('123'),
+    status: 'EXPIRED',
+    expiresAt: '2026-11-26T15:00:00Z', // D+3
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // 2. Tenant com autoBlockAfterDays = 0 (desativado explicitamente)
+  db.tenants.push({
+    id: tenantZeroId,
+    name: 'Tenant AutoBlock Zero',
+    slug: `zero-ab-${Date.now()}`,
+    planType: 'PRO',
+    maxServers: 5,
+    maxClients: 200,
+    subscriptionStatus: 'ACTIVE',
+    autoBlockAfterDays: 0,
+    expiresAt: '2027-01-01T00:00:00Z',
+    createdAt: now,
+  });
+  db.servers.push({
+    id: srvZeroId,
+    tenantId: tenantZeroId,
+    name: 'Srv Zero',
+    type: 'XUI_ONE',
+    url: 'https://sandbox.exemplo.com',
+    integrationMode: 'REST_API',
+    sandbox: true,
+    creditsTotal: 100,
+    creditsRemaining: 100,
+    status: 'ONLINE',
+    lastSyncAt: now,
+    credentials: { usernameEnc: '', passwordEnc: '', apiKeyEnc: '', proxyEnc: '' },
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.plans.push({
+    id: plnZeroId,
+    tenantId: tenantZeroId,
+    serverId: srvZeroId,
+    name: 'Mensal',
+    durationDays: 30,
+    priceCents: 3500,
+    externalPlanId: '30D',
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.gateways.push({
+    id: gtwZeroId,
+    tenantId: tenantZeroId,
+    provider: 'MERCADO_PAGO',
+    label: 'MP',
+    sandbox: true,
+    active: true,
+    apiKeyEnc: '',
+    clientIdEnc: '',
+    clientSecretEnc: '',
+    webhookSecretEnc: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+  db.customers.push({
+    id: cusZeroId,
+    tenantId: tenantZeroId,
+    serverId: srvZeroId,
+    planId: plnZeroId,
+    name: 'Cliente D-0/D+3 AutoBlock 0',
+    whatsapp: '5571999990002',
+    email: '',
+    username: 'user_no_ab_zero',
+    passwordEnc: encryptSecret('123'),
+    status: 'EXPIRED',
+    expiresAt: '2026-11-26T15:00:00Z', // D+3
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  await runBillingCollectionSequence({
+    tenantId: tenantUndefId,
+    referenceDate: ref,
+    respectAutoToggle: false,
+    dispatchDelayRangeMs: [0, 0],
+  });
+  await runBillingCollectionSequence({
+    tenantId: tenantZeroId,
+    referenceDate: ref,
+    respectAutoToggle: false,
+    dispatchDelayRangeMs: [0, 0],
+  });
+
+  const cusUndef = db.customers.find((c) => c.id === cusUndefId)!;
+  const cusZero = db.customers.find((c) => c.id === cusZeroId)!;
+  assert.notEqual(cusUndef.status, 'BLOCKED');
+  assert.notEqual(cusZero.status, 'BLOCKED');
+  assert.equal(
+    db.logs.some((l) => (l.tenantId === tenantUndefId || l.tenantId === tenantZeroId) && l.action === 'AUTO_BLOCK_CUSTOMER'),
+    false,
+  );
+});
+
 

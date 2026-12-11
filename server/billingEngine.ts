@@ -429,6 +429,7 @@ export async function reconcilePaidPixAndRenew(params: {
       const days = plan?.durationDays || 30;
       let externalExpiresAt: string | undefined;
 
+      const wasBlockedBeforeRenewal = customer.status === 'BLOCKED';
       const alreadyRemotelyRenewed = Boolean(invoice?.remoteRenewed);
 
       if (alreadyRemotelyRenewed) {
@@ -448,6 +449,17 @@ export async function reconcilePaidPixAndRenew(params: {
             if (remoteResult.creditsRemaining !== undefined) {
               server.creditsRemaining = remoteResult.creditsRemaining;
               server.updatedAt = nowIso;
+            }
+            if (wasBlockedBeforeRenewal) {
+              try {
+                await adapter.blockCustomer(server, {
+                  externalId: customer.externalId,
+                  username: customer.username,
+                  unblock: true,
+                });
+              } catch {
+                // non-fatal if external panel renew already unblocks or lacks separate unblock
+              }
             }
             if (invoice) {
               invoice.remoteRenewed = true;
@@ -721,30 +733,52 @@ export async function runBillingCollectionSequence(options?: {
           ? `${options.baseHostUrl}/api/webhooks/pix/${tenant.id}/${gateway.provider}`
           : undefined;
 
-        // Auto-block check if overdue by autoBlockAfterDays (default 3 days)
+        // Auto-block ONLY when tenant explicitly configured autoBlockAfterDays > 0 (0 or undefined disables auto-block)
+        const configuredAutoBlockDays =
+          typeof tenant.autoBlockAfterDays === 'number' && Number.isFinite(tenant.autoBlockAfterDays)
+            ? tenant.autoBlockAfterDays
+            : 0;
         const expDate = new Date(customer.expiresAt);
-        const expKey = getBrtDateKey(expDate);
-        const refKey = getBrtDateKey(referenceDate);
-        const diffDays = Math.round(
-          (Date.parse(`${expKey}T00:00:00Z`) - Date.parse(`${refKey}T00:00:00Z`)) /
-            (24 * 60 * 60 * 1000),
-        );
-        const autoBlockDays = tenant.autoBlockAfterDays ?? 3;
-        if (diffDays <= -autoBlockDays && customer.status !== 'BLOCKED') {
-          if (server && !server.sandbox) {
-            try {
-              const adapter = getExternalPanelAdapter(server);
-              await adapter.blockCustomer(server, {
-                externalId: customer.externalId,
-                username: customer.username,
-                unblock: false,
-              });
-            } catch {
-              // ignore remote failure during automated block sweep
+        if (configuredAutoBlockDays > 0 && !Number.isNaN(expDate.getTime())) {
+          const expKey = getBrtDateKey(expDate);
+          const refKey = getBrtDateKey(referenceDate);
+          const diffDays = Math.round(
+            (Date.parse(`${expKey}T00:00:00Z`) - Date.parse(`${refKey}T00:00:00Z`)) /
+              (24 * 60 * 60 * 1000),
+          );
+          if (diffDays <= -configuredAutoBlockDays && customer.status !== 'BLOCKED') {
+            if (server && !server.sandbox) {
+              try {
+                const adapter = getExternalPanelAdapter(server);
+                await adapter.blockCustomer(server, {
+                  externalId: customer.externalId,
+                  username: customer.username,
+                  unblock: false,
+                });
+              } catch {
+                // ignore remote failure during automated block sweep
+              }
             }
+            customer.status = 'BLOCKED';
+            customer.updatedAt = new Date().toISOString();
+            addIntegrationLog({
+              tenantId: tenant.id,
+              action: 'AUTO_BLOCK_CUSTOMER',
+              engine: server?.integrationMode || 'BILLING_CRON',
+              status: server?.sandbox ? 'SANDBOX' : 'SUCCESS',
+              summary: `Auto-bloqueio (D+${configuredAutoBlockDays}) aplicado em "${customer.name}" (${customer.username}).`,
+              durationMs: 25,
+              sandbox: server?.sandbox ?? true,
+              errorScreenshot: null,
+              metadata: {
+                customerId: customer.id,
+                serverId: server?.id || null,
+                autoBlockAfterDays: configuredAutoBlockDays,
+                diffDays,
+                stage,
+              },
+            });
           }
-          customer.status = 'BLOCKED';
-          customer.updatedAt = new Date().toISOString();
         }
 
         // Filtro de Opt-Out: pula disparo no WhatsApp se cliente optou por não receber avisos
@@ -998,6 +1032,7 @@ export async function markInvoiceAsPaidManually(
     const plan = db.plans.find((p) => p.id === customer.planId && p.tenantId === tenantId);
     const server = db.servers.find((s) => s.id === customer.serverId && s.tenantId === tenantId);
     const days = plan?.durationDays || 30;
+    const wasBlockedBeforeRenewal = customer.status === 'BLOCKED';
     let externalExpiresAt: string | undefined;
 
     if (server && !server.sandbox) {
@@ -1015,6 +1050,17 @@ export async function markInvoiceAsPaidManually(
           if (remoteResult.creditsRemaining !== undefined) {
             server.creditsRemaining = remoteResult.creditsRemaining;
             server.updatedAt = nowIso;
+          }
+          if (wasBlockedBeforeRenewal) {
+            try {
+              await adapter.blockCustomer(server, {
+                externalId: customer.externalId,
+                username: customer.username,
+                unblock: true,
+              });
+            } catch {
+              // non-fatal if external panel renew already unblocks or lacks separate unblock
+            }
           }
           invoice.remoteRenewed = true;
           invoice.remoteRenewMessage = remoteResult.message;

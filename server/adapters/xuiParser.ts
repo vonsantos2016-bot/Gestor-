@@ -977,19 +977,46 @@ export function parseHtmlCustomers(
         ? cleanNotes.trim()
         : (extracted.extractedName || usernameCandidate || (externalId ? `Cliente #${externalId}` : 'Cliente'));
 
-      const statusText = (colStatus >= 0 ? cells[colStatus] : joined).toLowerCase();
+      const statusCellText = colStatus >= 0 ? stripHtmlText(cells[colStatus] || '').trim() : '';
+      const explicitStatusCandidate =
+        colStatus >= 0
+          ? statusCellText
+          : cells
+              .filter(
+                (c, idx) =>
+                  idx !== colId &&
+                  idx !== colUser &&
+                  idx !== colPass &&
+                  idx !== colExp &&
+                  idx !== colPlan &&
+                  idx !== colNotes &&
+                  c.trim().length > 0 &&
+                  c.trim().length <= 30,
+              )
+              .find((c) => {
+                const clean = stripHtmlText(c).trim().toLowerCase();
+                if (!clean) return false;
+                if (/\b(desbloquead[oa]|desbloquear|unblocked?|unlocked?|ativo|ativa|active|enabled|liberado|liberada)\b/i.test(clean)) {
+                  return false;
+                }
+                return /^(?:bloquead[oa]|blocked|suspens[oa]|suspended|disabled|desativad[oa]|banid[oa]|banned|inativ[oa]|inactive)$/i.test(clean);
+              }) || '';
+      const normalizedStatusText = explicitStatusCandidate.toLowerCase();
+      const hasUnlockOrActiveWord =
+        /\b(desbloquead[oa]|desbloquear|unblocked?|unlocked?|ativo|ativa|active|enabled|liberado|liberada)\b/i.test(
+          normalizedStatusText,
+        );
       let status: ParsedExternalCustomer['status'] = 'ACTIVE';
       if (
-        statusText.includes('bloq') ||
-        statusText.includes('suspens') ||
-        statusText.includes('blocked') ||
-        statusText.includes('disabled') ||
-        statusText.includes('banned')
+        !hasUnlockOrActiveWord &&
+        /\b(bloquead[oa]|blocked|suspens[oa]|suspended|disabled|desativad[oa]|banid[oa]|banned|inativ[oa]|inactive)\b/i.test(
+          normalizedStatusText,
+        )
       ) {
         status = 'BLOCKED';
       } else {
         const expMs = new Date(expiresAt).getTime();
-        if (expMs <= Date.now() || statusText.includes('expir')) status = 'EXPIRED';
+        if (expMs <= Date.now() || /\bexpir/i.test(normalizedStatusText)) status = 'EXPIRED';
         else if (expMs - Date.now() <= 5 * 24 * 60 * 60 * 1000) status = 'EXPIRING';
       }
 

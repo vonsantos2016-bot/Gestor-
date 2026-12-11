@@ -3430,6 +3430,7 @@ export function createApiRouter(): express.Router {
       }
 
       // 1. Execução Externa (External-First): aborta sem alterar vencimento local se o painel externo falhar
+      const wasBlockedBeforeRenewal = customer.status === 'BLOCKED';
       let externalExpiresAt: string | undefined;
       let panelReportedCredits = false;
       if (server && !server.sandbox) {
@@ -3471,6 +3472,17 @@ export function createApiRouter(): express.Router {
           panelReportedCredits = true;
           server.creditsRemaining = result.creditsRemaining;
           server.updatedAt = new Date().toISOString();
+        }
+        if (wasBlockedBeforeRenewal) {
+          try {
+            await adapter.blockCustomer(server, {
+              externalId: customer.externalId,
+              username: customer.username,
+              unblock: true,
+            });
+          } catch {
+            // non-fatal if panel renew already unblocks or lacks separate unblock
+          }
         }
       }
 
